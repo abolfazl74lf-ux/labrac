@@ -24,11 +24,7 @@ jobs:
       run: keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "C=US, O=Android, CN=Android Debug"
 
     - name: Build with Gradle
-      env:
-        GRADLE_OPTS: -Xmx4608m -XX:MaxMetaspaceSize=768m -XX:+UseG1GC -Dfile.encoding=UTF-8
-      run: |
-        chmod +x gradlew
-        ./gradlew assembleDebug --no-daemon --max-workers=2 -Pkotlin.compiler.execution.strategy=in-process -Pkotlin.incremental=false
+      run: gradle assembleDebug
 
     - name: Upload APK
       uses: actions/upload-artifact@v4
