@@ -1,0 +1,766 @@
+{
+  "categories": [
+    {
+      "id": "CHEM",
+      "title": "Chemical Exposure",
+      "iconName": "Science",
+      "description": "Acids, Bases, HF, Phenol, Water-Reactives"
+    },
+    {
+      "id": "BURN",
+      "title": "Thermal Burns",
+      "iconName": "LocalFireDepartment",
+      "description": "Minor Burns, Flames, Clothing on Fire"
+    },
+    {
+      "id": "GAS",
+      "title": "Gas Inhalation",
+      "iconName": "Air",
+      "description": "Toxic Fumes, Asphyxiants, Airway Burns"
+    },
+    {
+      "id": "CUT",
+      "title": "Cuts & Punctures",
+      "iconName": "Healing",
+      "description": "Glass Cuts, Hemorrhage, Impaled, Epistaxis"
+    },
+    {
+      "id": "ELEC",
+      "title": "Electric Shock",
+      "iconName": "Bolt",
+      "description": "Safe Separation, CPR, Entry/Exit Burns"
+    },
+    {
+      "id": "BIO",
+      "title": "Biological Hazard",
+      "iconName": "Warning",
+      "description": "Needlesticks, Mucosa Splashes, Aerosols"
+    },
+    {
+      "id": "GEN",
+      "title": "General Medical",
+      "iconName": "MedicalServices",
+      "description": "P.I.A., Adult CPR, Trauma, Shock, Seizures"
+    },
+    {
+      "id": "COLD_RAD",
+      "title": "Cold & Radiation",
+      "iconName": "AcUnit",
+      "description": "LN2, Dry Ice, Frostbite, Ionizing Radiation"
+    }
+  ],
+  "items": [
+    {
+      "id": "chem_hf_skin",
+      "categoryId": "CHEM",
+      "title": "Hydrofluoric Acid (HF) on Skin",
+      "subtitle": "Extreme Danger — Deep Tissue Necrosis & Hypocalcemia",
+      "targetArea": "Skin",
+      "urgency": "CRITICAL",
+      "specialWarning": "USE CALCIUM GLUCONATE FOR HF IMMEDIATELY. HF penetrates deeply and binds calcium/magnesium, risking fatal cardiac arrest.",
+      "immediateSteps": [
+        "IMMEDIATELY flush the exposed area with copious running water for 5 minutes while removing contaminated clothing and jewelry.",
+        "Call Emergency Services immediately and request urgent ER transport.",
+        "After 5 minutes of water flushing, start applying 2.5% Calcium Gluconate gel wearing clean nitrile/neoprene gloves.",
+        "Massage the gel continuously into the affected area until emergency medical personnel take over."
+      ],
+      "doNotList": [
+        "Do NOT wait for pain to start before treating (dilute HF burns are often painless at first).",
+        "Do NOT stop applying Calcium Gluconate gel until medical help arrives.",
+        "Do NOT use standard burn creams or ointments."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 5,
+      "timerSeconds": 300,
+      "timerLabel": "Initial Water Flush Timer",
+      "antidoteInfo": "Calcium Gluconate 2.5% Gel",
+      "keywords": ["HF", "hydrofluoric", "fluoride", "calcium gluconate", "etchant"],
+      "emsInfoTip": "Bring HF concentration, SDS / container label & victim's name, age, and medications for EMS"
+    },
+    {
+      "id": "chem_phenol_skin",
+      "categoryId": "CHEM",
+      "title": "Phenol on Skin",
+      "subtitle": "Rapid Skin Absorption & Systemic Toxicity",
+      "targetArea": "Skin",
+      "urgency": "CRITICAL",
+      "specialWarning": "Phenol acts as a local anesthetic and systemic toxin—burns may feel numb despite rapid internal absorption.",
+      "immediateSteps": [
+        "IMMEDIATELY rinse exposed skin with copious running water under a safety shower.",
+        "Remove all contaminated clothing, shoes, and jewelry while flushing.",
+        "Decontaminate skin repeatedly using Polyethylene Glycol (PEG-300 or PEG-400) swabs—or copious water if PEG is unavailable.",
+        "Call Emergency Services for urgent medical evaluation."
+      ],
+      "doNotList": [
+        "Do NOT ignore small or painless phenol splashes.",
+        "Do NOT reuse contaminated clothing or gloves."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 15,
+      "timerSeconds": 900,
+      "timerLabel": "Water / PEG Flush Timer",
+      "antidoteInfo": "PEG-300 / PEG-400",
+      "keywords": ["phenol", "carbolic acid", "TRIzol", "PEG"],
+      "emsInfoTip": "Bring SDS / container label & victim's name, age, and medications for EMS"
+    },
+    {
+      "id": "chem_acid_eye",
+      "categoryId": "CHEM",
+      "title": "Acid or Base Splash in Eyes",
+      "subtitle": "Sulfuric, Nitric, HCl, NaOH, Ammonia",
+      "targetArea": "Eyes",
+      "urgency": "CRITICAL",
+      "specialWarning": "Alkali (base) splashes penetrate eye tissue rapidly and cause severe deep damage—begin irrigation within seconds.",
+      "immediateSteps": [
+        "Irrigate eye(s) IMMEDIATELY at the nearest eyewash or with copious running water for at least 15 minutes.",
+        "Flush from the medial (inner nose) corner outward while gently holding eyelids open and rolling eyes in all directions.",
+        "Remove contact lenses during flushing if easily possible without delaying irrigation.",
+        "Transport urgently to emergency ophthalmology / ER with the chemical SDS or container label."
+      ],
+      "doNotList": [
+        "Do NOT put neutralizing drops (bicarbonate/boric acid) into eyes.",
+        "Do NOT rub eyes."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 15,
+      "timerSeconds": 900,
+      "timerLabel": "Eye Flush Timer",
+      "antidoteInfo": null,
+      "keywords": ["acid", "base", "alkali", "eye", "eyewash", "NaOH", "KOH", "sulfuric", "nitric", "HCl"],
+      "emsInfoTip": "Bring SDS / container label & victim's name, age, and medications for EMS"
+    },
+    {
+      "id": "chem_skin_general",
+      "categoryId": "CHEM",
+      "title": "Acid or Alkali Splash on Skin (General Chemical Burn)",
+      "subtitle": "Corrosive Liquid Contact on Skin",
+      "targetArea": "Skin",
+      "urgency": "HIGH",
+      "specialWarning": "Immediate, prolonged water dilution is the primary treatment for liquid acid or alkali splashes.",
+      "immediateSteps": [
+        "Flush exposed skin immediately with copious cool/tepid running water for at least 15 minutes.",
+        "Remove contaminated clothing and jewelry while flushing, unless fabric is stuck to the skin.",
+        "Cover the area loosely with sterile gauze or a clean dry cloth after flushing.",
+        "Transport to a medical center and bring the chemical SDS or container label."
+      ],
+      "doNotList": [
+        "Do NOT rub the skin.",
+        "Do NOT apply lotions, ointments, or chemical neutralizers unless directed by Poison Control."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 15,
+      "timerSeconds": 900,
+      "timerLabel": "Skin Flush Timer",
+      "antidoteInfo": null,
+      "keywords": ["acid", "alkali", "base", "chemical burn", "splash", "H2SO4", "NaOH", "HCl"],
+      "emsInfoTip": "Bring SDS / container label & victim's name, age, and medications for EMS"
+    },
+    {
+      "id": "chem_water_reactive_skin",
+      "categoryId": "CHEM",
+      "title": "Water-Reactive Solids on Skin (e.g., CaO / Quicklime, Alkali Metals)",
+      "subtitle": "Dry Powders & Alkali Metals Reacting Exothermically with Water",
+      "targetArea": "Skin",
+      "urgency": "CRITICAL",
+      "specialWarning": "Adding small amounts of water to dry quicklime (CaO) or alkali metals generates intense heat and severe thermal/alkali burns—brush dry solids off FIRST.",
+      "immediateSteps": [
+        "FIRST scrape or brush off as much dry solid as possible using a rigid card, spatula, or dry brush BEFORE water touches the skin.",
+        "Carefully remove contaminated dry clothing without scattering powder onto clean skin.",
+        "Once visible dry solid is removed, flush immediately with copious high-flow running water for at least 15 minutes.",
+        "Arrange urgent ER transport and bring the chemical SDS."
+      ],
+      "doNotList": [
+        "Do NOT wet dry water-reactive powder before brushing it off first."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 15,
+      "timerSeconds": 900,
+      "timerLabel": "Post-Scrape Flush Timer",
+      "antidoteInfo": null,
+      "keywords": ["lime", "CaO", "quicklime", "sodium", "potassium", "lithium", "water reactive", "hydride"],
+      "emsInfoTip": "Bring SDS / container label & victim's name, age, and medications for EMS"
+    },
+    {
+      "id": "chem_ingest_corrosive",
+      "categoryId": "CHEM",
+      "title": "Ingestion of Corrosive (Acids or Alkalis)",
+      "subtitle": "Swallowed Corrosive Agents — Esophageal Risk",
+      "targetArea": "Ingestion",
+      "urgency": "CRITICAL",
+      "specialWarning": "High risk of esophageal/gastric perforation—keep airway clear and contact Poison Control immediately.",
+      "immediateSteps": [
+        "Call Emergency Services and Poison Control immediately with the chemical SDS and container on hand.",
+        "If conscious and alert, rinse the mouth thoroughly (spit out) and give small sips of water ONLY as directed by Poison Control.",
+        "If unconscious and breathing, place in the Recovery Position and keep warm with a blanket."
+      ],
+      "doNotList": [
+        "Do NOT induce vomiting.",
+        "Do NOT neutralize with acid, base, vinegar, or soap without Poison Control.",
+        "Do NOT give anything by mouth to an unconscious person."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["swallowed", "ingestion", "corrosive", "acid", "alkali", "bleach", "Poison Control"],
+      "emsInfoTip": "Bring SDS / container label, estimated amount swallowed & victim's name, age, and medications for EMS"
+    },
+    {
+      "id": "chem_ingest_noncorrosive",
+      "categoryId": "CHEM",
+      "title": "Non-Corrosive Toxic Chemical Ingestion or Absorption",
+      "subtitle": "Methanol, Solvents, Formalin, Systemic Poisons",
+      "targetArea": "Ingestion",
+      "urgency": "CRITICAL",
+      "specialWarning": "Systemic toxins can rapidly cause CNS depression, seizures, or respiratory arrest—stay with the victim continuously.",
+      "immediateSteps": [
+        "Call Emergency Services and Poison Control immediately with the exact chemical name/SDS.",
+        "If unconscious and breathing normally, place in the Recovery Position; if spontaneous vomiting occurs, clear the airway using cloth-wrapped fingers.",
+        "If not breathing, start CPR immediately (use a pocket barrier mask to avoid chemical contact).",
+        "Send the SDS or container label to the ER with emergency responders."
+      ],
+      "doNotList": [
+        "Do NOT provoke vomiting.",
+        "Do NOT give anything orally if drowsy or unconscious."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["poison", "methanol", "formalin", "chloroform", "intoxication", "toxic ingestion", "absorption"],
+      "emsInfoTip": "Bring SDS / container label, time of exposure & victim's name, age, and medications for EMS"
+    },
+    {
+      "id": "burn_minor",
+      "categoryId": "BURN",
+      "title": "Minor Thermal Burn (1st & Small 2nd Degree)",
+      "subtitle": "Hotplate, Autoclave, Steam, Mild Flame",
+      "targetArea": "Skin",
+      "urgency": "MODERATE",
+      "specialWarning": "Cool running tap water limits burn depth; seek clinical evaluation for burns on the face, hands, joints, or signs of infection.",
+      "immediateSteps": [
+        "Remove the heat source and gently remove nearby rings, watches, or jewelry before swelling begins.",
+        "Hold the burn under cool (NOT icy) low-pressure running tap water for 10–15 minutes.",
+        "Cover loosely with a clean wet or dry sterile non-stick gauze dressing.",
+        "Seek medical care if the burn involves the face, hands, feet, or joints, or develops signs of infection."
+      ],
+      "doNotList": [
+        "Do NOT apply ice or ice-water.",
+        "Do NOT apply ointments, creams, or salves.",
+        "Do NOT puncture or tear blisters."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 15,
+      "timerSeconds": 900,
+      "timerLabel": "Cool Water Timer",
+      "antidoteInfo": null,
+      "keywords": ["heat", "hotplate", "autoclave", "steam", "blister", "scald", "minor burn"],
+      "emsInfoTip": "Note burn surface area and time of injury if clinic evaluation is needed"
+    },
+    {
+      "id": "burn_severe_fire",
+      "categoryId": "BURN",
+      "title": "Severe Thermal Burn (Large 2nd/3rd Degree) & Clothing on Fire",
+      "subtitle": "Deep Burns, Charred Tissue, Active Flames",
+      "targetArea": "General",
+      "urgency": "CRITICAL",
+      "specialWarning": "Full-thickness (3rd-degree) burns may appear dry, white, or charred and feel painless due to destroyed nerve endings.",
+      "immediateSteps": [
+        "Extinguish flames immediately using a fire blanket, adjacent safety shower, or Stop, Drop, and Roll.",
+        "Call Emergency Services immediately.",
+        "Remove loose jewelry or clothing ONLY if NOT melted or stuck to the skin.",
+        "Cover burns loosely with a dry sterile dressing and wrap the victim gently to prevent hypothermia and shock."
+      ],
+      "doNotList": [
+        "Do NOT pull clothing stuck or melted to skin.",
+        "Do NOT apply prolonged cold water to head or torso (hypothermia risk).",
+        "Do NOT use non-sterile water on open blisters.",
+        "Do NOT apply creams or ointments."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["fire", "flames", "third degree", "charred", "blanket", "clothing on fire", "severe burn"],
+      "emsInfoTip": "Keep victim warm during transport; report burn cause, inhalation risk, and victim's name/medications to EMS"
+    },
+    {
+      "id": "gas_toxic",
+      "categoryId": "GAS",
+      "title": "Toxic or Asphyxiant Gas / Vapor Inhalation",
+      "subtitle": "Solvent Vapors, Nitrogen, CO, H₂S, Cyanide",
+      "targetArea": "Respiratory",
+      "urgency": "CRITICAL",
+      "specialWarning": "Assess the room atmosphere and call for backup FIRST—unprotected rescuers rapidly become secondary victims in oxygen-deficient or toxic spaces.",
+      "immediateSteps": [
+        "FIRST assess atmosphere safety and alert nearby personnel/emergency responders before approaching.",
+        "Move the victim safely to fresh air and loosen tight collars or lab coats.",
+        "Monitor continuously for drowsiness, apathy, confusion, or loss of consciousness.",
+        "If unconscious and breathing, place in the Recovery Position; if not breathing, call EMS and begin CPR without inhaling victim's exhalation."
+      ],
+      "doNotList": [
+        "Do NOT enter a toxic/oxygen-deficient space without assessing risk and alerting others.",
+        "Do NOT inhale the victim's exhaled breath during rescue breathing."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": "High-Flow Oxygen (Administered by EMS)",
+      "keywords": ["fumes", "solvent", "asphyxia", "nitrogen", "CO", "H2S", "somnolence", "SCBA", "CPR"],
+      "emsInfoTip": "Bring gas/solvent SDS, estimated exposure duration, and victim's name/medications for EMS"
+    },
+    {
+      "id": "gas_airway_burn",
+      "categoryId": "GAS",
+      "title": "Corrosive / Irritant Vapor Inhalation (Airway Burn)",
+      "subtitle": "Chlorine, Ammonia, HCl, Formalin Vapors",
+      "targetArea": "Respiratory",
+      "urgency": "CRITICAL",
+      "specialWarning": "Corrosive vapors can cause delayed pulmonary edema (fluid in lungs) hours after exposure—emergency medical assessment is mandatory even if early symptoms seem mild.",
+      "immediateSteps": [
+        "Evacuate the victim safely to fresh, uncontaminated air.",
+        "Keep a conscious victim seated upright at rest to ease breathing and reduce airway swelling.",
+        "Call Emergency Services immediately even if coughing or wheezing appears mild initially.",
+        "Begin CPR immediately if respiratory or cardiac arrest occurs, and provide the chemical SDS to EMS."
+      ],
+      "doNotList": [
+        "Do NOT allow the victim to walk or exert themselves after corrosive vapor inhalation.",
+        "Do NOT leave the victim unmonitored—delayed airway swelling or pulmonary edema can occur."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["chlorine", "ammonia", "HCl", "formalin", "respiratory", "airway", "pulmonary edema", "vapor"],
+      "emsInfoTip": "Bring chemical SDS, ventilation conditions & victim's name, age, and medications for EMS"
+    },
+    {
+      "id": "cut_minor_glass",
+      "categoryId": "CUT",
+      "title": "Minor Cut, Abrasion & Broken Glass Wound",
+      "subtitle": "Superficial Glassware Cuts & Lab Scrapes",
+      "targetArea": "Skin",
+      "urgency": "MODERATE",
+      "specialWarning": "Inspect carefully for tiny glass fragments; confirm the glassware did not contain hazardous chemicals or biohazards.",
+      "immediateSteps": [
+        "Put on clean nitrile gloves before touching the wound.",
+        "Wash the wound thoroughly under clean running water and mild soap to flush out loose glass fragments.",
+        "Pat dry with sterile gauze, disinfect with a standard skin antiseptic, and cover with a clean adhesive bandage.",
+        "Verify tetanus vaccination status and visit a clinic if the cut is deep, gaping, or may require stitches."
+      ],
+      "doNotList": [
+        "Do NOT probe blindly for embedded glass shards if deeply lodged.",
+        "Do NOT seal a dirty or glass-contaminated wound without thorough flushing."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 5,
+      "timerSeconds": 300,
+      "timerLabel": "Wound Rinse Timer",
+      "antidoteInfo": null,
+      "keywords": ["glass", "scalpel", "scrape", "tetanus", "minor cut", "abrasion"],
+      "emsInfoTip": "Check last tetanus booster date and confirm what chemical/reagent touched the glassware"
+    },
+    {
+      "id": "cut_arterial",
+      "categoryId": "CUT",
+      "title": "Severe External Bleeding (Hemorrhage)",
+      "subtitle": "Arterial Spurting or Heavy Laceration",
+      "targetArea": "General",
+      "urgency": "CRITICAL",
+      "specialWarning": "Uncontrolled hemorrhage rapidly causes fatal hypovolemic shock—apply direct pressure immediately without delay.",
+      "immediateSteps": [
+        "Put on nitrile gloves and apply immediate, firm DIRECT PRESSURE over the bleeding site with sterile gauze or the cleanest cloth immediately within reach.",
+        "Elevate the injured limb above heart level if no fracture is suspected, while maintaining continuous pressure.",
+        "Call Emergency Services immediately; stack extra dressings on top if blood soaks through.",
+        "If direct pressure and elevation fail, compress the feeding artery against the underlying bone; lay victim flat, elevate feet, and keep warm to prevent shock."
+      ],
+      "doNotList": [
+        "Do NOT waste time searching for sterile gauze while heavy bleeding continues—press immediately with clean cloth.",
+        "Do NOT lift the original soaked dressing to peek at the wound."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 5,
+      "timerSeconds": 300,
+      "timerLabel": "Direct Pressure Timer",
+      "antidoteInfo": null,
+      "keywords": ["arterial", "blood loss", "shock", "laceration", "bleeding", "hemorrhage"],
+      "emsInfoTip": "Report estimated blood loss, time pressure started, and victim's name/medications (e.g., blood thinners) to EMS"
+    },
+    {
+      "id": "cut_impaled",
+      "categoryId": "CUT",
+      "title": "Impaled Object / Deep Puncture Wound",
+      "subtitle": "Embedded Glass Shard, Cannula, or Sharp Instrument",
+      "targetArea": "General",
+      "urgency": "CRITICAL",
+      "specialWarning": "An impaled glass shard or sharp instrument can act as a plug sealing a severed vessel—removing it in the lab can trigger fatal hemorrhage.",
+      "immediateSteps": [
+        "Call Emergency Services immediately.",
+        "Stabilize the embedded object in place by building bulky sterile gauze padding around its base without pressing down on the tip.",
+        "Control surrounding bleeding gently without shifting the object, and monitor closely for shock."
+      ],
+      "doNotList": [
+        "Do NOT pull out or remove an impaled glass shard or sharp object (causes severe hemorrhage)."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["glass shard", "needle", "syringe", "impaled", "cannula", "puncture"],
+      "emsInfoTip": "Inform EMS of object material, depth/angle, and any chemical/biological residue on the sharp"
+    },
+    {
+      "id": "cut_nosebleed",
+      "categoryId": "CUT",
+      "title": "Nosebleed (Epistaxis)",
+      "subtitle": "Spontaneous or Irritant-Triggered Nasal Bleeding",
+      "targetArea": "Nose",
+      "urgency": "MODERATE",
+      "specialWarning": "Leaning backward causes blood to drain into the throat and stomach, triggering choking or vomiting.",
+      "immediateSteps": [
+        "Have the person sit upright and tilt their head slightly FORWARD.",
+        "Pinch the soft lower part of the nostrils firmly together between thumb and index finger continuously for 10 minutes.",
+        "Instruct the person to breathe calmly through the mouth and spit out any blood in the mouth.",
+        "Go to a health center if bleeding does not stop after 15–20 minutes of continuous pressure."
+      ],
+      "doNotList": [
+        "Do NOT tilt the head backward."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 10,
+      "timerSeconds": 600,
+      "timerLabel": "Pinch Pressure Timer",
+      "antidoteInfo": null,
+      "keywords": ["nose", "bleeding", "nosebleed", "epistaxis"],
+      "emsInfoTip": "Seek urgent care if bleeding persists >20 minutes, follows head trauma, or victim takes anticoagulants"
+    },
+    {
+      "id": "cut_internal_hematoma",
+      "categoryId": "CUT",
+      "title": "Internal Bleeding & Hematoma (Bruising)",
+      "subtitle": "Blunt Impact, Fall, Blast Pressure, or Soft-Tissue Bruise",
+      "targetArea": "General",
+      "urgency": "HIGH",
+      "specialWarning": "Dizziness, abdominal rigidity, or vomiting blood after a fall or pressure blast indicates life-threatening internal bleeding.",
+      "immediateSteps": [
+        "For minor surface bruise/hematoma: apply a cloth-wrapped ice pack over the skin for 10 minutes to constrict capillaries.",
+        "For suspected internal bleeding (abdominal pain, dizziness, pale cold sweat, or vomiting blood): call Emergency Services immediately.",
+        "Keep the victim lying still and warm with a blanket, monitoring breathing and consciousness.",
+        "Give nothing by mouth until evaluated by emergency physicians."
+      ],
+      "doNotList": [
+        "Do NOT apply bare ice directly onto skin without a cloth barrier.",
+        "Do NOT give food, water, or oral analgesics if internal bleeding is suspected."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 10,
+      "timerSeconds": 600,
+      "timerLabel": "Ice Pack Timer",
+      "antidoteInfo": null,
+      "keywords": ["bruise", "hematoma", "vomiting blood", "abdominal", "internal bleeding", "bleeding"],
+      "emsInfoTip": "Report mechanism of injury (fall height, blast, impact) and vital sign changes to EMS"
+    },
+    {
+      "id": "elec_shock",
+      "categoryId": "ELEC",
+      "title": "Electric Shock & Safe Rescuer Separation",
+      "subtitle": "Live Equipment, Power Supplies, High/Low Voltage",
+      "targetArea": "General",
+      "urgency": "CRITICAL",
+      "specialWarning": "Ensure YOUR safety FIRST—never touch an electrified person directly or step onto wet floors around live equipment.",
+      "immediateSteps": [
+        "FIRST disconnect power at the main circuit breaker, wall switch, or emergency shutoff—or unplug safely.",
+        "If power cannot be cut, stand on dry rubber or wood and push/separate the victim using a dry, non-conductive wooden or plastic object.",
+        "Call Emergency Services immediately.",
+        "Once completely separated from power, check breathing and pulse; begin CPR immediately if absent."
+      ],
+      "doNotList": [
+        "Do NOT touch the victim while still in contact with live electricity.",
+        "Do NOT touch wet electrical instruments."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["voltage", "electrocution", "power", "wet hands", "breaker", "CPR", "electric shock"],
+      "emsInfoTip": "Bring estimated voltage/current, contact duration, and victim's name, age, and medications for EMS"
+    },
+    {
+      "id": "elec_burns",
+      "categoryId": "ELEC",
+      "title": "Electrical Burns (Entry & Exit Wounds)",
+      "subtitle": "Arc Flash & Current Pathway Burns",
+      "targetArea": "General",
+      "urgency": "CRITICAL",
+      "specialWarning": "Electrical current causes deep internal tissue destruction and delayed cardiac arrhythmias even when surface entry/exit wounds appear small and painless.",
+      "immediateSteps": [
+        "Only after power is verified OFF, inspect both the entry site and potential exit sites (hands, feet) for dry, charred 3rd-degree burns.",
+        "Cover entry and exit wounds loosely with dry sterile gauze.",
+        "Keep the victim lying down calmly and monitor pulse and breathing continuously for delayed cardiac arrhythmia.",
+        "Ensure mandatory hospital evaluation—even if the victim feels fine."
+      ],
+      "doNotList": [
+        "Do NOT apply creams, ointments, or wet dressings to electrical burns.",
+        "Do NOT allow a victim of electric shock to walk away without cardiac monitoring."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["arc", "current", "cardiac", "third degree", "electrical burn", "entry", "exit"],
+      "emsInfoTip": "Note both entry/exit wound locations and whether loss of consciousness occurred for EMS"
+    },
+    {
+      "id": "bio_needlestick",
+      "categoryId": "BIO",
+      "title": "Needlestick, Sharps & Infected Broken Glass Wound",
+      "subtitle": "Bloodborne Pathogen & Contaminated Sharps Exposure",
+      "targetArea": "Skin",
+      "urgency": "CRITICAL",
+      "specialWarning": "Immediate washing plus urgent Post-Exposure Prophylaxis (PEP) evaluation within hours dramatically reduces HBV/HIV transmission risk.",
+      "immediateSteps": [
+        "Put on clean gloves as a rescuer before assisting.",
+        "Immediately wash the puncture or cut thoroughly with soap and copious running water without harsh scrubbing.",
+        "Cover cleanly with a sterile dressing and document the exact source specimen, pathogen, and time of exposure.",
+        "Go IMMEDIATELY to the ER or Occupational Health for Post-Exposure Prophylaxis (PEP) and HBV evaluation."
+      ],
+      "doNotList": [
+        "Do NOT suck the wound or scrub harshly with bleach."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 5,
+      "timerSeconds": 300,
+      "timerLabel": "Soap & Water Wash Timer",
+      "antidoteInfo": "Post-Exposure Prophylaxis (PEP) & HBV Evaluation",
+      "keywords": ["HBV", "HIV", "bloodborne", "pathogen", "pus", "sharps", "biohazard", "needlestick"],
+      "emsInfoTip": "Bring source sample ID, suspected pathogen, exposure time, and vaccination history to Occupational Health / ER"
+    },
+    {
+      "id": "bio_mucosa_splash",
+      "categoryId": "BIO",
+      "title": "Blood / Infectious Fluid Splash to Eyes or Mouth",
+      "subtitle": "Mucous Membrane Biohazard Exposure",
+      "targetArea": "Eyes / Mouth",
+      "urgency": "CRITICAL",
+      "specialWarning": "Infectious fluids absorb rapidly across conjunctiva and oral mucosa—irrigate immediately and report for PEP assessment.",
+      "immediateSteps": [
+        "If splashed in eyes: irrigate continuously at an eyewash station with water or sterile saline for 15 minutes.",
+        "If sucked or splashed into the mouth: spit out immediately and rinse the mouth repeatedly with clean water (spitting after each rinse).",
+        "Document the pathogen or specimen source and report IMMEDIATELY to the ER / Occupational Health."
+      ],
+      "doNotList": [
+        "Do NOT swallow contaminated fluid.",
+        "Do NOT force vomiting."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 15,
+      "timerSeconds": 900,
+      "timerLabel": "Mucosa Flush Timer",
+      "antidoteInfo": "Post-Exposure Prophylaxis (PEP) Evaluation",
+      "keywords": ["mucous membrane", "eye splash", "mouth pipetting", "serum", "plasma", "saliva", "HBV"],
+      "emsInfoTip": "Report exact biological agent/donor status and time of splash to ER / Occupational Health"
+    },
+    {
+      "id": "bio_aerosol_specimen",
+      "categoryId": "BIO",
+      "title": "Pathogen / Biohazard Aerosol or Unfixed Specimen Exposure",
+      "subtitle": "Unfixed Histology, Cryotomy, BSL Aerosol Release",
+      "targetArea": "Respiratory / General",
+      "urgency": "HIGH",
+      "specialWarning": "Protect yourself with appropriate PPE first so rescuers do not become exposed to airborne or surface pathogens.",
+      "immediateSteps": [
+        "Protect yourself first with appropriate PPE (mask/respirator, gloves, eye protection) before entering.",
+        "Separate the patient from the biological source and carefully remove contaminated lab coat and gloves.",
+        "Record the exact biological agent, concentration, fixation status, and exposure duration.",
+        "Call EMS/ER and warn the receiving hospital in advance if isolation or decontamination precautions are needed."
+      ],
+      "doNotList": [
+        "Do NOT enter an active biohazard aerosol area unprotected.",
+        "Do NOT carry contaminated lab coats or specimens into clean hospital or office zones."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["virus", "bacteria", "histology", "cryotomy", "unfixed tissue", "BSL", "aerosol"],
+      "emsInfoTip": "Provide Biosafety Level (BSL), agent name, fixation status, and exposure duration to EMS and receiving ER"
+    },
+    {
+      "id": "gen_pia_unconscious",
+      "categoryId": "GEN",
+      "title": "P.I.A. Emergency Response & Unconscious Victim (Recovery Position)",
+      "subtitle": "Protect • Inform • Assist & Airway Protection",
+      "targetArea": "General",
+      "urgency": "CRITICAL",
+      "specialWarning": "An unconscious victim lying flat on their back risks airway obstruction from the tongue or vomit—check breathing and use the Recovery Position.",
+      "immediateSteps": [
+        "PROTECT: Ensure your own safety first; move the victim only if the immediate environment poses danger.",
+        "INFORM: Call Emergency Services (112 / 911 / local EMS) and alert lab supervisors/security; gather victim's name, age, medications, and relevant SDS.",
+        "ASSIST: Stay calm, check responsiveness and normal breathing for up to 10 seconds.",
+        "If unconscious and breathing normally, roll onto the unaffected side into the Recovery Position to keep the airway open and keep warm; if not breathing, start CPR."
+      ],
+      "doNotList": [
+        "Do NOT leave an unconscious person flat on their back if breathing and no spinal injury is suspected.",
+        "Do NOT give fluids or food to an unconscious or drowsy person."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["unconscious", "fainting", "recovery position", "PIA", "112", "911", "EMS", "CPR"],
+      "emsInfoTip": "Bring SDS / container label & victim's name, age, and medications for EMS"
+    },
+    {
+      "id": "gen_cpr_bls",
+      "categoryId": "GEN",
+      "title": "Adult CPR & Respiratory Arrest (Basic Life Support)",
+      "subtitle": "30 Compressions : 2 Rescue Breaths & AED",
+      "targetArea": "Cardiac / Airway",
+      "urgency": "CRITICAL",
+      "specialWarning": "Every second without perfusion reduces survival—start high-quality chest compressions immediately once unresponsiveness and absent normal breathing are confirmed.",
+      "immediateSteps": [
+        "Verify unresponsiveness and absence of normal breathing/chest movement; have someone call Emergency Services and fetch an AED immediately.",
+        "Place the heel of one hand on the lower third of the sternum, place the other hand on top, and keep fingers off the chest wall.",
+        "Push hard and fast (~5 cm depth at 100–120 compressions/min), allowing full chest recoil between compressions.",
+        "Perform 30 compressions : 2 rescue breaths (head-tilt chin-lift, pinch nose, watch chest rise; use a pocket barrier mask, or perform hands-only CPR if untrained or mouth chemical hazard exists); swap rescuers every 2 minutes until EMS/AED takes over."
+      ],
+      "doNotList": [
+        "Do NOT interrupt chest compressions for more than 10 seconds.",
+        "Do NOT perform unprotected mouth-to-mouth if toxic chemicals/poisons are on the victim's face or lips."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 120,
+      "timerLabel": "2-Min CPR Cycle Timer",
+      "antidoteInfo": "Automated External Defibrillator (AED)",
+      "keywords": ["CPR", "cardiac arrest", "resuscitation", "chest compressions", "AED", "not breathing"],
+      "emsInfoTip": "Report time collapse was witnessed, number of CPR cycles/AED shocks delivered, and any suspected toxic exposure"
+    },
+    {
+      "id": "gen_trauma_spinal",
+      "categoryId": "GEN",
+      "title": "Traumatic Injury, Fall & Suspected Fracture / Spinal Injury",
+      "subtitle": "Explosion Impact, Lab Fall, Suspected Spine/Bone Injury",
+      "targetArea": "Spine / Bones",
+      "urgency": "CRITICAL",
+      "specialWarning": "After any explosion or fall—even from a few feet—always assume spinal injury until cleared by emergency physicians.",
+      "immediateSteps": [
+        "Call Emergency Services immediately.",
+        "Assume spinal injury after any explosion or fall; keep the victim completely still and stabilize the head and neck inline.",
+        "Cut away clothing carefully around injuries to inspect for hidden bleeding without moving the spine or limb.",
+        "Lightly cover open fractures with sterile dressing and keep the victim warm with a blanket."
+      ],
+      "doNotList": [
+        "Do NOT move the victim unless the local environment is life-threatening.",
+        "Do NOT attempt to reset a broken bone."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["explosion", "fall", "broken bone", "fracture", "spine", "spinal", "neck"],
+      "emsInfoTip": "Report mechanism (blast force or fall height) and any numbness, weakness, or neck/back pain to EMS"
+    },
+    {
+      "id": "gen_shock",
+      "categoryId": "GEN",
+      "title": "Shock (Hypovolemic / Severe Trauma)",
+      "subtitle": "Pale Cold Skin, Rapid Weak Pulse, Falling Blood Pressure",
+      "targetArea": "Circulatory",
+      "urgency": "CRITICAL",
+      "specialWarning": "Circulatory shock from blood loss, burns, or trauma rapidly becomes irreversible—prioritize bleeding control, warmth, and rapid EMS transport.",
+      "immediateSteps": [
+        "Call Emergency Services immediately.",
+        "Lay the victim flat and elevate the feet ~20–30 cm ONLY if no spinal, head, or leg fracture is suspected.",
+        "Control any active external bleeding with firm direct pressure.",
+        "Loosen tight clothing around the neck/chest, cover with a blanket to conserve body heat, and monitor breathing continuously."
+      ],
+      "doNotList": [
+        "Do NOT give food, water, or fluids by mouth."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["shock", "pale", "cold sweat", "weak pulse", "blood loss", "hypovolemic"],
+      "emsInfoTip": "Track breathing rate, consciousness changes, and bleeding control measures for EMS"
+    },
+    {
+      "id": "medical_seizure",
+      "categoryId": "GEN",
+      "title": "Seizure in the Lab",
+      "subtitle": "Convulsions & Post-Seizure Airway Care",
+      "targetArea": "Neurological",
+      "urgency": "HIGH",
+      "specialWarning": "Protect the person from surrounding glassware, hotplates, and chemical hazards during convulsions.",
+      "immediateSteps": [
+        "Clear the surrounding bench/floor of hard or sharp objects, chemicals, and glassware.",
+        "Ease the person onto the floor and cushion their head with something soft.",
+        "Once convulsions stop, turn the person gently onto their side (Recovery Position) to keep the airway clear.",
+        "Time the seizure and call Emergency Services if it lasts longer than 5 minutes, repeats, or the victim was injured/exposed to toxins."
+      ],
+      "doNotList": [
+        "Do NOT try to hold the person down or restrain their movements.",
+        "Do NOT put anything in the person's mouth.",
+        "Do NOT offer water or food until they are fully alert."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["seizure", "convulsions", "epilepsy", "unconscious", "recovery position"],
+      "emsInfoTip": "Note seizure start time, duration, and any potential chemical exposure for EMS"
+    },
+    {
+      "id": "cold_rad_cryo",
+      "categoryId": "COLD_RAD",
+      "title": "Cryogenic Burns (Liquid Nitrogen & Dry Ice)",
+      "subtitle": "LN2, Dry Ice, Extreme Cold & Frostbite",
+      "targetArea": "Skin",
+      "urgency": "HIGH",
+      "specialWarning": "Frozen tissue is brittle and easily lacerated by rubbing or dry heat—rewarm gently in warm (NOT hot) water.",
+      "immediateSteps": [
+        "Move away from the cryogen source and gently remove constricting rings, watches, or clothing if NOT frozen to the skin.",
+        "Warm the affected area slowly in circulating warm (NOT hot) water (37–40°C)—or using gentle body heat (e.g., cold hand inside armpit) if there is no open wound.",
+        "Cover thawed skin loosely with dry sterile non-stick gauze.",
+        "If skin appears white, waxy, hard, or blistered, transport urgently to the ER."
+      ],
+      "doNotList": [
+        "Do NOT rub or massage frostbitten skin.",
+        "Do NOT use hot water or dry direct heat."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": 15,
+      "timerSeconds": 900,
+      "timerLabel": "Warm Water Thaw Timer",
+      "antidoteInfo": "Warm Water (37–40°C)",
+      "keywords": ["N₂", "N2", "LN2", "liquid nitrogen", "dry ice", "frostbite", "extreme cold", "cryo"],
+      "emsInfoTip": "Report cryogen involved, duration of contact, and victim's name/medications to EMS"
+    },
+    {
+      "id": "cold_rad_radiation",
+      "categoryId": "COLD_RAD",
+      "title": "Radiation Exposure (Alpha, Beta, X-Ray, Gamma)",
+      "subtitle": "Radioisotopes, X-Ray Beams, Radiological Contamination",
+      "targetArea": "General",
+      "urgency": "CRITICAL",
+      "specialWarning": "Prioritize rescuer safety—shut down beam interlocks or shield/isolate the source immediately so rescuers do not receive secondary exposure.",
+      "immediateSteps": [
+        "Prioritize rescuer safety; immediately shut down the radiation source (beam/X-ray interlock) or safely move the patient away from the source.",
+        "Call Emergency Services and the Radiation Safety Officer immediately.",
+        "If radioactive dust or liquid contamination is suspected, carefully remove outer lab coat and clothing into a labeled bag without spreading contamination.",
+        "Record the exact isotope/source type, exposure duration, and distance for ambulance and hospital crews."
+      ],
+      "doNotList": [
+        "Do NOT approach an energized X-ray or unshielded gamma source before shutting it off.",
+        "Do NOT spread suspected radioactive dust or liquid outside the containment zone."
+      ],
+      "forbiddenActions": [],
+      "washTimerMinutes": null,
+      "timerSeconds": 0,
+      "antidoteInfo": null,
+      "keywords": ["isotope", "radioactive", "gamma", "x-ray", "contamination", "alpha", "beta", "radiation"],
+      "emsInfoTip": "Provide exact isotope/source type, activity, exposure duration, and distance for EMS and hospital crew"
+    }
+  ]
+}

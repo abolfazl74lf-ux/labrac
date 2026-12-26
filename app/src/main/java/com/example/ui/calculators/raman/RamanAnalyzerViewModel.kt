@@ -1,0 +1,1121 @@
+package com.example.ui.calculators.raman
+
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ir.CalibrationAnchor
+import com.example.data.ir.CalibrationPinType
+import com.example.data.ir.IrCalibrationAxis
+import com.example.data.ir.IrCalibrationEngine
+import com.example.data.ir.IrMarker
+import com.example.data.ir.NormalizedPoint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.roundToInt
+
+data class RamanPeak(
+    val minWavenumber: Int,
+    val maxWavenumber: Int,
+    val bond: String,
+    val functionalGroup: String,
+    val intensity: String
+)
+
+class RamanAnalyzerViewModel : ViewModel() {
+
+    companion object {
+        private const val AUTO_SAVE_DEBOUNCE_MS = 300L
+
+        /**
+         * Curated characteristic Raman shift database with proper Unicode chemical subscripts,
+         * superscripts, and en-dashes. Exposed on companion object so pure JVM tests can inspect
+         * notation and search normalization without Android Bitmap initialization.
+         */
+        val DEFAULT_RAMAN_DATABASE: List<RamanPeak> = listOf(
+            // Polymer & Biopolymer Specific
+            RamanPeak(500, 540, "S–S stretch", "Disulfides (Proteins, Cross-linking)", "Strong"),
+            RamanPeak(600, 700, "C–S stretch", "Thioethers, Cysteine", "Medium"),
+            RamanPeak(800, 900, "O–O stretch", "Peroxides (Initiators)", "Strong"),
+            RamanPeak(1050, 1150, "C–O–C stretch", "Glycosidic Linkages (Alginate, Chitosan, PEG)", "Strong"),
+            RamanPeak(1000, 1100, "C–C alicyclic/aliphatic chain", "Polymer Backbones", "Medium-Strong"),
+            RamanPeak(1620, 1680, "C=C stretch", "Alkenes (Unsaturated polymers, Monomers)", "Strong"),
+            RamanPeak(1580, 1620, "C=C stretch", "Aromatic rings (Polystyrene, Lignin)", "Strong"),
+
+            // Carbon & Hybridization (sp² / sp³)
+            RamanPeak(1320, 1360, "sp³ diamond / D-band", "Carbon (sp³ C–C, Disordered sp² edges)", "Strong"),
+            RamanPeak(1570, 1600, "sp² G-band (E₂g)", "Graphene, Carbon Nanotubes, sp² Carbon", "Very Strong"),
+            RamanPeak(2650, 2720, "sp² 2D-band", "Graphene & Graphitic Carbon Layers", "Strong"),
+
+            // Proteins & Amino Acids
+            RamanPeak(1630, 1680, "Amide I (C=O stretch)", "Proteins / Peptides", "Medium-Strong"),
+            RamanPeak(1510, 1580, "Amide II (N–H bend, C–N stretch)", "Proteins / Peptides", "Weak"),
+            RamanPeak(1250, 1350, "Amide III (C–N stretch, N–H bend)", "Proteins / Peptides", "Medium"),
+            RamanPeak(1000, 1005, "Phenyl ring breathing", "Phenylalanine (Very sharp)", "Very Strong"),
+            RamanPeak(830, 850, "Tyrosine doublet", "Tyrosine", "Medium"),
+            RamanPeak(750, 760, "Indole ring breathing", "Tryptophan", "Strong"),
+
+            // Nucleotides, Phosphates & Oxyanions
+            RamanPeak(1080, 1100, "PO₂⁻ symmetric stretch", "DNA/RNA Backbone", "Strong"),
+            RamanPeak(950, 980, "PO₄³⁻ symmetric stretch", "Phosphates, Hydroxyapatite", "Strong"),
+            RamanPeak(780, 800, "O–P–O stretch", "Nucleic Acids", "Medium"),
+            RamanPeak(980, 995, "SO₄²⁻ symmetric stretch", "Sulfates (Inorganic Oxyanion)", "Very Strong"),
+            RamanPeak(1070, 1095, "CO₃²⁻ symmetric stretch", "Carbonates (Calcite, Aragonite)", "Strong"),
+            RamanPeak(1040, 1070, "NO₃⁻ symmetric stretch", "Nitrates (Inorganic Oxyanion)", "Very Strong"),
+            RamanPeak(925, 945, "ClO₄⁻ symmetric stretch", "Perchlorates (Reference Standard)", "Very Strong"),
+
+            // Common Organic & Aliphatic
+            RamanPeak(2100, 2260, "C≡C stretch", "Alkynes", "Very Strong"),
+            RamanPeak(2220, 2260, "C≡N stretch", "Nitriles", "Strong"),
+            RamanPeak(1400, 1450, "N=N stretch", "Azo compounds", "Strong"),
+            RamanPeak(2550, 2600, "S–H stretch", "Thiols", "Strong"),
+            RamanPeak(2850, 2950, "C–H stretch", "Aliphatic (Symmetric & Asymmetric)", "Strong"),
+            RamanPeak(3000, 3100, "C–H stretch", "Aromatic & Alkene", "Medium"),
+            RamanPeak(3200, 3600, "O–H stretch", "H₂O, Alcohols (Broad & Weak in Raman)", "Weak/Broad"),
+            RamanPeak(3300, 3500, "N–H / –NH₂ stretch", "Amines, Amides", "Medium"),
+            RamanPeak(1650, 1750, "C=O stretch", "Carbonyls (Esters, Ketones)", "Medium-Strong"),
+            RamanPeak(1440, 1465, "CH₂ / CH₃ deformation", "Aliphatic bending", "Medium-Strong"),
+            RamanPeak(1370, 1390, "CH₃ symmetric deformation", "Alkyl groups", "Medium"),
+
+            // Inorganic Oxides & Metal-Ligands
+            RamanPeak(400, 600, "M–O stretch", "Metal–Oxygen bonds", "Strong"),
+            RamanPeak(200, 400, "M–N stretch", "Metal–Nitrogen (Coordination complexes)", "Medium"),
+            RamanPeak(300, 400, "M–S stretch", "Metal–Sulfur", "Strong"),
+            RamanPeak(140, 155, "TiO₂ Eg mode", "Anatase TiO₂ Nanoparticles", "Very Strong"),
+            RamanPeak(440, 470, "SiO₂ / Si–O–Si bend", "Quartz, Silica Glass (SiO₂)", "Strong"),
+            RamanPeak(660, 680, "Fe₃O₄ A₁g mode", "Magnetite (Fe₃O₄) Iron Oxide", "Strong"),
+
+            // Halogens & Specialized Rings
+            RamanPeak(550, 750, "C–Cl stretch", "Alkyl chlorides", "Strong"),
+            RamanPeak(500, 600, "C–Br stretch", "Alkyl bromides", "Strong"),
+            RamanPeak(450, 500, "C–I stretch", "Alkyl iodides", "Strong"),
+            RamanPeak(1000, 1400, "C–F stretch", "Fluorocarbons", "Medium"),
+            RamanPeak(450, 550, "Si–O–Si stretch", "Siloxanes (PDMS)", "Strong"),
+            RamanPeak(700, 800, "C–Si stretch", "Silanes, Silicones", "Strong"),
+            RamanPeak(1300, 1370, "N–O symmetric stretch", "Nitro compounds", "Strong"),
+            RamanPeak(1030, 1060, "S=O stretch", "Sulfoxides", "Strong"),
+            RamanPeak(1120, 1160, "SO₂ symmetric stretch", "Sulfones", "Strong"),
+            RamanPeak(1050, 1250, "C=S stretch", "Thiocarbonyls", "Strong"),
+            RamanPeak(990, 1010, "Pyridine ring breathing", "Pyridine derivatives", "Very Strong"),
+            RamanPeak(1330, 1350, "Imidazolium ring breathing", "Ionic liquids, Histidine", "Strong"),
+            RamanPeak(1250, 1260, "Epoxide ring breathing", "Epoxies, Cross-linkers", "Medium-Strong")
+        )
+
+        /**
+         * Normalizes chemical Unicode subscripts, superscripts, charges, and dashes into lowercase
+         * plain ASCII so searches match both `PO4` / `PO4 3-` / `TiO2` / `CH2` / `sp2` / `C-F`
+         * and `PO₄³⁻` / `TiO₂` / `CH₂` / `sp²` / `C–F`.
+         */
+        fun normalizeChemicalText(input: String): String {
+            val sb = StringBuilder(input.length)
+            for (ch in input) {
+                when (ch) {
+                    '₀' -> sb.append('0')
+                    '₁' -> sb.append('1')
+                    '₂' -> sb.append('2')
+                    '₃' -> sb.append('3')
+                    '₄' -> sb.append('4')
+                    '₅' -> sb.append('5')
+                    '₆' -> sb.append('6')
+                    '₇' -> sb.append('7')
+                    '₈' -> sb.append('8')
+                    '₉' -> sb.append('9')
+                    '⁰' -> sb.append('0')
+                    '¹' -> sb.append('1')
+                    '²' -> sb.append('2')
+                    '³' -> sb.append('3')
+                    '⁴' -> sb.append('4')
+                    '⁵' -> sb.append('5')
+                    '⁶' -> sb.append('6')
+                    '⁷' -> sb.append('7')
+                    '⁸' -> sb.append('8')
+                    '⁹' -> sb.append('9')
+                    '⁺' -> sb.append('+')
+                    '⁻' -> sb.append('-')
+                    '–', '—', '−' -> sb.append('-')
+                    '≡' -> sb.append("≡")
+                    else -> sb.append(ch.lowercaseChar())
+                }
+            }
+            return sb.toString()
+        }
+
+        private fun normalizeCompact(input: String): String =
+            normalizeChemicalText(input).replace(" ", "")
+    }
+
+    // Tab Selection: 0 = Raman Digitizer, 1 = Raman Library
+    private val _selectedTab = MutableStateFlow(0)
+    val selectedTab: StateFlow<Int> = _selectedTab.asStateFlow()
+
+    // --- Workspace Persistence State ---
+    private var store: RamanWorkspaceStore? = null
+    private var isInitialized = false
+    private var autoSaveJob: Job? = null
+    private var activeIsSampleChart = false
+    private var activeImageFileName: String? = null
+
+    private val _profiles = MutableStateFlow<List<RamanSpectrumProfile>>(emptyList())
+    val profiles: StateFlow<List<RamanSpectrumProfile>> = _profiles.asStateFlow()
+
+    private val _activeProfileId = MutableStateFlow<String?>(null)
+    val activeProfileId: StateFlow<String?> = _activeProfileId.asStateFlow()
+
+    val activeProfile: StateFlow<RamanSpectrumProfile?> = combine(_profiles, _activeProfileId) { list, id ->
+        list.firstOrNull { it.id == id }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _saveStatus = MutableStateFlow("Saved")
+    val saveStatus: StateFlow<String> = _saveStatus.asStateFlow()
+
+    private val _thumbnailCacheVersion = MutableStateFlow(0)
+    val thumbnailCacheVersion: StateFlow<Int> = _thumbnailCacheVersion.asStateFlow()
+
+    // --- Raman Digitizer State ---
+    private val _spectrumBitmap = MutableStateFlow<Bitmap?>(null)
+    val spectrumBitmap: StateFlow<Bitmap?> = _spectrumBitmap.asStateFlow()
+
+    // Per-marker Y positions and optional assignment notes (kept separate so shared IrMarker stays untouched)
+    private val _markerYPositions = MutableStateFlow<Map<String, Float>>(emptyMap())
+    private val _markerNotes = MutableStateFlow<Map<String, String>>(emptyMap())
+    val markerNotes: StateFlow<Map<String, String>> = _markerNotes.asStateFlow()
+
+    // Default Raman Calibration: Left Anchor 0 cm⁻¹ (normalizedX = 0.08f), Right Anchor 3500 cm⁻¹ (normalizedX = 0.95f)
+    private val _calibration = MutableStateFlow(
+        IrCalibrationAxis(
+            startAnchor = CalibrationAnchor(normalizedX = 0.08f, wavenumber = 0f),
+            endAnchor = CalibrationAnchor(normalizedX = 0.95f, wavenumber = 3500f),
+            midAnchor = null,
+            axisY = 0.86f
+        )
+    )
+    val calibration: StateFlow<IrCalibrationAxis> = _calibration.asStateFlow()
+
+    private val _digitizerUiState = MutableStateFlow(RamanDigitizerUiState())
+    val digitizerUiState: StateFlow<RamanDigitizerUiState> = _digitizerUiState.asStateFlow()
+
+    // Database
+    val ramanDatabase: List<RamanPeak> = DEFAULT_RAMAN_DATABASE
+
+    // --- Search & Library State ---
+    private val _inputWavenumber = MutableStateFlow("")
+    val inputWavenumber: StateFlow<String> = _inputWavenumber.asStateFlow()
+
+    private val _selectedCategory = MutableStateFlow("All")
+    val selectedCategory: StateFlow<String> = _selectedCategory.asStateFlow()
+
+    val categories = listOf(
+        "All",
+        "Polymers & Backbone",
+        "Carbon & sp²/sp³",
+        "Proteins & Amino Acids",
+        "Nucleic Acids & Oxyanions",
+        "C–H & Aliphatic",
+        "Double & Triple Bonds",
+        "Inorganic & Rings"
+    )
+
+    private val _searchResults = MutableStateFlow<List<RamanPeak>>(ramanDatabase)
+    val searchResults: StateFlow<List<RamanPeak>> = _searchResults.asStateFlow()
+
+    // --- Initialization & Persistence ---
+
+    fun initializeWorkspace(context: Context) {
+        if (isInitialized) return
+        isInitialized = true
+        val wsStore = RamanWorkspaceStore.fromContext(context)
+        store = wsStore
+
+        viewModelScope.launch {
+            val loadedIndex = withContext(Dispatchers.IO) { wsStore.loadIndex() }
+            if (loadedIndex.profiles.isEmpty()) {
+                val seededProfile = withContext(Dispatchers.IO) {
+                    val sampleBitmap = RamanSampleSpectrumGenerator.generateSampleSpectrumBitmap()
+                    val profileId = UUID.randomUUID().toString()
+                    val cal = defaultCalibration()
+                    val p1 = IrCalibrationEngine.createMarker(
+                        normalizedX = IrCalibrationEngine.calculateNormalizedX(1002f, cal),
+                        calibration = cal
+                    )
+                    val p2 = IrCalibrationEngine.createMarker(
+                        normalizedX = IrCalibrationEngine.calculateNormalizedX(1602f, cal),
+                        calibration = cal
+                    )
+                    val p3 = IrCalibrationEngine.createMarker(
+                        normalizedX = IrCalibrationEngine.calculateNormalizedX(2920f, cal),
+                        calibration = cal
+                    )
+                    val peaks = listOf(
+                        p1.toRamanRecord(normalizedY = 0.50f),
+                        p2.toRamanRecord(normalizedY = 0.50f),
+                        p3.toRamanRecord(normalizedY = 0.50f)
+                    )
+                    val imageName = wsStore.saveImage(profileId, sampleBitmap)
+                    val now = System.currentTimeMillis()
+                    val profile = RamanSpectrumProfile(
+                        id = profileId,
+                        title = "Polystyrene Std",
+                        laserWavelengthNm = 532,
+                        sampleState = "Film",
+                        notes = "Built-in Raman reference spectrum (0–3500 cm⁻¹).",
+                        imageFileName = imageName,
+                        isSampleChart = true,
+                        calibration = cal.toRamanRecord(),
+                        peaks = peaks,
+                        toleranceCm = 25f,
+                        createdAtMillis = now,
+                        updatedAtMillis = now
+                    )
+                    wsStore.saveIndex(
+                        RamanWorkspaceIndex(
+                            activeProfileId = profile.id,
+                            profiles = listOf(profile)
+                        )
+                    )
+                    profile to sampleBitmap
+                }
+                _profiles.value = listOf(seededProfile.first)
+                _activeProfileId.value = seededProfile.first.id
+                applyProfileToUi(seededProfile.first, seededProfile.second, autoAnalyze = true)
+                _thumbnailCacheVersion.update { it + 1 }
+                _saveStatus.value = "Saved"
+            } else {
+                val targetId = loadedIndex.activeProfileId ?: loadedIndex.profiles.first().id
+                val targetProfile = loadedIndex.profiles.firstOrNull { it.id == targetId }
+                    ?: loadedIndex.profiles.first()
+                val loadedBitmap = withContext(Dispatchers.IO) {
+                    wsStore.loadImage(targetProfile.imageFileName)
+                }
+                _profiles.value = loadedIndex.profiles
+                _activeProfileId.value = targetProfile.id
+                applyProfileToUi(targetProfile, loadedBitmap, autoAnalyze = true)
+                _saveStatus.value = "Saved"
+            }
+        }
+    }
+
+    private fun defaultCalibration(): IrCalibrationAxis = IrCalibrationAxis(
+        startAnchor = CalibrationAnchor(normalizedX = 0.08f, wavenumber = 0f),
+        endAnchor = CalibrationAnchor(normalizedX = 0.95f, wavenumber = 3500f),
+        midAnchor = null,
+        axisY = 0.86f
+    )
+
+    private fun applyProfileToUi(
+        profile: RamanSpectrumProfile,
+        bitmap: Bitmap?,
+        autoAnalyze: Boolean
+    ) {
+        activeIsSampleChart = profile.isSampleChart
+        activeImageFileName = profile.imageFileName
+        val cal = profile.calibration.toAxis()
+        val markers = profile.peaks.map { it.toMarker() }
+        val yMap = profile.peaks.associate { it.id to it.normalizedY }
+        val noteMap = profile.peaks.associate { it.id to it.assignmentNote }.filterValues { it.isNotBlank() }
+
+        _spectrumBitmap.value = bitmap
+        _calibration.value = cal
+        _markerYPositions.value = yMap
+        _markerNotes.value = noteMap
+
+        val matches = if (autoAnalyze && markers.isNotEmpty()) {
+            markers.map { marker ->
+                RamanPeakMatch(marker, findMatchingPeaks(marker.wavenumber, profile.toleranceCm))
+            }.sortedBy { it.marker.wavenumber }
+        } else {
+            emptyList()
+        }
+
+        val firstId = markers.firstOrNull()?.id
+        val highlightedMarkers = markers.map { it.copy(isSelected = it.id == firstId) }
+        _digitizerUiState.value = RamanDigitizerUiState(
+            markers = highlightedMarkers,
+            peakMatches = matches.map { m ->
+                m.copy(marker = m.marker.copy(isSelected = m.marker.id == firstId))
+            },
+            selectedMarkerId = firstId,
+            selectedPeakId = firstId,
+            selectedCalibrationPin = null,
+            hasUnanalyzedChanges = !autoAnalyze && markers.isNotEmpty(),
+            isAnalyzing = false,
+            toleranceCm = profile.toleranceCm
+        )
+    }
+
+    private fun snapshotActiveProfile(): RamanSpectrumProfile? {
+        val id = _activeProfileId.value ?: return null
+        val existing = _profiles.value.firstOrNull { it.id == id } ?: return null
+        val yMap = _markerYPositions.value
+        val noteMap = _markerNotes.value
+        val peakRecords = _digitizerUiState.value.markers.map { marker ->
+            marker.toRamanRecord(
+                normalizedY = yMap[marker.id] ?: 0.5f,
+                assignmentNote = noteMap[marker.id] ?: ""
+            )
+        }
+        return existing.copy(
+            imageFileName = activeImageFileName,
+            isSampleChart = activeIsSampleChart,
+            calibration = _calibration.value.toRamanRecord(),
+            peaks = peakRecords,
+            toleranceCm = _digitizerUiState.value.toleranceCm,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+    }
+
+    private fun scheduleAutoSave() {
+        val wsStore = store ?: return
+        val snapshot = snapshotActiveProfile() ?: return
+
+        val updatedList = _profiles.value.map { if (it.id == snapshot.id) snapshot else it }
+        _profiles.value = updatedList
+        _saveStatus.value = "Saving…"
+
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            delay(AUTO_SAVE_DEBOUNCE_MS)
+            val indexToSave = RamanWorkspaceIndex(
+                activeProfileId = _activeProfileId.value,
+                profiles = _profiles.value
+            )
+            withContext(Dispatchers.IO) {
+                wsStore.saveIndex(indexToSave)
+            }
+            _saveStatus.value = "Saved"
+        }
+    }
+
+    fun flushSaveNow() {
+        val wsStore = store ?: return
+        val snapshot = snapshotActiveProfile()
+        if (snapshot != null) {
+            _profiles.value = _profiles.value.map { if (it.id == snapshot.id) snapshot else it }
+        }
+        autoSaveJob?.cancel()
+        val indexToSave = RamanWorkspaceIndex(
+            activeProfileId = _activeProfileId.value,
+            profiles = _profiles.value
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            wsStore.saveIndex(indexToSave)
+        }
+        _saveStatus.value = "Saved"
+    }
+
+    private fun persistActiveBitmapAsync(bitmap: Bitmap) {
+        val wsStore = store ?: return
+        val profileId = _activeProfileId.value ?: return
+        _saveStatus.value = "Saving…"
+        viewModelScope.launch {
+            val savedFileName = withContext(Dispatchers.IO) {
+                wsStore.saveImage(profileId, bitmap)
+            }
+            if (savedFileName != null && _activeProfileId.value == profileId) {
+                activeImageFileName = savedFileName
+                _thumbnailCacheVersion.update { it + 1 }
+                scheduleAutoSave()
+            } else {
+                _saveStatus.value = "Saved"
+            }
+        }
+    }
+
+    suspend fun loadThumbnailForProfile(profile: RamanSpectrumProfile): Bitmap? {
+        val wsStore = store ?: return null
+        return withContext(Dispatchers.IO) {
+            wsStore.loadThumbnail(profile.imageFileName, maxDim = 240)
+        }
+    }
+
+    // --- Multi-Spectrum CRUD ---
+
+    fun switchToSpectrum(profileId: String) {
+        if (profileId == _activeProfileId.value) return
+        val target = _profiles.value.firstOrNull { it.id == profileId } ?: return
+        val wsStore = store
+
+        // Synchronously snapshot current profile into list before switching
+        val snapshot = snapshotActiveProfile()
+        val updatedList = if (snapshot != null) {
+            _profiles.value.map { if (it.id == snapshot.id) snapshot else it }
+        } else {
+            _profiles.value
+        }
+        _profiles.value = updatedList
+        _activeProfileId.value = target.id
+
+        viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                wsStore?.saveIndex(
+                    RamanWorkspaceIndex(
+                        activeProfileId = target.id,
+                        profiles = updatedList
+                    )
+                )
+                wsStore?.loadImage(target.imageFileName)
+            }
+            applyProfileToUi(target, bitmap, autoAnalyze = true)
+            _saveStatus.value = "Saved"
+        }
+    }
+
+    fun createNewSpectrum(
+        title: String,
+        laserWavelengthNm: Int,
+        sampleState: String,
+        notes: String
+    ) {
+        val snapshot = snapshotActiveProfile()
+        val baseList = if (snapshot != null) {
+            _profiles.value.map { if (it.id == snapshot.id) snapshot else it }
+        } else {
+            _profiles.value
+        }
+        val nextNum = baseList.size + 1
+        val safeTitle = title.trim().ifBlank { "Raman Spectrum #$nextNum" }
+        val now = System.currentTimeMillis()
+        val newProfile = RamanSpectrumProfile(
+            id = UUID.randomUUID().toString(),
+            title = safeTitle,
+            laserWavelengthNm = laserWavelengthNm,
+            sampleState = sampleState.ifBlank { "Powder" },
+            notes = notes.trim(),
+            imageFileName = null,
+            isSampleChart = false,
+            calibration = defaultCalibration().toRamanRecord(),
+            peaks = emptyList(),
+            toleranceCm = 25f,
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )
+        val newList = listOf(newProfile) + baseList
+        _profiles.value = newList
+        _activeProfileId.value = newProfile.id
+        applyProfileToUi(newProfile, bitmap = null, autoAnalyze = false)
+        _selectedTab.value = 0
+
+        val wsStore = store
+        if (wsStore != null) {
+            _saveStatus.value = "Saving…"
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
+                    wsStore.saveIndex(
+                        RamanWorkspaceIndex(
+                            activeProfileId = newProfile.id,
+                            profiles = newList
+                        )
+                    )
+                }
+                _saveStatus.value = "Saved"
+            }
+        }
+    }
+
+    fun updateSpectrumMetadata(
+        profileId: String,
+        title: String,
+        laserWavelengthNm: Int,
+        sampleState: String,
+        notes: String
+    ) {
+        val safeTitle = title.trim().ifBlank { "Untitled Raman Spectrum" }
+        val now = System.currentTimeMillis()
+        _profiles.value = _profiles.value.map { profile ->
+            if (profile.id == profileId) {
+                profile.copy(
+                    title = safeTitle,
+                    laserWavelengthNm = laserWavelengthNm,
+                    sampleState = sampleState.ifBlank { "Powder" },
+                    notes = notes.trim(),
+                    updatedAtMillis = now
+                )
+            } else profile
+        }
+        scheduleAutoSave()
+    }
+
+    fun deleteSpectrum(profileId: String) {
+        val target = _profiles.value.firstOrNull { it.id == profileId } ?: return
+        val remaining = _profiles.value.filterNot { it.id == profileId }
+        val wsStore = store
+
+        viewModelScope.launch(Dispatchers.IO) {
+            wsStore?.deleteImage(target.imageFileName)
+        }
+
+        if (remaining.isEmpty()) {
+            val now = System.currentTimeMillis()
+            val fresh = RamanSpectrumProfile(
+                id = UUID.randomUUID().toString(),
+                title = "Raman Spectrum #1",
+                laserWavelengthNm = 532,
+                sampleState = "Powder",
+                notes = "",
+                imageFileName = null,
+                isSampleChart = false,
+                calibration = defaultCalibration().toRamanRecord(),
+                peaks = emptyList(),
+                toleranceCm = 25f,
+                createdAtMillis = now,
+                updatedAtMillis = now
+            )
+            _profiles.value = listOf(fresh)
+            _activeProfileId.value = fresh.id
+            applyProfileToUi(fresh, bitmap = null, autoAnalyze = false)
+            _thumbnailCacheVersion.update { it + 1 }
+            flushSaveNow()
+        } else {
+            val needSwitch = _activeProfileId.value == profileId
+            _profiles.value = remaining
+            if (needSwitch) {
+                val next = remaining.first()
+                _activeProfileId.value = next.id
+                viewModelScope.launch {
+                    val bmp = withContext(Dispatchers.IO) {
+                        wsStore?.saveIndex(
+                            RamanWorkspaceIndex(
+                                activeProfileId = next.id,
+                                profiles = remaining
+                            )
+                        )
+                        wsStore?.loadImage(next.imageFileName)
+                    }
+                    applyProfileToUi(next, bmp, autoAnalyze = true)
+                    _thumbnailCacheVersion.update { it + 1 }
+                    _saveStatus.value = "Saved"
+                }
+            } else {
+                _thumbnailCacheVersion.update { it + 1 }
+                flushSaveNow()
+            }
+        }
+    }
+
+    // --- Tab & Image Actions ---
+
+    fun setTab(index: Int) {
+        _selectedTab.value = index
+    }
+
+    fun setBitmap(bitmap: Bitmap?) {
+        _spectrumBitmap.value = bitmap
+        if (bitmap != null) {
+            activeIsSampleChart = false
+            persistActiveBitmapAsync(bitmap)
+        } else {
+            val oldFile = activeImageFileName
+            activeImageFileName = null
+            activeIsSampleChart = false
+            store?.let { wsStore ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    wsStore.deleteImage(oldFile)
+                }
+            }
+            _thumbnailCacheVersion.update { it + 1 }
+            scheduleAutoSave()
+        }
+    }
+
+    fun importBitmap(bitmap: Bitmap) {
+        setBitmap(bitmap)
+    }
+
+    fun loadSampleSpectrum() {
+        val bitmap = RamanSampleSpectrumGenerator.generateSampleSpectrumBitmap()
+        _spectrumBitmap.value = bitmap
+        activeIsSampleChart = true
+
+        // Standard Raman calibration: 0 cm⁻¹ at left, 3500 cm⁻¹ at right
+        val cal = defaultCalibration()
+        _calibration.value = cal
+
+        // Pre-drop pins for characteristic peaks: 1002 cm⁻¹ (Phenyl), 1602 cm⁻¹ (Aromatic C=C), 2920 cm⁻¹ (C–H)
+        val p1 = IrCalibrationEngine.createMarker(
+            normalizedX = IrCalibrationEngine.calculateNormalizedX(1002f, cal),
+            calibration = cal
+        )
+        val p2 = IrCalibrationEngine.createMarker(
+            normalizedX = IrCalibrationEngine.calculateNormalizedX(1602f, cal),
+            calibration = cal
+        )
+        val p3 = IrCalibrationEngine.createMarker(
+            normalizedX = IrCalibrationEngine.calculateNormalizedX(2920f, cal),
+            calibration = cal
+        )
+        val initialMarkers = listOf(p1, p2, p3)
+        _markerYPositions.value = initialMarkers.associate { it.id to 0.50f }
+        _markerNotes.value = emptyMap()
+
+        val initialMatches = initialMarkers.map { marker ->
+            val matched = findMatchingPeaks(marker.wavenumber, _digitizerUiState.value.toleranceCm)
+            RamanPeakMatch(marker, matched)
+        }.sortedBy { it.marker.wavenumber }
+
+        _digitizerUiState.update { current ->
+            current.copy(
+                markers = initialMarkers.map { it.copy(isSelected = it.id == p1.id) },
+                peakMatches = initialMatches.map { m ->
+                    m.copy(marker = m.marker.copy(isSelected = m.marker.id == p1.id))
+                },
+                selectedMarkerId = p1.id,
+                selectedPeakId = p1.id,
+                selectedCalibrationPin = null,
+                hasUnanalyzedChanges = false
+            )
+        }
+        persistActiveBitmapAsync(bitmap)
+        scheduleAutoSave()
+    }
+
+    fun clearImage() {
+        val oldFile = activeImageFileName
+        activeImageFileName = null
+        activeIsSampleChart = false
+        _spectrumBitmap.value = null
+        _markerYPositions.value = emptyMap()
+        _markerNotes.value = emptyMap()
+        _digitizerUiState.update { current ->
+            current.copy(
+                markers = emptyList(),
+                peakMatches = emptyList(),
+                selectedMarkerId = null,
+                selectedPeakId = null,
+                hasUnanalyzedChanges = false
+            )
+        }
+        store?.let { wsStore ->
+            viewModelScope.launch(Dispatchers.IO) {
+                wsStore.deleteImage(oldFile)
+            }
+        }
+        _thumbnailCacheVersion.update { it + 1 }
+        scheduleAutoSave()
+    }
+
+    // --- Calibration & Marker Operations ---
+
+    fun updateCalibration(axis: IrCalibrationAxis) {
+        val safeStartY = axis.resolvedStartY()
+        val safeEndY = axis.resolvedEndY()
+        val safeMid = axis.midAnchor?.let { mid ->
+            val fallbackMidY = IrCalibrationEngine.interpolateSegmentY(
+                normalizedX = mid.normalizedX,
+                x1 = axis.startAnchor.normalizedX,
+                y1 = safeStartY,
+                x2 = axis.endAnchor.normalizedX,
+                y2 = safeEndY
+            )
+            mid.copy(normalizedY = mid.resolvedY(fallbackMidY))
+        }
+        val normalizedAxis = axis.copy(
+            startAnchor = axis.startAnchor.copy(normalizedY = safeStartY),
+            endAnchor = axis.endAnchor.copy(normalizedY = safeEndY),
+            midAnchor = safeMid,
+            axisY = ((safeStartY + safeEndY) / 2f).coerceIn(0.03f, 0.97f)
+        )
+        _calibration.value = normalizedAxis
+        _digitizerUiState.update { current ->
+            val updated = current.markers.map { marker ->
+                IrCalibrationEngine.updateMarkerWavenumber(marker, normalizedAxis)
+            }
+            current.copy(
+                markers = updated,
+                hasUnanalyzedChanges = current.markers.isNotEmpty()
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun onMarkerDrag(markerId: String, newNormalizedX: Float) {
+        val cal = _calibration.value
+        var changed = false
+        _digitizerUiState.update { current ->
+            val updated = current.markers.map { marker ->
+                if (marker.id == markerId) {
+                    changed = true
+                    IrCalibrationEngine.updateMarkerPosition(marker, newNormalizedX, cal)
+                } else {
+                    marker
+                }
+            }
+            if (changed) {
+                current.copy(
+                    markers = updated,
+                    hasUnanalyzedChanges = true
+                )
+            } else {
+                current
+            }
+        }
+        if (changed) scheduleAutoSave()
+    }
+
+    fun addMarker(point: NormalizedPoint) {
+        val cal = _calibration.value
+        val newMarker = IrCalibrationEngine.createMarker(
+            normalizedX = point.x,
+            calibration = cal,
+            isSelected = true
+        )
+        _markerYPositions.update { it + (newMarker.id to point.y.coerceIn(0f, 1f)) }
+        _digitizerUiState.update { current ->
+            val updated = current.markers.map { it.copy(isSelected = false) } + newMarker
+            current.copy(
+                markers = updated,
+                selectedMarkerId = newMarker.id,
+                selectedPeakId = newMarker.id,
+                selectedCalibrationPin = null,
+                hasUnanalyzedChanges = true
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun updateMarkerNote(markerId: String, note: String) {
+        val trimmed = note.trim()
+        _markerNotes.update { current ->
+            if (trimmed.isEmpty()) current - markerId else current + (markerId to trimmed)
+        }
+        scheduleAutoSave()
+    }
+
+    fun selectMarker(markerId: String?) {
+        val cleanId = markerId?.takeIf { it.isNotBlank() }
+        _digitizerUiState.update { current ->
+            val updated = current.markers.map { marker ->
+                marker.copy(isSelected = marker.id == cleanId)
+            }
+            val updatedMatches = current.peakMatches.map { match ->
+                match.copy(marker = match.marker.copy(isSelected = match.marker.id == cleanId))
+            }
+            current.copy(
+                markers = updated,
+                peakMatches = updatedMatches,
+                selectedMarkerId = cleanId,
+                selectedPeakId = cleanId,
+                selectedCalibrationPin = if (cleanId != null) null else current.selectedCalibrationPin
+            )
+        }
+    }
+
+    fun selectCalibrationPin(pinType: CalibrationPinType?) {
+        _digitizerUiState.update { current ->
+            val updatedMarkers = if (pinType != null) {
+                current.markers.map { it.copy(isSelected = false) }
+            } else {
+                current.markers
+            }
+            current.copy(
+                selectedCalibrationPin = pinType,
+                selectedMarkerId = if (pinType != null) null else current.selectedMarkerId,
+                selectedPeakId = if (pinType != null) null else current.selectedPeakId,
+                markers = updatedMarkers
+            )
+        }
+    }
+
+    fun nudgeCalibrationPin(pinType: CalibrationPinType, delta: Int) {
+        val currentCal = _calibration.value
+        val step = 0.001f * delta
+        val newCal = when (pinType) {
+            CalibrationPinType.START -> {
+                val maxLimit = (currentCal.midAnchor?.normalizedX ?: currentCal.endAnchor.normalizedX) - 0.01f
+                val newNormX = (currentCal.startAnchor.normalizedX + step).coerceIn(0.001f, maxLimit)
+                currentCal.copy(startAnchor = currentCal.startAnchor.copy(normalizedX = newNormX))
+            }
+            CalibrationPinType.END -> {
+                val minLimit = (currentCal.midAnchor?.normalizedX ?: currentCal.startAnchor.normalizedX) + 0.01f
+                val newNormX = (currentCal.endAnchor.normalizedX + step).coerceIn(minLimit, 0.999f)
+                currentCal.copy(endAnchor = currentCal.endAnchor.copy(normalizedX = newNormX))
+            }
+            CalibrationPinType.MID -> {
+                val mid = currentCal.midAnchor ?: return
+                val minLimit = currentCal.startAnchor.normalizedX + 0.01f
+                val maxLimit = currentCal.endAnchor.normalizedX - 0.01f
+                val newNormX = (mid.normalizedX + step).coerceIn(minLimit, maxLimit)
+                currentCal.copy(midAnchor = mid.copy(normalizedX = newNormX))
+            }
+        }
+        updateCalibration(newCal)
+    }
+
+    fun nudgeMarkerWavenumber(markerId: String, deltaCm: Float) {
+        val cal = _calibration.value
+        val minWn = minOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
+        val maxWn = maxOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
+        var changed = false
+        _digitizerUiState.update { current ->
+            val updated = current.markers.map { marker ->
+                if (marker.id == markerId) {
+                    changed = true
+                    val currentWn = marker.wavenumber
+                    val newWn = (currentWn + deltaCm).coerceIn(minWn, maxWn)
+                    val newNormX = IrCalibrationEngine.calculateNormalizedX(newWn, cal)
+                    marker.copy(
+                        normalizedX = newNormX.coerceIn(0f, 1f),
+                        wavenumber = newWn
+                    )
+                } else {
+                    marker
+                }
+            }
+            if (changed) {
+                current.copy(
+                    markers = updated,
+                    hasUnanalyzedChanges = true
+                )
+            } else {
+                current
+            }
+        }
+        if (changed) scheduleAutoSave()
+    }
+
+    fun deleteMarker(markerId: String) {
+        _markerYPositions.update { it - markerId }
+        _markerNotes.update { it - markerId }
+        _digitizerUiState.update { current ->
+            val remaining = current.markers.filterNot { it.id == markerId }
+            val isCurrentSelected = (current.selectedMarkerId == markerId || current.selectedPeakId == markerId)
+            val newSelectedId = if (isCurrentSelected) null else current.selectedMarkerId
+            val filteredMatches = current.peakMatches.filterNot { it.marker.id == markerId }
+            current.copy(
+                markers = remaining,
+                peakMatches = filteredMatches,
+                selectedMarkerId = newSelectedId,
+                selectedPeakId = newSelectedId,
+                hasUnanalyzedChanges = remaining.isNotEmpty()
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun clearAllMarkers() {
+        _markerYPositions.value = emptyMap()
+        _markerNotes.value = emptyMap()
+        _digitizerUiState.update { current ->
+            current.copy(
+                markers = emptyList(),
+                peakMatches = emptyList(),
+                selectedMarkerId = null,
+                selectedPeakId = null,
+                hasUnanalyzedChanges = false
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun setTolerance(tolerance: Float) {
+        val clamped = tolerance.coerceIn(5f, 100f)
+        _digitizerUiState.update { current ->
+            current.copy(
+                toleranceCm = clamped,
+                hasUnanalyzedChanges = current.markers.isNotEmpty()
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun analyzeIdentifiedPeaks() {
+        val state = _digitizerUiState.value
+        val activeMarkers = state.markers
+        val tol = state.toleranceCm
+
+        if (activeMarkers.isEmpty()) {
+            _digitizerUiState.update { it.copy(peakMatches = emptyList(), hasUnanalyzedChanges = false) }
+            return
+        }
+
+        val matches = activeMarkers.map { marker ->
+            val matched = findMatchingPeaks(marker.wavenumber, tol)
+            RamanPeakMatch(marker = marker, matchedPeaks = matched)
+        }.sortedBy { it.marker.wavenumber }
+
+        _digitizerUiState.update { current ->
+            current.copy(
+                peakMatches = matches,
+                hasUnanalyzedChanges = false
+            )
+        }
+    }
+
+    private fun findMatchingPeaks(wavenumber: Float, tolerance: Float): List<RamanPeak> {
+        return ramanDatabase.filter { peak ->
+            wavenumber >= (peak.minWavenumber - tolerance) &&
+                wavenumber <= (peak.maxWavenumber + tolerance)
+        }
+    }
+
+    // --- Search in Library from Digitizer ---
+    fun searchInLibrary(wavenumber: Float) {
+        val rounded = wavenumber.roundToInt().toString()
+        _inputWavenumber.value = rounded
+        filterResults(rounded, _selectedCategory.value)
+        _selectedTab.value = 1 // Switch to library tab
+    }
+
+    fun pinToDigitizer(wavenumber: Float) {
+        val cal = _calibration.value
+        val normX = IrCalibrationEngine.calculateNormalizedX(wavenumber, cal)
+        addMarker(NormalizedPoint(normX, cal.axisY))
+        _selectedTab.value = 0 // Switch to digitizer tab
+    }
+
+    fun updateInput(input: String) {
+        _inputWavenumber.value = input
+        filterResults(input, _selectedCategory.value)
+    }
+
+    fun selectCategory(category: String) {
+        _selectedCategory.value = category
+        filterResults(_inputWavenumber.value, category)
+    }
+
+    private fun filterResults(input: String, category: String) {
+        var list = ramanDatabase
+
+        if (category != "All") {
+            list = when (category) {
+                "Polymers & Backbone" -> list.filter {
+                    it.functionalGroup.contains("Polymer") ||
+                        it.functionalGroup.contains("Disulfide") ||
+                        it.functionalGroup.contains("Linkage")
+                }
+                "Carbon & sp²/sp³" -> list.filter {
+                    it.bond.contains("sp²") || it.bond.contains("sp³") || it.functionalGroup.contains("Graphene")
+                }
+                "Proteins & Amino Acids" -> list.filter {
+                    it.functionalGroup.contains("Protein") ||
+                        it.functionalGroup.contains("Peptide") ||
+                        it.functionalGroup.contains("Phenylalanine") ||
+                        it.functionalGroup.contains("Tyrosine") ||
+                        it.functionalGroup.contains("Tryptophan")
+                }
+                "Nucleic Acids & Oxyanions" -> list.filter {
+                    it.functionalGroup.contains("DNA") ||
+                        it.functionalGroup.contains("RNA") ||
+                        it.functionalGroup.contains("Phosphate") ||
+                        it.functionalGroup.contains("Nucleic") ||
+                        it.functionalGroup.contains("Oxyanion") ||
+                        it.functionalGroup.contains("Carbonates") ||
+                        it.functionalGroup.contains("Perchlorates")
+                }
+                "C–H & Aliphatic" -> list.filter {
+                    it.bond.contains("C–H") ||
+                        it.functionalGroup.contains("Aliphatic") ||
+                        it.functionalGroup.contains("Alkyl")
+                }
+                "Double & Triple Bonds" -> list.filter {
+                    it.bond.contains("C=C") ||
+                        it.bond.contains("C≡C") ||
+                        it.bond.contains("C≡N") ||
+                        it.bond.contains("C=O") ||
+                        it.bond.contains("N=N")
+                }
+                "Inorganic & Rings" -> list.filter {
+                    it.bond.startsWith("M–") ||
+                        it.bond.contains("TiO₂") ||
+                        it.bond.contains("SiO₂") ||
+                        it.bond.contains("Fe₃O₄") ||
+                        it.functionalGroup.contains("Pyridine") ||
+                        it.functionalGroup.contains("Imidazolium") ||
+                        it.functionalGroup.contains("Epox") ||
+                        it.bond.contains("Cl") ||
+                        it.bond.contains("Br") ||
+                        it.bond.contains("I") ||
+                        it.bond.contains("Si")
+                }
+                else -> list
+            }
+        }
+
+        val trimmed = input.trim()
+        if (trimmed.isNotBlank()) {
+            val wavenumber = trimmed.toIntOrNull()
+            list = if (wavenumber != null) {
+                val tolerance = 25
+                list.filter { peak ->
+                    wavenumber >= (peak.minWavenumber - tolerance) &&
+                        wavenumber <= (peak.maxWavenumber + tolerance)
+                }
+            } else {
+                val normQuery = normalizeChemicalText(trimmed)
+                val compactQuery = normalizeCompact(trimmed)
+                list.filter { peak ->
+                    val normBond = normalizeChemicalText(peak.bond)
+                    val normGroup = normalizeChemicalText(peak.functionalGroup)
+                    val normInt = normalizeChemicalText(peak.intensity)
+                    normBond.contains(normQuery) ||
+                        normGroup.contains(normQuery) ||
+                        normInt.contains(normQuery) ||
+                        normalizeCompact(peak.bond).contains(compactQuery) ||
+                        normalizeCompact(peak.functionalGroup).contains(compactQuery)
+                }
+            }
+        }
+
+        _searchResults.value = list
+    }
+
+    fun generateReportText(): String {
+        val matches = _digitizerUiState.value.peakMatches
+        val cal = _calibration.value
+        val tol = _digitizerUiState.value.toleranceCm
+        val profile = activeProfile.value
+        val notesMap = _markerNotes.value
+        return buildString {
+            appendLine("=== RAMAN PEAK ANALYZER REPORT ===")
+            if (profile != null) {
+                appendLine("Spectrum: ${profile.title}")
+                appendLine("Conditions: ${profile.laserWavelengthNm} nm laser • ${profile.sampleState}")
+                if (profile.notes.isNotBlank()) {
+                    appendLine("Notes: ${profile.notes}")
+                }
+            }
+            appendLine("Calibration Baseline: ${cal.startAnchor.wavenumber.roundToInt()} cm⁻¹ → ${cal.endAnchor.wavenumber.roundToInt()} cm⁻¹")
+            if (cal.midAnchor != null) {
+                appendLine("Piecewise Split Point: ${cal.midAnchor.wavenumber.roundToInt()} cm⁻¹")
+            }
+            appendLine("Tolerance Window: ±${tol.roundToInt()} cm⁻¹")
+            appendLine("Total Pins Detected: ${_digitizerUiState.value.markers.size}")
+            appendLine("Analyzed Peaks: ${matches.size}")
+            appendLine()
+            if (matches.isEmpty()) {
+                if (_digitizerUiState.value.markers.isEmpty()) {
+                    appendLine("No peak pins placed on the Raman spectrum canvas.")
+                } else {
+                    appendLine("Peak pins placed (${_digitizerUiState.value.markers.size} pins). Tap 'Analyze Spectrum' to calculate matches.")
+                    _digitizerUiState.value.markers.forEachIndexed { i, m ->
+                        val note = notesMap[m.id]?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
+                        appendLine("Pin #${i + 1}: ${m.wavenumber.roundToInt()} cm⁻¹$note")
+                    }
+                }
+            } else {
+                matches.forEachIndexed { index, match ->
+                    val note = notesMap[match.marker.id]?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                    appendLine(String.format(Locale.US, "Peak #%d: %d cm⁻¹%s", index + 1, match.marker.wavenumber.roundToInt(), note))
+                    if (match.matchedPeaks.isEmpty()) {
+                        appendLine("  • Unassigned Raman band")
+                    } else {
+                        match.matchedPeaks.forEach { peak ->
+                            appendLine("  • ${peak.bond} (${peak.functionalGroup}) [${peak.minWavenumber}–${peak.maxWavenumber} cm⁻¹] Intensity: ${peak.intensity}")
+                        }
+                    }
+                    appendLine()
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,1015 @@
+package com.example.ui.calculators.ir
+
+import android.content.Context
+import android.graphics.Bitmap
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.data.ir.CalibrationAnchor
+import com.example.data.ir.CalibrationPinType
+import com.example.data.ir.IrCalibrationAxis
+import com.example.data.ir.IrCalibrationEngine
+import com.example.data.ir.IrFunctionalGroup
+import com.example.data.ir.IrMarker
+import com.example.data.ir.IrPeakLookupRepository
+import com.example.data.ir.IrPeakMatch
+import com.example.data.ir.IrSampleSpectrumGenerator
+import com.example.data.ir.NormalizedPoint
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.Locale
+import java.util.UUID
+import kotlin.math.roundToInt
+
+class IrLookupViewModel @JvmOverloads constructor(
+    private val repository: IrPeakLookupRepository = IrPeakLookupRepository()
+) : ViewModel() {
+
+    // Tab Selection: 0 = Spectrum Digitizer, 1 = Frequency Library
+    private val _selectedTab = MutableStateFlow(0)
+    val selectedTab: StateFlow<Int> = _selectedTab.asStateFlow()
+
+    // --- Workspace Persistence State ---
+    private var store: IrWorkspaceStore? = null
+    private var isInitialized = false
+    private var autoSaveJob: Job? = null
+    private var activeIsSampleChart = false
+    private var activeImageFileName: String? = null
+
+    private val _profiles = MutableStateFlow<List<IrSpectrumProfile>>(emptyList())
+    val profiles: StateFlow<List<IrSpectrumProfile>> = _profiles.asStateFlow()
+
+    private val _activeProfileId = MutableStateFlow<String?>(null)
+    val activeProfileId: StateFlow<String?> = _activeProfileId.asStateFlow()
+
+    val activeProfile: StateFlow<IrSpectrumProfile?> = combine(_profiles, _activeProfileId) { list, id ->
+        list.firstOrNull { it.id == id }
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+
+    private val _saveStatus = MutableStateFlow("Saved")
+    val saveStatus: StateFlow<String> = _saveStatus.asStateFlow()
+
+    private val _thumbnailCacheVersion = MutableStateFlow(0)
+    val thumbnailCacheVersion: StateFlow<Int> = _thumbnailCacheVersion.asStateFlow()
+
+    // Per-marker Y positions and optional assignment notes (kept separate so shared IrMarker stays untouched)
+    private val _markerYPositions = MutableStateFlow<Map<String, Float>>(emptyMap())
+    private val _markerNotes = MutableStateFlow<Map<String, String>>(emptyMap())
+    val markerNotes: StateFlow<Map<String, String>> = _markerNotes.asStateFlow()
+
+    // --- Digitizer State ---
+    private val _spectrumBitmap = MutableStateFlow<Bitmap?>(null)
+    val spectrumBitmap: StateFlow<Bitmap?> = _spectrumBitmap.asStateFlow()
+
+    // Calibration: Default 4000 cm⁻¹ at left (0.08f) and 400 cm⁻¹ at right (0.95f), axis baseline at 0.86f
+    private val _calibration = MutableStateFlow(defaultCalibration())
+    val calibration: StateFlow<IrCalibrationAxis> = _calibration.asStateFlow()
+
+    // Decoupled Digitizer State with Two-Stage Interaction
+    private val _digitizerUiState = MutableStateFlow(IrDigitizerUiState())
+    val digitizerUiState: StateFlow<IrDigitizerUiState> = _digitizerUiState.asStateFlow()
+
+    // Backward compatible convenience accessors
+    val markers: StateFlow<List<IrMarker>> = combine(_digitizerUiState) { it[0].markers }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val toleranceCm: StateFlow<Float> = combine(_digitizerUiState) { it[0].toleranceCm }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 25f)
+
+    val selectedMarkerId: StateFlow<String?> = combine(_digitizerUiState) { it[0].selectedMarkerId }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val selectedPeakId: StateFlow<String?> = combine(_digitizerUiState) { it[0].selectedPeakId }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val digitizerMatches: StateFlow<List<IrPeakMatch>> = combine(_digitizerUiState) { it[0].peakMatches }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // --- Search & Library State ---
+    val searchQuery = MutableStateFlow("")
+    val selectedCategory = MutableStateFlow("All")
+
+    val categories = listOf(
+        "All",
+        "Carbonyl C=O",
+        "O–H & N–H",
+        "C–H",
+        "Triple Bonds",
+        "Double Bonds",
+        "Fingerprint"
+    )
+
+    // Legacy uiState flow for backwards compatibility
+    val uiState = combine(searchQuery) { args ->
+        val query = args[0]
+        val results = if (query.isBlank()) {
+            irDatabase
+        } else {
+            val queryInt = query.toIntOrNull()
+            if (queryInt != null) {
+                irDatabase.filter { queryInt in it.minWavenumber..it.maxWavenumber }
+            } else {
+                emptyList()
+            }
+        }
+        IrLookupUiState(query = query, results = results)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), IrLookupUiState())
+
+    // Enhanced functional groups library flow
+    val libraryGroups: StateFlow<List<IrFunctionalGroup>> = combine(
+        searchQuery,
+        selectedCategory
+    ) { query, category ->
+        val baseList = if (query.isBlank()) {
+            repository.getAllFunctionalGroups()
+        } else {
+            val queryWn = query.toFloatOrNull()
+            if (queryWn != null) {
+                repository.findMatches(queryWn, toleranceCm = 30f)
+            } else {
+                repository.searchGroups(query)
+            }
+        }
+
+        if (category == "All") {
+            baseList
+        } else {
+            filterByCategory(baseList, category)
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), repository.getAllFunctionalGroups())
+
+    // --- Initialization & Persistence ---
+
+    fun initializeWorkspace(context: Context) {
+        if (isInitialized) return
+        isInitialized = true
+        val wsStore = IrWorkspaceStore.fromContext(context)
+        store = wsStore
+
+        viewModelScope.launch {
+            val loadedIndex = withContext(Dispatchers.IO) { wsStore.loadIndex() }
+            if (loadedIndex.profiles.isEmpty()) {
+                val seeded = withContext(Dispatchers.IO) {
+                    val sampleBitmap = IrSampleSpectrumGenerator.generateSampleSpectrumBitmap()
+                    val profileId = UUID.randomUUID().toString()
+                    val cal = defaultCalibration()
+                    val p1 = IrCalibrationEngine.createMarker(
+                        normalizedX = IrCalibrationEngine.calculateNormalizedX(1685f, cal),
+                        calibration = cal,
+                        isSelected = true
+                    )
+                    val p2 = IrCalibrationEngine.createMarker(
+                        normalizedX = IrCalibrationEngine.calculateNormalizedX(3060f, cal),
+                        calibration = cal
+                    )
+                    val p3 = IrCalibrationEngine.createMarker(
+                        normalizedX = IrCalibrationEngine.calculateNormalizedX(2965f, cal),
+                        calibration = cal
+                    )
+                    val peaks = listOf(
+                        p1.toIrRecord(normalizedY = 0.50f),
+                        p2.toIrRecord(normalizedY = 0.50f),
+                        p3.toIrRecord(normalizedY = 0.50f)
+                    )
+                    val imageName = wsStore.saveImage(profileId, sampleBitmap)
+                    val now = System.currentTimeMillis()
+                    val profile = IrSpectrumProfile(
+                        id = profileId,
+                        title = "Acetophenone Std",
+                        samplingMode = "Liquid Film",
+                        yAxisMode = "%T",
+                        notes = "Built-in FT-IR reference spectrum (4000–400 cm⁻¹).",
+                        imageFileName = imageName,
+                        isSampleChart = true,
+                        calibration = cal.toIrRecord(),
+                        peaks = peaks,
+                        toleranceCm = 25f,
+                        createdAtMillis = now,
+                        updatedAtMillis = now
+                    )
+                    wsStore.saveIndex(
+                        IrWorkspaceIndex(
+                            activeProfileId = profile.id,
+                            profiles = listOf(profile)
+                        )
+                    )
+                    profile to sampleBitmap
+                }
+                _profiles.value = listOf(seeded.first)
+                _activeProfileId.value = seeded.first.id
+                applyProfileToUi(seeded.first, seeded.second, autoAnalyze = true)
+                _thumbnailCacheVersion.update { it + 1 }
+                _saveStatus.value = "Saved"
+            } else {
+                val targetId = loadedIndex.activeProfileId ?: loadedIndex.profiles.first().id
+                val targetProfile = loadedIndex.profiles.firstOrNull { it.id == targetId }
+                    ?: loadedIndex.profiles.first()
+                val loadedBitmap = withContext(Dispatchers.IO) {
+                    wsStore.loadImage(targetProfile.imageFileName)
+                }
+                _profiles.value = loadedIndex.profiles
+                _activeProfileId.value = targetProfile.id
+                applyProfileToUi(targetProfile, loadedBitmap, autoAnalyze = true)
+                _saveStatus.value = "Saved"
+            }
+        }
+    }
+
+    private fun defaultCalibration(): IrCalibrationAxis = IrCalibrationAxis(
+        startAnchor = CalibrationAnchor(normalizedX = 0.08f, wavenumber = 4000f, normalizedY = 0.86f),
+        endAnchor = CalibrationAnchor(normalizedX = 0.95f, wavenumber = 400f, normalizedY = 0.86f),
+        midAnchor = null,
+        axisY = 0.86f
+    )
+
+    private fun applyProfileToUi(
+        profile: IrSpectrumProfile,
+        bitmap: Bitmap?,
+        autoAnalyze: Boolean
+    ) {
+        activeIsSampleChart = profile.isSampleChart
+        activeImageFileName = profile.imageFileName
+        val cal = profile.calibration.toAxis()
+        val markers = profile.peaks.map { it.toMarker() }
+        val yMap = profile.peaks.associate { it.id to it.normalizedY }
+        val noteMap = profile.peaks.associate { it.id to it.assignmentNote }.filterValues { it.isNotBlank() }
+
+        _spectrumBitmap.value = bitmap
+        _calibration.value = cal
+        _markerYPositions.value = yMap
+        _markerNotes.value = noteMap
+
+        val matches = if (autoAnalyze && markers.isNotEmpty()) {
+            repository.matchMarkers(markers, profile.toleranceCm)
+                .sortedByDescending { it.marker.wavenumber }
+        } else {
+            emptyList()
+        }
+
+        val firstId = markers.firstOrNull()?.id
+        val highlightedMarkers = markers.map { it.copy(isSelected = it.id == firstId) }
+        _digitizerUiState.value = IrDigitizerUiState(
+            markers = highlightedMarkers,
+            peakMatches = matches.map { m ->
+                m.copy(marker = m.marker.copy(isSelected = m.marker.id == firstId))
+            },
+            selectedMarkerId = firstId,
+            selectedPeakId = firstId,
+            selectedCalibrationPin = null,
+            hasUnanalyzedChanges = !autoAnalyze && markers.isNotEmpty(),
+            isAnalyzing = false,
+            toleranceCm = profile.toleranceCm
+        )
+    }
+
+    private fun snapshotActiveProfile(): IrSpectrumProfile? {
+        val id = _activeProfileId.value ?: return null
+        val existing = _profiles.value.firstOrNull { it.id == id } ?: return null
+        val yMap = _markerYPositions.value
+        val noteMap = _markerNotes.value
+        val peakRecords = _digitizerUiState.value.markers.map { marker ->
+            marker.toIrRecord(
+                normalizedY = yMap[marker.id] ?: 0.5f,
+                assignmentNote = noteMap[marker.id] ?: ""
+            )
+        }
+        return existing.copy(
+            imageFileName = activeImageFileName,
+            isSampleChart = activeIsSampleChart,
+            calibration = _calibration.value.toIrRecord(),
+            peaks = peakRecords,
+            toleranceCm = _digitizerUiState.value.toleranceCm,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+    }
+
+    private fun scheduleAutoSave() {
+        val wsStore = store ?: return
+        val snapshot = snapshotActiveProfile() ?: return
+
+        val updatedList = _profiles.value.map { if (it.id == snapshot.id) snapshot else it }
+        _profiles.value = updatedList
+        _saveStatus.value = "Saving…"
+
+        autoSaveJob?.cancel()
+        autoSaveJob = viewModelScope.launch {
+            delay(AUTO_SAVE_DEBOUNCE_MS)
+            val indexToSave = IrWorkspaceIndex(
+                activeProfileId = _activeProfileId.value,
+                profiles = _profiles.value
+            )
+            withContext(Dispatchers.IO) {
+                wsStore.saveIndex(indexToSave)
+            }
+            _saveStatus.value = "Saved"
+        }
+    }
+
+    fun flushSaveNow() {
+        val wsStore = store ?: return
+        val snapshot = snapshotActiveProfile()
+        if (snapshot != null) {
+            _profiles.value = _profiles.value.map { if (it.id == snapshot.id) snapshot else it }
+        }
+        autoSaveJob?.cancel()
+        val indexToSave = IrWorkspaceIndex(
+            activeProfileId = _activeProfileId.value,
+            profiles = _profiles.value
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            wsStore.saveIndex(indexToSave)
+        }
+        _saveStatus.value = "Saved"
+    }
+
+    private fun persistActiveBitmapAsync(bitmap: Bitmap) {
+        val wsStore = store ?: return
+        val profileId = _activeProfileId.value ?: return
+        _saveStatus.value = "Saving…"
+        viewModelScope.launch {
+            val savedFileName = withContext(Dispatchers.IO) {
+                wsStore.saveImage(profileId, bitmap)
+            }
+            if (savedFileName != null && _activeProfileId.value == profileId) {
+                activeImageFileName = savedFileName
+                _thumbnailCacheVersion.update { it + 1 }
+                scheduleAutoSave()
+            } else {
+                _saveStatus.value = "Saved"
+            }
+        }
+    }
+
+    suspend fun loadThumbnailForProfile(profile: IrSpectrumProfile): Bitmap? {
+        val wsStore = store ?: return null
+        return withContext(Dispatchers.IO) {
+            wsStore.loadThumbnail(profile.imageFileName, maxDim = 240)
+        }
+    }
+
+    // --- Multi-Spectrum CRUD ---
+
+    fun switchToSpectrum(profileId: String) {
+        if (profileId == _activeProfileId.value) return
+        val target = _profiles.value.firstOrNull { it.id == profileId } ?: return
+        val wsStore = store
+
+        val snapshot = snapshotActiveProfile()
+        val updatedList = if (snapshot != null) {
+            _profiles.value.map { if (it.id == snapshot.id) snapshot else it }
+        } else {
+            _profiles.value
+        }
+        _profiles.value = updatedList
+        _activeProfileId.value = target.id
+
+        viewModelScope.launch {
+            val bitmap = withContext(Dispatchers.IO) {
+                wsStore?.saveIndex(
+                    IrWorkspaceIndex(
+                        activeProfileId = target.id,
+                        profiles = updatedList
+                    )
+                )
+                wsStore?.loadImage(target.imageFileName)
+            }
+            applyProfileToUi(target, bitmap, autoAnalyze = true)
+            _saveStatus.value = "Saved"
+        }
+    }
+
+    fun createNewSpectrum(
+        title: String,
+        samplingMode: String,
+        yAxisMode: String,
+        notes: String
+    ) {
+        val snapshot = snapshotActiveProfile()
+        val baseList = if (snapshot != null) {
+            _profiles.value.map { if (it.id == snapshot.id) snapshot else it }
+        } else {
+            _profiles.value
+        }
+        val nextNum = baseList.size + 1
+        val safeTitle = title.trim().ifBlank { "FT-IR Spectrum #$nextNum" }
+        val now = System.currentTimeMillis()
+        val newProfile = IrSpectrumProfile(
+            id = UUID.randomUUID().toString(),
+            title = safeTitle,
+            samplingMode = samplingMode.ifBlank { "ATR" },
+            yAxisMode = if (yAxisMode == "Abs") "Abs" else "%T",
+            notes = notes.trim(),
+            imageFileName = null,
+            isSampleChart = false,
+            calibration = defaultCalibration().toIrRecord(),
+            peaks = emptyList(),
+            toleranceCm = 25f,
+            createdAtMillis = now,
+            updatedAtMillis = now
+        )
+        val newList = listOf(newProfile) + baseList
+        _profiles.value = newList
+        _activeProfileId.value = newProfile.id
+        applyProfileToUi(newProfile, bitmap = null, autoAnalyze = false)
+        _selectedTab.value = 0
+
+        val wsStore = store
+        if (wsStore != null) {
+            _saveStatus.value = "Saving…"
+            viewModelScope.launch {
+                withContext(Dispatchers.IO) {
+                    wsStore.saveIndex(
+                        IrWorkspaceIndex(
+                            activeProfileId = newProfile.id,
+                            profiles = newList
+                        )
+                    )
+                }
+                _saveStatus.value = "Saved"
+            }
+        }
+    }
+
+    fun updateSpectrumMetadata(
+        profileId: String,
+        title: String,
+        samplingMode: String,
+        yAxisMode: String,
+        notes: String
+    ) {
+        val safeTitle = title.trim().ifBlank { "Untitled FT-IR Spectrum" }
+        val now = System.currentTimeMillis()
+        _profiles.value = _profiles.value.map { profile ->
+            if (profile.id == profileId) {
+                profile.copy(
+                    title = safeTitle,
+                    samplingMode = samplingMode.ifBlank { "ATR" },
+                    yAxisMode = if (yAxisMode == "Abs") "Abs" else "%T",
+                    notes = notes.trim(),
+                    updatedAtMillis = now
+                )
+            } else profile
+        }
+        scheduleAutoSave()
+    }
+
+    fun deleteSpectrum(profileId: String) {
+        val target = _profiles.value.firstOrNull { it.id == profileId } ?: return
+        val remaining = _profiles.value.filterNot { it.id == profileId }
+        val wsStore = store
+
+        viewModelScope.launch(Dispatchers.IO) {
+            wsStore?.deleteImage(target.imageFileName)
+        }
+
+        if (remaining.isEmpty()) {
+            val now = System.currentTimeMillis()
+            val fresh = IrSpectrumProfile(
+                id = UUID.randomUUID().toString(),
+                title = "FT-IR Spectrum #1",
+                samplingMode = "ATR",
+                yAxisMode = "%T",
+                notes = "",
+                imageFileName = null,
+                isSampleChart = false,
+                calibration = defaultCalibration().toIrRecord(),
+                peaks = emptyList(),
+                toleranceCm = 25f,
+                createdAtMillis = now,
+                updatedAtMillis = now
+            )
+            _profiles.value = listOf(fresh)
+            _activeProfileId.value = fresh.id
+            applyProfileToUi(fresh, bitmap = null, autoAnalyze = false)
+            _thumbnailCacheVersion.update { it + 1 }
+            flushSaveNow()
+        } else {
+            val needSwitch = _activeProfileId.value == profileId
+            _profiles.value = remaining
+            if (needSwitch) {
+                val next = remaining.first()
+                _activeProfileId.value = next.id
+                viewModelScope.launch {
+                    val bmp = withContext(Dispatchers.IO) {
+                        wsStore?.saveIndex(
+                            IrWorkspaceIndex(
+                                activeProfileId = next.id,
+                                profiles = remaining
+                            )
+                        )
+                        wsStore?.loadImage(next.imageFileName)
+                    }
+                    applyProfileToUi(next, bmp, autoAnalyze = true)
+                    _thumbnailCacheVersion.update { it + 1 }
+                    _saveStatus.value = "Saved"
+                }
+            } else {
+                _thumbnailCacheVersion.update { it + 1 }
+                flushSaveNow()
+            }
+        }
+    }
+
+    // --- Digitizer Intent Handlers ---
+
+    fun setTab(tabIndex: Int) {
+        _selectedTab.value = tabIndex
+    }
+
+    fun setBitmap(bitmap: Bitmap?) {
+        _spectrumBitmap.value = bitmap
+        if (bitmap != null) {
+            activeIsSampleChart = false
+            persistActiveBitmapAsync(bitmap)
+        } else {
+            val oldFile = activeImageFileName
+            activeImageFileName = null
+            activeIsSampleChart = false
+            store?.let { wsStore ->
+                viewModelScope.launch(Dispatchers.IO) {
+                    wsStore.deleteImage(oldFile)
+                }
+            }
+            _thumbnailCacheVersion.update { it + 1 }
+            scheduleAutoSave()
+        }
+    }
+
+    fun importBitmap(bitmap: Bitmap) {
+        setBitmap(bitmap)
+    }
+
+    fun loadSampleSpectrum() {
+        val sample = IrSampleSpectrumGenerator.generateSampleSpectrumBitmap()
+        _spectrumBitmap.value = sample
+        activeIsSampleChart = true
+        val cal = defaultCalibration()
+        _calibration.value = cal
+
+        // Add characteristic peaks of Acetophenone: 1685 cm⁻¹ (C=O), 3060 cm⁻¹ (Ar–H), 2965 cm⁻¹ (CH₃)
+        val p1 = IrCalibrationEngine.createMarker(
+            normalizedX = IrCalibrationEngine.calculateNormalizedX(1685f, cal),
+            calibration = cal,
+            isSelected = true
+        )
+        val p2 = IrCalibrationEngine.createMarker(
+            normalizedX = IrCalibrationEngine.calculateNormalizedX(3060f, cal),
+            calibration = cal
+        )
+        val p3 = IrCalibrationEngine.createMarker(
+            normalizedX = IrCalibrationEngine.calculateNormalizedX(2965f, cal),
+            calibration = cal
+        )
+        val initialMarkers = listOf(p1, p2, p3)
+        _markerYPositions.value = initialMarkers.associate { it.id to 0.50f }
+        _markerNotes.value = emptyMap()
+
+        val initialMatches = repository.matchMarkers(initialMarkers, _digitizerUiState.value.toleranceCm)
+            .sortedByDescending { it.marker.wavenumber }
+
+        _digitizerUiState.update { current ->
+            current.copy(
+                markers = initialMarkers,
+                peakMatches = initialMatches.map { m ->
+                    m.copy(marker = m.marker.copy(isSelected = m.marker.id == p1.id))
+                },
+                selectedMarkerId = p1.id,
+                selectedPeakId = p1.id,
+                selectedCalibrationPin = null,
+                hasUnanalyzedChanges = false
+            )
+        }
+        persistActiveBitmapAsync(sample)
+        scheduleAutoSave()
+    }
+
+    fun clearImage() {
+        val oldFile = activeImageFileName
+        activeImageFileName = null
+        activeIsSampleChart = false
+        _spectrumBitmap.value = null
+        _markerYPositions.value = emptyMap()
+        _markerNotes.value = emptyMap()
+        _digitizerUiState.update { current ->
+            current.copy(
+                markers = emptyList(),
+                peakMatches = emptyList(),
+                selectedMarkerId = null,
+                selectedPeakId = null,
+                hasUnanalyzedChanges = false
+            )
+        }
+        store?.let { wsStore ->
+            viewModelScope.launch(Dispatchers.IO) {
+                wsStore.deleteImage(oldFile)
+            }
+        }
+        _thumbnailCacheVersion.update { it + 1 }
+        scheduleAutoSave()
+    }
+
+    fun updateCalibration(axis: IrCalibrationAxis) {
+        val sy = axis.resolvedStartY()
+        val ey = axis.resolvedEndY()
+        val normalizedAxis = axis.copy(
+            startAnchor = axis.startAnchor.copy(normalizedY = sy),
+            endAnchor = axis.endAnchor.copy(normalizedY = ey),
+            midAnchor = axis.midAnchor?.let { mid ->
+                mid.copy(normalizedY = axis.resolvedMidY())
+            },
+            axisY = ((sy + ey) / 2f).coerceIn(0.03f, 0.97f)
+        )
+        _calibration.value = normalizedAxis
+        _digitizerUiState.update { current ->
+            val updatedMarkers = current.markers.map { marker ->
+                IrCalibrationEngine.updateMarkerWavenumber(marker, normalizedAxis)
+            }
+            current.copy(
+                markers = updatedMarkers,
+                hasUnanalyzedChanges = current.markers.isNotEmpty()
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    /**
+     * Touch & Drag Optimization: Updates only the marker coordinates and wavenumber locally.
+     * Sets [hasUnanalyzedChanges] = true so the user can trigger analysis at 60/120 FPS
+     * without running expensive database filters or causing bottom-sheet recompositions.
+     */
+    fun onMarkerDrag(markerId: String, newNormalizedX: Float) {
+        val cal = _calibration.value
+        var markerFound = false
+        _digitizerUiState.update { current ->
+            val updated = current.markers.map { marker ->
+                if (marker.id == markerId) {
+                    markerFound = true
+                    IrCalibrationEngine.updateMarkerPosition(marker, newNormalizedX, cal)
+                } else {
+                    marker
+                }
+            }
+            if (markerFound) {
+                current.copy(
+                    markers = updated,
+                    hasUnanalyzedChanges = true
+                )
+            } else {
+                current
+            }
+        }
+        if (markerFound) scheduleAutoSave()
+    }
+
+    fun moveMarker(markerId: String, newNormalizedX: Float) {
+        onMarkerDrag(markerId, newNormalizedX)
+    }
+
+    fun addMarker(point: NormalizedPoint) {
+        val cal = _calibration.value
+        val newMarker = IrCalibrationEngine.createMarker(
+            normalizedX = point.x,
+            calibration = cal,
+            isSelected = true
+        )
+        _markerYPositions.update { it + (newMarker.id to point.y.coerceIn(0f, 1f)) }
+        _digitizerUiState.update { current ->
+            val updated = current.markers.map { it.copy(isSelected = false) } + newMarker
+            current.copy(
+                markers = updated,
+                selectedMarkerId = newMarker.id,
+                selectedPeakId = newMarker.id,
+                selectedCalibrationPin = null,
+                hasUnanalyzedChanges = true
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun updateMarkerNote(markerId: String, note: String) {
+        val trimmed = note.trim()
+        _markerNotes.update { current ->
+            if (trimmed.isEmpty()) current - markerId else current + (markerId to trimmed)
+        }
+        scheduleAutoSave()
+    }
+
+    fun addMarkerAtWavenumber(wavenumber: Float) {
+        val cal = _calibration.value
+        val normX = IrCalibrationEngine.calculateNormalizedX(wavenumber, cal)
+        addMarker(NormalizedPoint(normX, cal.baselineYAt(normX)))
+        _selectedTab.value = 0 // Switch to digitizer tab
+    }
+
+    fun selectMarker(markerId: String?) {
+        val cleanId = markerId?.takeIf { it.isNotBlank() }
+        _digitizerUiState.update { current ->
+            val updated = current.markers.map { marker ->
+                marker.copy(isSelected = marker.id == cleanId)
+            }
+            val updatedMatches = current.peakMatches.map { match ->
+                match.copy(marker = match.marker.copy(isSelected = match.marker.id == cleanId))
+            }
+            current.copy(
+                markers = updated,
+                peakMatches = updatedMatches,
+                selectedMarkerId = cleanId,
+                selectedPeakId = cleanId,
+                selectedCalibrationPin = if (cleanId != null) null else current.selectedCalibrationPin
+            )
+        }
+    }
+
+    fun selectCalibrationPin(pinType: CalibrationPinType?) {
+        _digitizerUiState.update { current ->
+            val updatedMarkers = if (pinType != null) {
+                current.markers.map { it.copy(isSelected = false) }
+            } else {
+                current.markers
+            }
+            current.copy(
+                selectedCalibrationPin = pinType,
+                selectedMarkerId = if (pinType != null) null else current.selectedMarkerId,
+                selectedPeakId = if (pinType != null) null else current.selectedPeakId,
+                markers = updatedMarkers
+            )
+        }
+    }
+
+    fun nudgeCalibrationPin(pinType: CalibrationPinType, delta: Int) {
+        val currentCal = _calibration.value
+        val step = 0.001f * delta
+        val newCal = when (pinType) {
+            CalibrationPinType.START -> {
+                val maxLimit = (currentCal.midAnchor?.normalizedX ?: currentCal.endAnchor.normalizedX) - 0.01f
+                val newNormX = (currentCal.startAnchor.normalizedX + step).coerceIn(0.001f, maxLimit)
+                currentCal.copy(startAnchor = currentCal.startAnchor.copy(normalizedX = newNormX))
+            }
+            CalibrationPinType.END -> {
+                val minLimit = (currentCal.midAnchor?.normalizedX ?: currentCal.startAnchor.normalizedX) + 0.01f
+                val newNormX = (currentCal.endAnchor.normalizedX + step).coerceIn(minLimit, 0.999f)
+                currentCal.copy(endAnchor = currentCal.endAnchor.copy(normalizedX = newNormX))
+            }
+            CalibrationPinType.MID -> {
+                val mid = currentCal.midAnchor ?: return
+                val minLimit = currentCal.startAnchor.normalizedX + 0.01f
+                val maxLimit = currentCal.endAnchor.normalizedX - 0.01f
+                val newNormX = (mid.normalizedX + step).coerceIn(minLimit, maxLimit)
+                currentCal.copy(midAnchor = mid.copy(normalizedX = newNormX))
+            }
+        }
+        updateCalibration(newCal)
+    }
+
+    fun selectPeak(peakId: String?) {
+        selectMarker(peakId)
+    }
+
+    fun nudgeSelectedPeak(delta: Int) {
+        val selectedId = _digitizerUiState.value.selectedPeakId
+            ?: _digitizerUiState.value.selectedMarkerId
+            ?: return
+        nudgeMarkerWavenumber(selectedId, delta.toFloat())
+    }
+
+    fun removeSelectedPeak() {
+        val selectedId = _digitizerUiState.value.selectedPeakId
+            ?: _digitizerUiState.value.selectedMarkerId
+            ?: return
+        deleteMarker(selectedId)
+    }
+
+    fun updatePeakPosition(peakId: String, newWavenumber: Float) {
+        val clampedWn = newWavenumber.coerceIn(400f, 4000f)
+        val cal = _calibration.value
+        val newNormX = IrCalibrationEngine.calculateNormalizedX(clampedWn, cal).coerceIn(0f, 1f)
+        var markerFound = false
+        _digitizerUiState.update { current ->
+            val updated = current.markers.map { marker ->
+                if (marker.id == peakId) {
+                    markerFound = true
+                    marker.copy(
+                        normalizedX = newNormX,
+                        wavenumber = clampedWn
+                    )
+                } else {
+                    marker
+                }
+            }
+            if (markerFound) {
+                current.copy(
+                    markers = updated,
+                    hasUnanalyzedChanges = true
+                )
+            } else {
+                current
+            }
+        }
+        if (markerFound) scheduleAutoSave()
+    }
+
+    fun nudgeMarkerWavenumber(markerId: String, deltaCm: Float) {
+        val cal = _calibration.value
+        var markerFound = false
+        _digitizerUiState.update { current ->
+            val updated = current.markers.map { marker ->
+                if (marker.id == markerId) {
+                    markerFound = true
+                    val currentWn = marker.wavenumber
+                    val newWn = (currentWn + deltaCm).coerceIn(400f, 4000f)
+                    val newNormX = IrCalibrationEngine.calculateNormalizedX(newWn, cal)
+                    marker.copy(
+                        normalizedX = newNormX.coerceIn(0f, 1f),
+                        wavenumber = newWn
+                    )
+                } else {
+                    marker
+                }
+            }
+            if (markerFound) {
+                current.copy(
+                    markers = updated,
+                    hasUnanalyzedChanges = true
+                )
+            } else {
+                current
+            }
+        }
+        if (markerFound) scheduleAutoSave()
+    }
+
+    fun deleteMarker(markerId: String) {
+        _markerYPositions.update { it - markerId }
+        _markerNotes.update { it - markerId }
+        _digitizerUiState.update { current ->
+            val remaining = current.markers.filterNot { it.id == markerId }
+            val isCurrentSelected = (current.selectedMarkerId == markerId || current.selectedPeakId == markerId)
+            val newSelectedId = if (isCurrentSelected) null else current.selectedMarkerId
+            val filteredMatches = current.peakMatches.filterNot { it.marker.id == markerId }
+            current.copy(
+                markers = remaining,
+                peakMatches = filteredMatches,
+                selectedMarkerId = newSelectedId,
+                selectedPeakId = newSelectedId,
+                hasUnanalyzedChanges = remaining.isNotEmpty()
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun clearAllMarkers() {
+        _markerYPositions.value = emptyMap()
+        _markerNotes.value = emptyMap()
+        _digitizerUiState.update { current ->
+            current.copy(
+                markers = emptyList(),
+                peakMatches = emptyList(),
+                selectedMarkerId = null,
+                selectedPeakId = null,
+                hasUnanalyzedChanges = false
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun setTolerance(tolerance: Float) {
+        val clamped = tolerance.coerceIn(5f, 100f)
+        _digitizerUiState.update { current ->
+            current.copy(
+                toleranceCm = clamped,
+                hasUnanalyzedChanges = current.markers.isNotEmpty()
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun analyzeIdentifiedPeaks() {
+        val state = _digitizerUiState.value
+        val activeMarkers = state.markers
+        val tol = state.toleranceCm
+
+        if (activeMarkers.isEmpty()) {
+            _digitizerUiState.update { it.copy(peakMatches = emptyList(), hasUnanalyzedChanges = false) }
+            return
+        }
+
+        val matches = activeMarkers.map { marker ->
+            val matchedGroups = repository.findMatches(marker.wavenumber, tol)
+            IrPeakMatch(marker = marker, matchedGroups = matchedGroups)
+        }.sortedByDescending { it.marker.wavenumber }
+
+        _digitizerUiState.update { current ->
+            current.copy(
+                peakMatches = matches,
+                hasUnanalyzedChanges = false
+            )
+        }
+    }
+
+    fun generateReportText(): String {
+        val matches = _digitizerUiState.value.peakMatches
+        val cal = _calibration.value
+        val tol = _digitizerUiState.value.toleranceCm
+        val profile = activeProfile.value
+        val notesMap = _markerNotes.value
+        return buildString {
+            appendLine("=== FT-IR SPECTRUM DIGITIZER ANALYSIS REPORT ===")
+            if (profile != null) {
+                appendLine("Spectrum: ${profile.title}")
+                appendLine("Conditions: ${profile.samplingMode} • ${profile.yAxisMode}")
+                if (profile.notes.isNotBlank()) {
+                    appendLine("Notes: ${profile.notes}")
+                }
+            }
+            appendLine("Calibration Baseline: ${cal.startAnchor.wavenumber.roundToInt()} cm⁻¹ → ${cal.endAnchor.wavenumber.roundToInt()} cm⁻¹")
+            if (cal.midAnchor != null) {
+                appendLine("Piecewise Split Point: ${cal.midAnchor.wavenumber.roundToInt()} cm⁻¹")
+            }
+            appendLine("Tolerance Window: ±${tol.roundToInt()} cm⁻¹")
+            appendLine("Total Pins Detected: ${_digitizerUiState.value.markers.size}")
+            appendLine("Analyzed Peaks: ${matches.size}")
+            appendLine()
+            if (matches.isEmpty()) {
+                if (_digitizerUiState.value.markers.isEmpty()) {
+                    appendLine("No peak pins placed on the spectrum canvas.")
+                } else {
+                    appendLine("Peak pins placed (${_digitizerUiState.value.markers.size} pins). Tap 'Analyze Spectrum' to calculate matches.")
+                    _digitizerUiState.value.markers.forEachIndexed { i, m ->
+                        val note = notesMap[m.id]?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
+                        appendLine("Pin #${i + 1}: ${m.wavenumber.roundToInt()} cm⁻¹$note")
+                    }
+                }
+            } else {
+                matches.forEachIndexed { index, match ->
+                    val note = notesMap[match.marker.id]?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                    appendLine(String.format(Locale.US, "Peak #%d: %d cm⁻¹%s", index + 1, match.marker.wavenumber.roundToInt(), note))
+                    if (match.matchedGroups.isEmpty()) {
+                        appendLine("  • Unassigned / Fingerprint region")
+                    } else {
+                        match.matchedGroups.forEach { group ->
+                            appendLine("  • ${group.name} [${group.minWavenumber.toInt()}–${group.maxWavenumber.toInt()} cm⁻¹] (${group.intensity}): ${group.assignment}")
+                        }
+                    }
+                    appendLine()
+                }
+            }
+        }
+    }
+
+    private fun filterByCategory(list: List<IrFunctionalGroup>, category: String): List<IrFunctionalGroup> {
+        return when (category) {
+            "Carbonyl C=O" -> list.filter { it.name.contains("C=O") || it.assignment.contains("C=O") || it.minWavenumber in 1600f..1850f }
+            "O–H & N–H", "O-H & N-H" -> list.filter {
+                val normName = IrPeakLookupRepository.normalizeChemicalText(it.name)
+                normName.contains("o-h") || normName.contains("n-h") || normName.contains("nh2") ||
+                    normName.contains("alcohol") || normName.contains("amine")
+            }
+            "C–H", "C-H" -> list.filter {
+                IrPeakLookupRepository.normalizeChemicalText(it.name).contains("c-h") ||
+                    IrPeakLookupRepository.normalizeChemicalText(it.assignment).contains("c-h")
+            }
+            "Triple Bonds" -> list.filter { it.name.contains("C≡C") || it.name.contains("C≡N") || it.name.contains("Nitrile") || it.name.contains("Alkyne") }
+            "Double Bonds" -> list.filter { it.name.contains("C=C") || it.name.contains("Alkene") || it.name.contains("Aromatic") }
+            "Fingerprint" -> list.filter { it.maxWavenumber <= 1400f }
+            else -> list
+        }
+    }
+
+    companion object {
+        private const val AUTO_SAVE_DEBOUNCE_MS = 300L
+
+        val irDatabase = IrPeakLookupRepository.defaultFunctionalGroups.map {
+            IrPeak(
+                functionalGroup = it.name,
+                minWavenumber = it.minWavenumber.toInt(),
+                maxWavenumber = it.maxWavenumber.toInt(),
+                intensity = it.intensity,
+                assignment = it.assignment
+            )
+        }
+    }
+}
+
+typealias IrDigitizerViewModel = IrLookupViewModel
+
+data class IrLookupUiState(
+    val query: String = "",
+    val results: List<IrPeak> = emptyList()
+)
+
+data class IrPeak(
+    val functionalGroup: String,
+    val minWavenumber: Int,
+    val maxWavenumber: Int,
+    val intensity: String,
+    val assignment: String
+)
