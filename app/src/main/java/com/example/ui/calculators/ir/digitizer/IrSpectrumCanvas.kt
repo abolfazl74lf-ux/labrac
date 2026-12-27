@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.ir.CalibrationPinType
+import com.example.data.ir.FtirRefPeak
 import com.example.data.ir.IrCalibrationAxis
 import com.example.data.ir.IrCalibrationEngine
 import com.example.data.ir.IrMarker
@@ -60,6 +61,19 @@ import kotlin.math.roundToInt
 
 const val IR_MIN_ZOOM = 1f
 const val IR_MAX_ZOOM = 6f
+
+val IrOverlayColorEmerald = Color(0xFF0F766E)
+val IrOverlayColorMagenta = Color(0xFFC026D3)
+
+/**
+ * Reference compound stick-bar overlay rendered onto the calibrated FT-IR digitizer canvas.
+ */
+data class IrCanvasOverlay(
+    val id: String,
+    val name: String,
+    val color: Color,
+    val peaks: List<FtirRefPeak>
+)
 
 private val IrCrosshairOrange = Color(0xFFFF9800)
 private val IrCrosshairOrangeDark = Color(0xFFE65100)
@@ -150,7 +164,8 @@ fun IrSpectrumCanvas(
     mode: IrCanvasMode = IrCanvasMode.PEAKS,
     isZoomPanLocked: Boolean = false,
     viewportState: IrViewportState = rememberIrViewportState(),
-    onEditCalibrationPin: ((CalibrationPinType) -> Unit)? = null
+    onEditCalibrationPin: ((CalibrationPinType) -> Unit)? = null,
+    overlayEntries: List<IrCanvasOverlay> = emptyList()
 ) {
     val density = LocalDensity.current
     val basePinHitRadiusPx = with(density) { 26.dp.toPx() }
@@ -239,6 +254,20 @@ fun IrSpectrumCanvas(
             textSize = with(density) { 8.5.sp.toPx() }
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
+        }
+    }
+    val overlayLabelPaint = remember(density) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(235, 15, 118, 110)
+            textSize = with(density) { 8.5.sp.toPx() }
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+    }
+    val overlayLabelBgPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(215, 255, 255, 255)
+            style = Paint.Style.FILL
         }
     }
 
@@ -740,6 +769,112 @@ fun IrSpectrumCanvas(
             } else {
                 drawLine(Color.White.copy(alpha = baselineAlpha * 0.7f), startPx, endPx, baselineStroke * 1.9f, StrokeCap.Round)
                 drawLine(IrCrosshairOrange.copy(alpha = baselineAlpha), startPx, endPx, baselineStroke, StrokeCap.Round, baselineEffect)
+            }
+
+            // 2b. Live Reference Stick Overlay (classic downward transmittance style, up to 2 compounds)
+            if (overlayEntries.isNotEmpty()) {
+                val stickStrokePx = (2.3.dp.toPx() * invZoom).coerceAtLeast(1.15.dp.toPx())
+                val stickHaloPx = stickStrokePx + 1.4.dp.toPx()
+                val tipDotRadiusPx = (2.6.dp.toPx() * invZoom).coerceAtLeast(1.4.dp.toPx())
+                val overlayAlphaMul = if (isCalibrate) 0.45f else 1.0f
+                val fmOv = overlayLabelPaint.fontMetrics
+                val ovPadH = 3.dp.toPx()
+                val ovPadV = 1.5.dp.toPx()
+                val ovPillH = (fmOv.descent - fmOv.ascent) + ovPadV * 2f
+
+                overlayEntries.forEachIndexed { entryIdx, entry ->
+                    val inBoundsPeaks = entry.peaks.filter { it.wavenumber in minWn..maxWn }
+                    if (inBoundsPeaks.isEmpty()) return@forEachIndexed
+                    val top5Set = inBoundsPeaks
+                        .sortedByDescending { it.intensity }
+                        .take(5)
+                        .map { it.wavenumber }
+                        .toSet()
+
+                    val barColor = entry.color.copy(alpha = 0.72f * overlayAlphaMul)
+                    val dotColor = entry.color.copy(alpha = 0.88f * overlayAlphaMul)
+                    val haloColor = Color.White.copy(alpha = 0.50f * overlayAlphaMul)
+
+                    val argb = android.graphics.Color.argb(
+                        (235 * overlayAlphaMul).roundToInt().coerceIn(0, 255),
+                        (entry.color.red * 255).roundToInt(),
+                        (entry.color.green * 255).roundToInt(),
+                        (entry.color.blue * 255).roundToInt()
+                    )
+                    overlayLabelPaint.color = argb
+
+                    inBoundsPeaks.forEach { refPeak ->
+                        val u = IrCalibrationEngine.calculateNormalizedX(refPeak.wavenumber, calibration)
+                        if (u !in 0f..1f) return@forEach
+                        val topScreen = normToScreen(u, 0.08f)
+                        val baseScreen = normToScreen(u, calibration.baselineYAt(u))
+                        val stickX = topScreen.x
+                        if (stickX < -10f || stickX > size.width + 10f) return@forEach
+
+                        val stickTopY = max(topScreen.y, topLeft.y)
+                        val availDrop = (baseScreen.y - stickTopY).coerceAtLeast(24.dp.toPx())
+                        val scaledFraction = (refPeak.intensity / 100f).coerceIn(0.06f, 1.0f)
+                        val stickEndY = (stickTopY + availDrop * 0.82f * scaledFraction)
+                            .coerceAtMost(size.height - 4.dp.toPx())
+
+                        // Subtle horizontal top anchor tick
+                        drawLine(
+                            color = haloColor,
+                            start = Offset(stickX, stickTopY),
+                            end = Offset(stickX, stickEndY),
+                            strokeWidth = stickHaloPx,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = barColor,
+                            start = Offset(stickX, stickTopY),
+                            end = Offset(stickX, stickEndY),
+                            strokeWidth = stickStrokePx,
+                            cap = StrokeCap.Round
+                        )
+                        drawCircle(
+                            color = haloColor,
+                            radius = tipDotRadiusPx + 0.8.dp.toPx(),
+                            center = Offset(stickX, stickEndY)
+                        )
+                        drawCircle(
+                            color = dotColor,
+                            radius = tipDotRadiusPx,
+                            center = Offset(stickX, stickEndY)
+                        )
+
+                        // Subtle wavenumber labels on top 5 strongest peaks only
+                        if (refPeak.wavenumber in top5Set && !isCalibrate) {
+                            val lbl = "${refPeak.wavenumber.roundToInt()}"
+                            val tw = overlayLabelPaint.measureText(lbl)
+                            val pw = tw + ovPadH * 2f
+                            val labelOffset = if (entryIdx == 0) 4.dp.toPx() else (ovPillH + 6.dp.toPx())
+                            val pLeft = (stickX - pw / 2f).coerceIn(
+                                3.dp.toPx(),
+                                (size.width - pw - 3.dp.toPx()).coerceAtLeast(3.dp.toPx())
+                            )
+                            val pTop = (stickEndY + labelOffset).coerceIn(
+                                4.dp.toPx(),
+                                (size.height - ovPillH - 3.dp.toPx()).coerceAtLeast(4.dp.toPx())
+                            )
+                            drawContext.canvas.nativeCanvas.drawRoundRect(
+                                pLeft,
+                                pTop,
+                                pLeft + pw,
+                                pTop + ovPillH,
+                                4.dp.toPx(),
+                                4.dp.toPx(),
+                                overlayLabelBgPaint
+                            )
+                            drawContext.canvas.nativeCanvas.drawText(
+                                lbl,
+                                pLeft + pw / 2f,
+                                pTop + ovPadV - fmOv.ascent,
+                                overlayLabelPaint
+                            )
+                        }
+                    }
+                }
             }
 
             // 3. Peak Markers with Staggered Non-Overlapping Dark Pills & Inverse-Scale Hairlines

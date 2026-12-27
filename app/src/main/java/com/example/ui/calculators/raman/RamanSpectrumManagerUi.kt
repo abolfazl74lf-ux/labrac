@@ -95,7 +95,9 @@ val RamanScienceInfoSections: List<Pair<String, String>> = listOf(
         "• 785 nm (NIR): Standard lab choice to suppress fluorescence in organics, pharmaceuticals, and biological samples.\n" +
         "• 1064 nm (FT-Raman): Strongest fluorescence suppression for dark, colored, or complex matrices.",
     "Practical Lab Tip" to
-        "Baseline fluorescence is the biggest obstacle in Raman spectroscopy. If weak vibrational bands (such as PO₄³⁻, SO₄²⁻, or C–H stretches) are buried beneath a broad curved background, switch to a longer excitation wavelength (785 nm or 1064 nm) or reduce laser power to avoid sample heating and photodegradation."
+        "Baseline fluorescence is the biggest obstacle in Raman spectroscopy. If weak vibrational bands (such as PO₄³⁻, SO₄²⁻, or C–H stretches) are buried beneath a broad curved background, switch to a longer excitation wavelength (785 nm or 1064 nm) or reduce laser power to avoid sample heating and photodegradation.",
+    "Offline Library Attribution" to
+        "Reference Raman spectra derived from ROD (CC0) and Open Specy (CC BY 4.0) — Labrac Offline Library."
 )
 
 /**

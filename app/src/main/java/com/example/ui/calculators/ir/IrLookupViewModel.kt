@@ -6,6 +6,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ir.CalibrationAnchor
 import com.example.data.ir.CalibrationPinType
+import com.example.data.ir.FtirCompoundDatabase
+import com.example.data.ir.FtirCompoundMatcher
+import com.example.data.ir.FtirLoadedLibrary
+import com.example.data.ir.FtirMatchResult
+import com.example.data.ir.FtirMatchSourceMode
+import com.example.data.ir.FtirParsedXySpectrum
+import com.example.data.ir.FtirReferenceCompound
+import com.example.data.ir.FtirRegionMode
 import com.example.data.ir.IrCalibrationAxis
 import com.example.data.ir.IrCalibrationEngine
 import com.example.data.ir.IrFunctionalGroup
@@ -21,7 +29,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -34,7 +44,7 @@ class IrLookupViewModel @JvmOverloads constructor(
     private val repository: IrPeakLookupRepository = IrPeakLookupRepository()
 ) : ViewModel() {
 
-    // Tab Selection: 0 = Spectrum Digitizer, 1 = Frequency Library
+    // Tab Selection: 0 = Spectrum Digitizer, 1 = Frequency Library, 2 = Compound Match
     private val _selectedTab = MutableStateFlow(0)
     val selectedTab: StateFlow<Int> = _selectedTab.asStateFlow()
 
@@ -147,9 +157,144 @@ class IrLookupViewModel @JvmOverloads constructor(
         }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), repository.getAllFunctionalGroups())
 
+    // --- Tab 3: Offline Compound Match State ---
+    private var isCompoundDbLoadStarted = false
+    private val _loadedCompoundLibrary = MutableStateFlow<FtirLoadedLibrary>(FtirCompoundDatabase.starterLibrary())
+    private val _compoundDbStatus = MutableStateFlow("Loading offline FT-IR library…")
+    val compoundDbStatus: StateFlow<String> = _compoundDbStatus.asStateFlow()
+
+    private val _isCompoundDbLoading = MutableStateFlow(false)
+    val isCompoundDbLoading: StateFlow<Boolean> = _isCompoundDbLoading.asStateFlow()
+
+    private val _compoundRegionMode = MutableStateFlow(FtirRegionMode.FULL_FP_WEIGHTED)
+    val compoundRegionMode: StateFlow<FtirRegionMode> = _compoundRegionMode.asStateFlow()
+
+    private val _matchSourceMode = MutableStateFlow(FtirMatchSourceMode.PHOTO_PINS)
+    val matchSourceMode: StateFlow<FtirMatchSourceMode> = _matchSourceMode.asStateFlow()
+
+    private val _rawXyInputText = MutableStateFlow("")
+    val rawXyInputText: StateFlow<String> = _rawXyInputText.asStateFlow()
+
+    private val _parsedXySpectrum = MutableStateFlow<FtirParsedXySpectrum?>(null)
+    val parsedXySpectrum: StateFlow<FtirParsedXySpectrum?> = _parsedXySpectrum.asStateFlow()
+
+    private val _xyParseError = MutableStateFlow<String?>(null)
+    val xyParseError: StateFlow<String?> = _xyParseError.asStateFlow()
+
+    private val _compoundSearchQuery = MutableStateFlow("")
+    val compoundSearchQuery: StateFlow<String> = _compoundSearchQuery.asStateFlow()
+
+    private val _compoundMatchResults = MutableStateFlow<List<FtirMatchResult>>(emptyList())
+    val compoundMatchResults: StateFlow<List<FtirMatchResult>> = _compoundMatchResults.asStateFlow()
+
+    private val _isMatchingCompounds = MutableStateFlow(false)
+    val isMatchingCompounds: StateFlow<Boolean> = _isMatchingCompounds.asStateFlow()
+
+    private val _expandedMatchId = MutableStateFlow<String?>(null)
+    val expandedMatchId: StateFlow<String?> = _expandedMatchId.asStateFlow()
+
+    // Up to 2 simultaneous live reference stick overlays on Tab 1's Spectrum Digitizer canvas.
+    // Color slot 0 = Emerald (#0F766E), slot 1 = Magenta (#C026D3).
+    private val _overlayCompounds = MutableStateFlow<List<FtirOverlayEntry>>(emptyList())
+    val overlayCompounds: StateFlow<List<FtirOverlayEntry>> = _overlayCompounds.asStateFlow()
+
+    val overlayCompoundIds: StateFlow<Set<String>> = combine(_overlayCompounds) { args ->
+        args[0].map { it.compound.id }.toSet()
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    private data class MatchQueryInput(
+        val sourceMode: FtirMatchSourceMode,
+        val pinWavenumbers: List<Float>,
+        val parsedXy: FtirParsedXySpectrum?,
+        val toleranceCm: Float,
+        val minWn: Float,
+        val maxWn: Float,
+        val regionMode: FtirRegionMode,
+        val library: FtirLoadedLibrary
+    )
+
+    init {
+        viewModelScope.launch {
+            val baseInputs = combine(
+                _digitizerUiState,
+                _calibration,
+                _compoundRegionMode,
+                _loadedCompoundLibrary
+            ) { digitizer, cal, regionMode, lib ->
+                val minWn = minOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
+                val maxWn = maxOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
+                MatchQueryInput(
+                    sourceMode = _matchSourceMode.value,
+                    pinWavenumbers = digitizer.markers.map { it.wavenumber },
+                    parsedXy = _parsedXySpectrum.value,
+                    toleranceCm = digitizer.toleranceCm,
+                    minWn = minWn,
+                    maxWn = maxWn,
+                    regionMode = regionMode,
+                    library = lib
+                )
+            }
+            combine(
+                baseInputs,
+                _matchSourceMode,
+                _parsedXySpectrum
+            ) { base, sourceMode, parsedXy ->
+                base.copy(sourceMode = sourceMode, parsedXy = parsedXy)
+            }
+                .distinctUntilChanged()
+                .collectLatest { input ->
+                    when (input.sourceMode) {
+                        FtirMatchSourceMode.PHOTO_PINS -> {
+                            if (input.pinWavenumbers.size < 2) {
+                                _compoundMatchResults.value = emptyList()
+                                _isMatchingCompounds.value = false
+                                return@collectLatest
+                            }
+                            _isMatchingCompounds.value = true
+                            delay(COMPOUND_MATCH_DEBOUNCE_MS)
+                            val results = withContext(Dispatchers.Default) {
+                                FtirCompoundMatcher.matchCompounds(
+                                    userPinWavenumbers = input.pinWavenumbers,
+                                    library = input.library.compounds,
+                                    toleranceCm = input.toleranceCm,
+                                    minWn = input.minWn,
+                                    maxWn = input.maxWn,
+                                    regionMode = input.regionMode
+                                )
+                            }
+                            _compoundMatchResults.value = results
+                            _isMatchingCompounds.value = false
+                        }
+
+                        FtirMatchSourceMode.RAW_XY_HQI -> {
+                            val xy = input.parsedXy
+                            if (xy == null) {
+                                _compoundMatchResults.value = emptyList()
+                                _isMatchingCompounds.value = false
+                                return@collectLatest
+                            }
+                            _isMatchingCompounds.value = true
+                            delay(COMPOUND_MATCH_DEBOUNCE_MS)
+                            val results = withContext(Dispatchers.Default) {
+                                FtirCompoundMatcher.matchFullSpectrumHqi(
+                                    spectrum = xy,
+                                    library = input.library.compounds,
+                                    regionMode = input.regionMode,
+                                    toleranceCm = input.toleranceCm
+                                )
+                            }
+                            _compoundMatchResults.value = results
+                            _isMatchingCompounds.value = false
+                        }
+                    }
+                }
+        }
+    }
+
     // --- Initialization & Persistence ---
 
     fun initializeWorkspace(context: Context) {
+        ensureCompoundLibraryLoaded(context.applicationContext)
         if (isInitialized) return
         isInitialized = true
         val wsStore = IrWorkspaceStore.fromContext(context)
@@ -523,6 +668,215 @@ class IrLookupViewModel @JvmOverloads constructor(
 
     fun setTab(tabIndex: Int) {
         _selectedTab.value = tabIndex
+    }
+
+    private fun ensureCompoundLibraryLoaded(appContext: Context) {
+        if (isCompoundDbLoadStarted) return
+        isCompoundDbLoadStarted = true
+        _isCompoundDbLoading.value = true
+        viewModelScope.launch {
+            val loaded = FtirCompoundDatabase.loadFromAssets(appContext)
+            _loadedCompoundLibrary.value = loaded
+            _compoundDbStatus.value = loaded.statusLabel
+            _isCompoundDbLoading.value = false
+        }
+    }
+
+    fun setCompoundRegionMode(mode: FtirRegionMode) {
+        _compoundRegionMode.value = mode
+    }
+
+    fun setMatchSourceMode(mode: FtirMatchSourceMode) {
+        _matchSourceMode.value = mode
+    }
+
+    fun setCompoundSearchQuery(query: String) {
+        _compoundSearchQuery.value = query
+    }
+
+    fun setExpandedMatchId(compoundId: String?) {
+        _expandedMatchId.value = compoundId
+    }
+
+    fun importRawXyText(rawText: String, sourceLabel: String = "Pasted XY"): Boolean {
+        _rawXyInputText.value = rawText
+        val parsed = FtirCompoundMatcher.parseRawXySpectrum(rawText, sourceLabel)
+        return if (parsed != null) {
+            _parsedXySpectrum.value = parsed
+            _xyParseError.value = null
+            _matchSourceMode.value = FtirMatchSourceMode.RAW_XY_HQI
+            true
+        } else {
+            _xyParseError.value = "Could not parse spectrum. Paste at least 8 two-column rows (wavenumber, %T or Absorbance) spanning ≥100 cm⁻¹."
+            false
+        }
+    }
+
+    fun loadSampleXySpectrum() {
+        val sampleCsv = FtirCompoundMatcher.buildSamplePpXyCsv()
+        importRawXyText(sampleCsv, sourceLabel = "Sample PP Film (%T)")
+    }
+
+    fun clearRawXySpectrum() {
+        _rawXyInputText.value = ""
+        _parsedXySpectrum.value = null
+        _xyParseError.value = null
+    }
+
+    fun toggleOverlayCompound(compoundId: String) {
+        val existingList = _overlayCompounds.value
+        val existingIdx = existingList.indexOfFirst { it.compound.id == compoundId }
+        if (existingIdx >= 0) {
+            _overlayCompounds.value = existingList.filterNot { it.compound.id == compoundId }
+            return
+        }
+        val matchHit = _compoundMatchResults.value.firstOrNull { it.compound.id == compoundId }
+        val compound = matchHit?.compound
+            ?: _loadedCompoundLibrary.value.compounds.firstOrNull { it.id == compoundId }
+            ?: return
+        val scoreLabel = if (matchHit != null) {
+            val hqi = matchHit.hqiPct
+            if (hqi != null) {
+                String.format(Locale.US, "HQI %.1f%%", hqi)
+            } else {
+                "${matchHit.scorePct}%"
+            }
+        } else {
+            "Ref"
+        }
+
+        // Keep at most 2 simultaneous overlays with fixed high-contrast slots (0 = Emerald, 1 = Magenta).
+        val trimmed = if (existingList.size >= MAX_ACTIVE_OVERLAYS) {
+            existingList.drop(existingList.size - (MAX_ACTIVE_OVERLAYS - 1))
+        } else {
+            existingList
+        }
+        val usedSlots = trimmed.map { it.colorSlot }.toSet()
+        val freeSlot = if (0 !in usedSlots) 0 else 1
+
+        _overlayCompounds.value = trimmed + FtirOverlayEntry(
+            compound = compound,
+            scoreLabel = scoreLabel,
+            colorSlot = freeSlot,
+            isVisible = true
+        )
+    }
+
+    fun toggleOverlayVisibility(compoundId: String) {
+        _overlayCompounds.update { list ->
+            list.map { entry ->
+                if (entry.compound.id == compoundId) {
+                    entry.copy(isVisible = !entry.isVisible)
+                } else {
+                    entry
+                }
+            }
+        }
+    }
+
+    fun removeOverlayCompound(compoundId: String) {
+        _overlayCompounds.update { list -> list.filterNot { it.compound.id == compoundId } }
+    }
+
+    fun generateCompoundMatchReportText(): String {
+        val profile = activeProfile.value
+        val sourceMode = _matchSourceMode.value
+        val regionMode = _compoundRegionMode.value
+        val tol = _digitizerUiState.value.toleranceCm
+        val pins = _digitizerUiState.value.markers.map { it.wavenumber.roundToInt() }.sortedDescending()
+        val xy = _parsedXySpectrum.value
+        val results = _compoundMatchResults.value
+        val expandedId = _expandedMatchId.value
+        val detailHit = results.firstOrNull { it.compound.id == expandedId } ?: results.firstOrNull()
+
+        return buildString {
+            appendLine("=== Labrac FT-IR Identification Report ===")
+            if (profile != null) {
+                appendLine("Spectrum: ${profile.title}")
+            }
+            appendLine("Mode: ${sourceMode.label}")
+            val regionDesc = if (sourceMode == FtirMatchSourceMode.RAW_XY_HQI) {
+                when (regionMode) {
+                    FtirRegionMode.FULL_FP_WEIGHTED -> "Full (500–3684 cm⁻¹)"
+                    FtirRegionMode.FINGERPRINT_ONLY -> "Fingerprint (500–1508 cm⁻¹)"
+                    FtirRegionMode.FUNCTIONAL_GROUP_ONLY -> "Functional Group (1508–3684 cm⁻¹)"
+                }
+            } else {
+                regionMode.label
+            }
+            appendLine("Region: $regionDesc")
+            appendLine("Search Window: ±${tol.roundToInt()} cm⁻¹")
+            appendLine("Database: ${_compoundDbStatus.value}")
+
+            if (sourceMode == FtirMatchSourceMode.RAW_XY_HQI && xy != null) {
+                val unitLabel = if (xy.detectedTransmittance) "Transmittance → Absorbance" else "Absorbance"
+                appendLine(
+                    String.format(
+                        Locale.US,
+                        "Raw XY Input: %s (%d pts, %.0f–%.0f cm⁻¹, %s)",
+                        xy.sourceLabel,
+                        xy.points.size,
+                        xy.minWn,
+                        xy.maxWn,
+                        unitLabel
+                    )
+                )
+            } else {
+                appendLine(
+                    "Pinned Peaks (${pins.size}): " +
+                        if (pins.isEmpty()) "None" else pins.joinToString(", ") { "$it cm⁻¹" }
+                )
+            }
+
+            appendLine()
+            if (results.isEmpty()) {
+                appendLine("No compound matches available.")
+            } else {
+                appendLine("Top 5 Matched Compounds:")
+                results.take(5).forEachIndexed { idx, hit ->
+                    val scoreStr = hit.hqiPct?.let {
+                        String.format(Locale.US, "HQI %.1f%% (1st-deriv r)", it)
+                    } ?: "${hit.scorePct}% (${hit.matchedUserPeaks}/${hit.totalUserPeaks} pins · ${hit.matchedFingerprintCount} FP)"
+                    appendLine("  #${idx + 1} ${hit.compound.name} — $scoreStr")
+                    appendLine("      ${hit.compound.category} · ${hit.compound.source}")
+                }
+
+                if (detailHit != null && detailHit.peakMatches.isNotEmpty()) {
+                    val rank = results.indexOfFirst { it.compound.id == detailHit.compound.id } + 1
+                    appendLine()
+                    appendLine("Peak-by-Peak Table — #$rank ${detailHit.compound.name}:")
+                    appendLine("  Status | Ref cm⁻¹ | User cm⁻¹ |   Δν   | Reg | Int%")
+                    appendLine("  -------+----------+-----------+--------+-----+-----")
+                    detailHit.peakMatches.forEach { row ->
+                        val status = when {
+                            row.isMatched -> "MATCH "
+                            row.isMajor -> "MISS* "
+                            else -> "  -   "
+                        }
+                        val userStr = row.userWn?.let { String.format(Locale.US, "%9.0f", it) } ?: "        —"
+                        val deltaStr = row.deltaWn?.let {
+                            val d = it.roundToInt()
+                            String.format(Locale.US, "%+6d", d)
+                        } ?: "     —"
+                        val reg = if (row.isFingerprint) "FP " else "FG "
+                        appendLine(
+                            String.format(
+                                Locale.US,
+                                "  %s | %8.0f | %s | %s | %s | %3.0f%%",
+                                status,
+                                row.refWn,
+                                userStr,
+                                deltaStr,
+                                reg,
+                                row.refIntensity
+                            )
+                        )
+                    }
+                }
+            }
+            appendLine()
+            appendLine("Reference FT-IR spectra derived from Open Specy (CC BY 4.0) — Labrac Offline Library.")
+        }
     }
 
     fun setBitmap(bitmap: Bitmap?) {
@@ -986,6 +1340,8 @@ class IrLookupViewModel @JvmOverloads constructor(
 
     companion object {
         private const val AUTO_SAVE_DEBOUNCE_MS = 300L
+        private const val COMPOUND_MATCH_DEBOUNCE_MS = 80L
+        const val MAX_ACTIVE_OVERLAYS = 2
 
         val irDatabase = IrPeakLookupRepository.defaultFunctionalGroups.map {
             IrPeak(
@@ -998,6 +1354,16 @@ class IrLookupViewModel @JvmOverloads constructor(
         }
     }
 }
+
+/**
+ * Active reference stick overlay queued from Tab 3 (`Compound Match`) onto Tab 1's canvas.
+ */
+data class FtirOverlayEntry(
+    val compound: FtirReferenceCompound,
+    val scoreLabel: String,
+    val colorSlot: Int, // 0 = Emerald (#0F766E), 1 = Magenta (#C026D3)
+    val isVisible: Boolean = true
+)
 
 typealias IrDigitizerViewModel = IrLookupViewModel
 

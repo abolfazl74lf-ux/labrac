@@ -10,6 +10,15 @@ import com.example.data.ir.IrCalibrationAxis
 import com.example.data.ir.IrCalibrationEngine
 import com.example.data.ir.IrMarker
 import com.example.data.ir.NormalizedPoint
+import com.example.data.raman.RamanCompoundDatabase
+import com.example.data.raman.RamanCompoundMatcher
+import com.example.data.raman.RamanDomainFilter
+import com.example.data.raman.RamanLoadedLibrary
+import com.example.data.raman.RamanMatchResult
+import com.example.data.raman.RamanMatchSourceMode
+import com.example.data.raman.RamanParsedXySpectrum
+import com.example.data.raman.RamanReferenceCompound
+import com.example.data.raman.RamanRegionMode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -17,7 +26,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -34,10 +45,23 @@ data class RamanPeak(
     val intensity: String
 )
 
+/**
+ * Active reference stick overlay item pinned onto Tab 1's Raman Digitizer canvas.
+ * Supports up to 2 simultaneous candidates (`colorSlot = 0` Emerald, `colorSlot = 1` Magenta).
+ */
+data class RamanOverlayEntry(
+    val compound: RamanReferenceCompound,
+    val labelName: String,
+    val scoreLabel: String,
+    val colorSlot: Int,
+    val isVisible: Boolean = true
+)
+
 class RamanAnalyzerViewModel : ViewModel() {
 
     companion object {
         private const val AUTO_SAVE_DEBOUNCE_MS = 300L
+        private const val COMPOUND_MATCH_DEBOUNCE_MS = 80L
 
         /**
          * Curated characteristic Raman shift database with proper Unicode chemical subscripts,
@@ -156,7 +180,7 @@ class RamanAnalyzerViewModel : ViewModel() {
             normalizeChemicalText(input).replace(" ", "")
     }
 
-    // Tab Selection: 0 = Raman Digitizer, 1 = Raman Library
+    // Tab Selection: 0 = Raman Digitizer, 1 = Raman Library, 2 = Compound Match
     private val _selectedTab = MutableStateFlow(0)
     val selectedTab: StateFlow<Int> = _selectedTab.asStateFlow()
 
@@ -230,9 +254,146 @@ class RamanAnalyzerViewModel : ViewModel() {
     private val _searchResults = MutableStateFlow<List<RamanPeak>>(ramanDatabase)
     val searchResults: StateFlow<List<RamanPeak>> = _searchResults.asStateFlow()
 
+    // --- Tab 3: Offline Raman Compound Match State ---
+    private var isCompoundDbLoadStarted = false
+    private val _loadedCompoundLibrary = MutableStateFlow(RamanCompoundDatabase.starterLibrary())
+    private val _compoundDbStatus = MutableStateFlow("Loading offline Raman library…")
+    val compoundDbStatus: StateFlow<String> = _compoundDbStatus.asStateFlow()
+
+    private val _isCompoundDbLoading = MutableStateFlow(false)
+    val isCompoundDbLoading: StateFlow<Boolean> = _isCompoundDbLoading.asStateFlow()
+
+    private val _compoundDomainFilter = MutableStateFlow(RamanDomainFilter.ALL)
+    val compoundDomainFilter: StateFlow<RamanDomainFilter> = _compoundDomainFilter.asStateFlow()
+
+    private val _compoundRegionMode = MutableStateFlow(RamanRegionMode.FULL_SPECTRUM)
+    val compoundRegionMode: StateFlow<RamanRegionMode> = _compoundRegionMode.asStateFlow()
+
+    private val _compoundSearchQuery = MutableStateFlow("")
+    val compoundSearchQuery: StateFlow<String> = _compoundSearchQuery.asStateFlow()
+
+    private val _compoundMatchResults = MutableStateFlow<List<RamanMatchResult>>(emptyList())
+    val compoundMatchResults: StateFlow<List<RamanMatchResult>> = _compoundMatchResults.asStateFlow()
+
+    private val _isMatchingCompounds = MutableStateFlow(false)
+    val isMatchingCompounds: StateFlow<Boolean> = _isMatchingCompounds.asStateFlow()
+
+    private val _matchSourceMode = MutableStateFlow(RamanMatchSourceMode.PHOTO_PINS)
+    val matchSourceMode: StateFlow<RamanMatchSourceMode> = _matchSourceMode.asStateFlow()
+
+    private val _rawXyInputText = MutableStateFlow("")
+    val rawXyInputText: StateFlow<String> = _rawXyInputText.asStateFlow()
+
+    private val _parsedXySpectrum = MutableStateFlow<RamanParsedXySpectrum?>(null)
+    val parsedXySpectrum: StateFlow<RamanParsedXySpectrum?> = _parsedXySpectrum.asStateFlow()
+
+    private val _xyParseError = MutableStateFlow<String?>(null)
+    val xyParseError: StateFlow<String?> = _xyParseError.asStateFlow()
+
+    private val _expandedMatchId = MutableStateFlow<String?>(null)
+    val expandedMatchId: StateFlow<String?> = _expandedMatchId.asStateFlow()
+
+    // Max 2 live reference stick overlays on Tab 1 (slot 0 = Emerald, slot 1 = Magenta)
+    private val _overlayCompounds = MutableStateFlow<List<RamanOverlayEntry>>(emptyList())
+    val overlayCompounds: StateFlow<List<RamanOverlayEntry>> = _overlayCompounds.asStateFlow()
+
+    val overlayCompoundIds: StateFlow<Set<String>> = _overlayCompounds
+        .combine(_selectedTab) { list, _ -> list.map { it.compound.id }.toSet() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptySet())
+
+    private data class RamanMatchQueryInput(
+        val sourceMode: RamanMatchSourceMode,
+        val pinShifts: List<Float>,
+        val rawXy: RamanParsedXySpectrum?,
+        val toleranceCm: Float,
+        val minShift: Float,
+        val maxShift: Float,
+        val domainFilter: RamanDomainFilter,
+        val regionMode: RamanRegionMode,
+        val library: RamanLoadedLibrary
+    )
+
+    init {
+        viewModelScope.launch {
+            val baseInputs = combine(
+                _digitizerUiState,
+                _calibration,
+                _compoundDomainFilter,
+                _compoundRegionMode
+            ) { digitizer, cal, domain, region ->
+                val minShift = minOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
+                val maxShift = maxOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
+                RamanMatchQueryInput(
+                    sourceMode = _matchSourceMode.value,
+                    pinShifts = digitizer.markers.map { it.wavenumber },
+                    rawXy = _parsedXySpectrum.value,
+                    toleranceCm = digitizer.toleranceCm,
+                    minShift = minShift,
+                    maxShift = maxShift,
+                    domainFilter = domain,
+                    regionMode = region,
+                    library = _loadedCompoundLibrary.value
+                )
+            }
+            val modeAndXy = combine(_matchSourceMode, _parsedXySpectrum) { mode, xy -> mode to xy }
+            combine(baseInputs, _loadedCompoundLibrary, modeAndXy) { base, lib, (mode, xy) ->
+                base.copy(library = lib, sourceMode = mode, rawXy = xy)
+            }
+                .distinctUntilChanged()
+                .collectLatest { input ->
+                    when (input.sourceMode) {
+                        RamanMatchSourceMode.PHOTO_PINS -> {
+                            if (input.pinShifts.isEmpty()) {
+                                _compoundMatchResults.value = emptyList()
+                                _isMatchingCompounds.value = false
+                                return@collectLatest
+                            }
+                            _isMatchingCompounds.value = true
+                            delay(COMPOUND_MATCH_DEBOUNCE_MS)
+                            val results = withContext(Dispatchers.Default) {
+                                RamanCompoundMatcher.matchCompounds(
+                                    userPinShifts = input.pinShifts,
+                                    library = input.library.compounds,
+                                    toleranceCm = input.toleranceCm,
+                                    minShift = input.minShift,
+                                    maxShift = input.maxShift,
+                                    domainFilter = input.domainFilter,
+                                    regionMode = input.regionMode
+                                )
+                            }
+                            _compoundMatchResults.value = results
+                            _isMatchingCompounds.value = false
+                        }
+                        RamanMatchSourceMode.RAW_XY_HQI -> {
+                            val xy = input.rawXy
+                            if (xy == null) {
+                                _compoundMatchResults.value = emptyList()
+                                _isMatchingCompounds.value = false
+                                return@collectLatest
+                            }
+                            _isMatchingCompounds.value = true
+                            delay(COMPOUND_MATCH_DEBOUNCE_MS)
+                            val results = withContext(Dispatchers.Default) {
+                                RamanCompoundMatcher.matchFullSpectrumHqi(
+                                    spectrum = xy,
+                                    library = input.library.compounds,
+                                    domainFilter = input.domainFilter,
+                                    regionMode = input.regionMode,
+                                    toleranceCm = input.toleranceCm
+                                )
+                            }
+                            _compoundMatchResults.value = results
+                            _isMatchingCompounds.value = false
+                        }
+                    }
+                }
+        }
+    }
+
     // --- Initialization & Persistence ---
 
     fun initializeWorkspace(context: Context) {
+        ensureCompoundLibraryLoaded(context.applicationContext)
         if (isInitialized) return
         isInitialized = true
         val wsStore = RamanWorkspaceStore.fromContext(context)
@@ -607,6 +768,201 @@ class RamanAnalyzerViewModel : ViewModel() {
 
     fun setTab(index: Int) {
         _selectedTab.value = index
+    }
+
+    private fun ensureCompoundLibraryLoaded(appContext: Context) {
+        if (isCompoundDbLoadStarted) return
+        isCompoundDbLoadStarted = true
+        _isCompoundDbLoading.value = true
+        viewModelScope.launch {
+            val loaded = RamanCompoundDatabase.loadFromAssets(appContext)
+            _loadedCompoundLibrary.value = loaded
+            _compoundDbStatus.value = loaded.statusLabel
+            _isCompoundDbLoading.value = false
+        }
+    }
+
+    fun setCompoundDomainFilter(filter: RamanDomainFilter) {
+        _compoundDomainFilter.value = filter
+    }
+
+    fun setCompoundRegionMode(mode: RamanRegionMode) {
+        _compoundRegionMode.value = mode
+    }
+
+    fun setCompoundSearchQuery(query: String) {
+        _compoundSearchQuery.value = query
+    }
+
+    fun setMatchSourceMode(mode: RamanMatchSourceMode) {
+        _matchSourceMode.value = mode
+    }
+
+    fun setExpandedMatchId(compoundId: String?) {
+        _expandedMatchId.value = compoundId
+    }
+
+    fun importRawXyText(rawText: String, sourceLabel: String = "Pasted XY"): Boolean {
+        _rawXyInputText.value = rawText
+        val parsed = RamanCompoundMatcher.parseRawXySpectrum(rawText, sourceLabel)
+        return parsed.fold(
+            onSuccess = { spectrum ->
+                _parsedXySpectrum.value = spectrum
+                _xyParseError.value = null
+                _matchSourceMode.value = RamanMatchSourceMode.RAW_XY_HQI
+                true
+            },
+            onFailure = { error ->
+                _xyParseError.value = error.message ?: "Unable to parse Raman XY data."
+                false
+            }
+        )
+    }
+
+    fun loadSampleXySpectrum(useAnatase: Boolean = false) {
+        val (csv, label) = if (useAnatase) {
+            RamanCompoundMatcher.buildSampleAnataseXyCsv() to "Sample Anatase TiO₂ XY"
+        } else {
+            RamanCompoundMatcher.buildSamplePolystyreneXyCsv() to "Sample Polystyrene XY"
+        }
+        importRawXyText(csv, sourceLabel = label)
+    }
+
+    fun clearRawXySpectrum() {
+        _rawXyInputText.value = ""
+        _parsedXySpectrum.value = null
+        _xyParseError.value = null
+    }
+
+    fun toggleOverlayCompound(compoundId: String) {
+        val current = _overlayCompounds.value
+        val existingIdx = current.indexOfFirst { it.compound.id == compoundId }
+        if (existingIdx >= 0) {
+            _overlayCompounds.value = current.filterNot { it.compound.id == compoundId }
+            return
+        }
+        val match = _compoundMatchResults.value.firstOrNull { it.compound.id == compoundId }
+        val compound = match?.compound
+            ?: _loadedCompoundLibrary.value.compounds.firstOrNull { it.id == compoundId }
+            ?: return
+
+        val scoreLabel = when {
+            match?.hqiPct != null -> String.format(Locale.US, "HQI %.1f%%", match.hqiPct)
+            match != null -> "${match.scorePct}%"
+            else -> "Ref"
+        }
+
+        val usedSlots = current.map { it.colorSlot }.toSet()
+        val updated = if (current.size < 2) {
+            val freeSlot = if (0 !in usedSlots) 0 else 1
+            current + RamanOverlayEntry(
+                compound = compound,
+                labelName = compound.name,
+                scoreLabel = scoreLabel,
+                colorSlot = freeSlot,
+                isVisible = true
+            )
+        } else {
+            // Replace the oldest entry while keeping the remaining entry's color slot steady.
+            val reusedSlot = current.first().colorSlot
+            current.drop(1) + RamanOverlayEntry(
+                compound = compound,
+                labelName = compound.name,
+                scoreLabel = scoreLabel,
+                colorSlot = reusedSlot,
+                isVisible = true
+            )
+        }
+        _overlayCompounds.value = updated
+    }
+
+    fun toggleOverlayVisibility(compoundId: String) {
+        _overlayCompounds.update { list ->
+            list.map { entry ->
+                if (entry.compound.id == compoundId) entry.copy(isVisible = !entry.isVisible) else entry
+            }
+        }
+    }
+
+    fun removeOverlayCompound(compoundId: String) {
+        _overlayCompounds.update { list ->
+            list.filterNot { it.compound.id == compoundId }
+        }
+    }
+
+    fun generateCompoundMatchReportText(): String {
+        val profile = activeProfile.value
+        val tol = _digitizerUiState.value.toleranceCm
+        val mode = _matchSourceMode.value
+        val domain = _compoundDomainFilter.value
+        val region = _compoundRegionMode.value
+        val pins = _digitizerUiState.value.markers.map { it.wavenumber.roundToInt() }.sorted()
+        val rawXy = _parsedXySpectrum.value
+        val results = _compoundMatchResults.value
+        val expandedId = _expandedMatchId.value
+
+        return buildString {
+            appendLine("=== Labrac Raman Identification Report ===")
+            if (profile != null) {
+                appendLine("Spectrum: ${profile.title} (${profile.laserWavelengthNm} nm · ${profile.sampleState})")
+            }
+            appendLine("Database: ${_compoundDbStatus.value}")
+            appendLine("Mode: ${mode.label}")
+            appendLine("Domain: ${domain.label} | Region: ${region.label}")
+            appendLine("Search Window: ±${tol.roundToInt()} cm⁻¹")
+            if (mode == RamanMatchSourceMode.RAW_XY_HQI) {
+                if (rawXy != null) {
+                    appendLine(
+                        "Raw XY Input: ${rawXy.sourceLabel} (${rawXy.points.size} pts, " +
+                            "${rawXy.minShift.roundToInt()}–${rawXy.maxShift.roundToInt()} cm⁻¹)"
+                    )
+                } else {
+                    appendLine("Raw XY Input: None loaded")
+                }
+            } else {
+                appendLine("Pinned Shifts (${pins.size}): ${if (pins.isEmpty()) "None" else pins.joinToString(", ") { "$it cm⁻¹" }}")
+            }
+            appendLine()
+            if (results.isEmpty()) {
+                appendLine("No compound matches available.")
+            } else {
+                appendLine("Top Matches:")
+                results.take(5).forEachIndexed { idx, hit ->
+                    val formula = hit.compound.formula.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                    val scoreText = if (hit.hqiPct != null) {
+                        String.format(Locale.US, "HQI %.1f%%", hit.hqiPct)
+                    } else {
+                        "${hit.scorePct}% (${hit.matchedUserPeaks}/${hit.totalUserPeaks} pins)"
+                    }
+                    appendLine("#${idx + 1} ${hit.compound.name}$formula — $scoreText")
+                    appendLine("    Source: ${hit.compound.source} | ${hit.compound.category}")
+                }
+
+                val detailHit = results.firstOrNull { it.compound.id == expandedId } ?: results.first()
+                if (detailHit.peakMatches.isNotEmpty()) {
+                    appendLine()
+                    val detailFormula = detailHit.compound.formula.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
+                    appendLine("Peak Comparison — ${detailHit.compound.name}$detailFormula")
+                    appendLine("Ref cm⁻¹ | Observed cm⁻¹ | Δν | Int % | Status")
+                    detailHit.peakMatches.forEach { row ->
+                        val refTxt = String.format(Locale.US, "%.1f", row.refShift)
+                        val obsTxt = row.userShift?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
+                        val deltaTxt = row.deltaShift?.let { d ->
+                            val r = d.roundToInt()
+                            if (r > 0) "+$r" else "$r"
+                        } ?: "—"
+                        val status = when {
+                            row.isMatched -> "Matched"
+                            row.isMajor -> "Major missing"
+                            else -> "Minor"
+                        }
+                        appendLine("$refTxt | $obsTxt | $deltaTxt | ${row.refIntensity.roundToInt()}% | $status")
+                    }
+                }
+            }
+            appendLine()
+            appendLine("Reference Raman spectra derived from ROD (CC0) and Open Specy (CC BY 4.0) — Labrac Offline Library.")
+        }
     }
 
     fun setBitmap(bitmap: Bitmap?) {

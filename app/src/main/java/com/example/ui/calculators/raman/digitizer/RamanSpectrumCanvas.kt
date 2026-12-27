@@ -50,6 +50,7 @@ import com.example.data.ir.IrCalibrationAxis
 import com.example.data.ir.IrCalibrationEngine
 import com.example.data.ir.IrMarker
 import com.example.data.ir.NormalizedPoint
+import com.example.data.raman.RamanRefPeak
 import com.example.ui.calculators.raman.RamanCanvasMode
 import kotlin.math.abs
 import kotlin.math.ceil
@@ -60,6 +61,16 @@ import kotlin.math.roundToInt
 
 const val RAMAN_MIN_ZOOM = 1f
 const val RAMAN_MAX_ZOOM = 6f
+
+val RamanOverlayColorEmerald = Color(0xFF0F766E)
+val RamanOverlayColorMagenta = Color(0xFFC026D3)
+
+data class RamanCanvasOverlay(
+    val id: String,
+    val name: String,
+    val color: Color,
+    val peaks: List<RamanRefPeak>
+)
 
 private val CrosshairOrange = Color(0xFFFF9800)
 private val CrosshairOrangeDark = Color(0xFFE65100)
@@ -148,7 +159,8 @@ fun RamanSpectrumCanvas(
     mode: RamanCanvasMode = RamanCanvasMode.PEAKS,
     isZoomPanLocked: Boolean = false,
     viewportState: RamanViewportState = rememberRamanViewportState(),
-    onEditCalibrationPin: ((CalibrationPinType) -> Unit)? = null
+    onEditCalibrationPin: ((CalibrationPinType) -> Unit)? = null,
+    overlayEntries: List<RamanCanvasOverlay> = emptyList()
 ) {
     val density = LocalDensity.current
     val basePinHitRadiusPx = with(density) { 26.dp.toPx() }
@@ -204,6 +216,19 @@ fun RamanSpectrumCanvas(
             textSize = with(density) { 9.5.sp.toPx() }
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
+        }
+    }
+    val stickLabelPaint = remember(density) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = with(density) { 8.5.sp.toPx() }
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+    }
+    val stickLabelBgPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(225, 255, 255, 255)
+            style = Paint.Style.FILL
         }
     }
     val loupeBadgeBgPaint = remember {
@@ -733,6 +758,123 @@ fun RamanSpectrumCanvas(
             } else {
                 drawLine(Color.White.copy(alpha = baselineAlpha * 0.7f), startPx, endPx, baselineStroke * 1.9f, StrokeCap.Round)
                 drawLine(CrosshairOrange.copy(alpha = baselineAlpha), startPx, endPx, baselineStroke, StrokeCap.Round, baselineEffect)
+            }
+
+            // 2b. Live Upward Reference Stick Overlays (extending upward from the bottom tilted baseline)
+            if (overlayEntries.isNotEmpty()) {
+                val stickAlpha = if (isCalibrate) 0.34f else 0.80f
+                val stickStrokeW = (2.1.dp.toPx() * invZoom).coerceIn(1.3.dp.toPx(), 2.8.dp.toPx())
+                val haloStrokeW = stickStrokeW + 1.4.dp.toPx()
+                val tipDotRadius = (2.8.dp.toPx() * invZoom).coerceIn(1.8.dp.toPx(), 3.6.dp.toPx())
+                val maxUserPillBottom = drawPeakLayouts.maxOfOrNull { it.pillRect.bottom } ?: (topLeft.y + 24.dp.toPx())
+                val labelCeilingY = max(maxUserPillBottom + 6.dp.toPx(), 38.dp.toPx()).coerceAtMost(size.height * 0.45f)
+                val placedLabelRects = ArrayList<Rect>()
+
+                overlayEntries.forEachIndexed { overlayIdx, overlay ->
+                    val xShiftPx = if (overlayEntries.size > 1) {
+                        if (overlayIdx == 0) -1.2.dp.toPx() else 1.2.dp.toPx()
+                    } else 0f
+
+                    val inBoundsPeaks = overlay.peaks.filter { peak ->
+                        peak.shift in (minWn - 0.5f)..(maxWn + 0.5f)
+                    }
+                    if (inBoundsPeaks.isEmpty()) return@forEachIndexed
+
+                    val topFiveShifts = inBoundsPeaks
+                        .sortedByDescending { it.intensity }
+                        .take(5)
+                        .map { it.shift }
+                        .toSet()
+
+                    val argb = android.graphics.Color.argb(
+                        (255 * stickAlpha).roundToInt().coerceIn(0, 255),
+                        (overlay.color.red * 255f).roundToInt().coerceIn(0, 255),
+                        (overlay.color.green * 255f).roundToInt().coerceIn(0, 255),
+                        (overlay.color.blue * 255f).roundToInt().coerceIn(0, 255)
+                    )
+                    val stickFm = stickLabelPaint.fontMetrics
+
+                    inBoundsPeaks.forEach { refPeak ->
+                        val u = IrCalibrationEngine.calculateNormalizedX(refPeak.shift, calibration)
+                        val basePt = normToScreen(u, calibration.baselineYAt(u))
+                        val x = basePt.x + xShiftPx
+                        if (x < -12f || x > size.width + 12f) return@forEach
+
+                        val topBound = max(topLeft.y + 12.dp.toPx(), 12.dp.toPx())
+                        val plotAvailH = (basePt.y - topBound).coerceAtLeast(36.dp.toPx())
+                        val normInt = (refPeak.intensity / 100f).coerceIn(0.08f, 1f)
+                        val stickHeight = (plotAvailH * 0.75f) * normInt
+                        val stickTopY = (basePt.y - stickHeight).coerceAtLeast(labelCeilingY + 14.dp.toPx())
+
+                        // Subtle white halo for instant contrast over spectrum curves
+                        drawLine(
+                            color = Color.White.copy(alpha = 0.72f * stickAlpha),
+                            start = Offset(x, basePt.y),
+                            end = Offset(x, stickTopY),
+                            strokeWidth = haloStrokeW,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = overlay.color.copy(alpha = stickAlpha),
+                            start = Offset(x, basePt.y),
+                            end = Offset(x, stickTopY),
+                            strokeWidth = stickStrokeW,
+                            cap = StrokeCap.Round
+                        )
+                        drawCircle(
+                            color = Color.White.copy(alpha = 0.90f * stickAlpha),
+                            radius = tipDotRadius + 0.9.dp.toPx(),
+                            center = Offset(x, stickTopY)
+                        )
+                        drawCircle(
+                            color = overlay.color.copy(alpha = (stickAlpha + 0.14f).coerceAtMost(1f)),
+                            radius = tipDotRadius,
+                            center = Offset(x, stickTopY)
+                        )
+
+                        // Draw subtle shift labels for the top 5 strongest bars without colliding with user pins
+                        if (!isCalibrate && refPeak.shift in topFiveShifts && x in 18f..(size.width - 18f)) {
+                            val labelText = refPeak.shift.roundToInt().toString()
+                            val tw = stickLabelPaint.measureText(labelText)
+                            val padH = 3.5.dp.toPx()
+                            val padV = 1.5.dp.toPx()
+                            val boxW = tw + padH * 2f
+                            val boxH = (stickFm.descent - stickFm.ascent) + padV * 2f
+
+                            var placed: Rect? = null
+                            for (step in 0..3) {
+                                val candidateTop = (stickTopY - boxH - 4.dp.toPx() - step * (boxH + 3.dp.toPx()))
+                                    .coerceIn(labelCeilingY, (basePt.y - boxH - 6.dp.toPx()).coerceAtLeast(labelCeilingY))
+                                val candidateLeft = (x - boxW / 2f)
+                                    .coerceIn(4.dp.toPx(), (size.width - boxW - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+                                val rect = Rect(candidateLeft, candidateTop, candidateLeft + boxW, candidateTop + boxH)
+                                if (placedLabelRects.none { it.overlaps(rect) }) {
+                                    placed = rect
+                                    break
+                                }
+                            }
+                            if (placed != null) {
+                                placedLabelRects.add(placed)
+                                drawContext.canvas.nativeCanvas.drawRoundRect(
+                                    placed.left,
+                                    placed.top,
+                                    placed.right,
+                                    placed.bottom,
+                                    3.dp.toPx(),
+                                    3.dp.toPx(),
+                                    stickLabelBgPaint
+                                )
+                                stickLabelPaint.color = argb
+                                drawContext.canvas.nativeCanvas.drawText(
+                                    labelText,
+                                    placed.center.x,
+                                    placed.top + padV - stickFm.ascent,
+                                    stickLabelPaint
+                                )
+                            }
+                        }
+                    }
+                }
             }
 
             // 3. Peak Markers with Staggered Non-Overlapping Dark Pills & Inverse-Scale Hairlines

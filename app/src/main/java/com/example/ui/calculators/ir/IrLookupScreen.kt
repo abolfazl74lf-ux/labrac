@@ -41,6 +41,7 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Image
@@ -53,8 +54,11 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timeline
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.Fingerprint
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material.icons.outlined.Visibility
+import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
@@ -116,6 +120,9 @@ import com.example.data.ir.NormalizedPoint
 import com.example.ui.calculators.ir.digitizer.CalibrationFineTuningBar
 import com.example.ui.calculators.ir.digitizer.IR_MAX_ZOOM
 import com.example.ui.calculators.ir.digitizer.IR_MIN_ZOOM
+import com.example.ui.calculators.ir.digitizer.IrCanvasOverlay
+import com.example.ui.calculators.ir.digitizer.IrOverlayColorEmerald
+import com.example.ui.calculators.ir.digitizer.IrOverlayColorMagenta
 import com.example.ui.calculators.ir.digitizer.IrSpectrumCanvas
 import com.example.ui.calculators.ir.digitizer.PeakFineTuningBar
 import com.example.ui.calculators.ir.digitizer.rememberIrViewportState
@@ -166,6 +173,18 @@ fun IrLookupScreen(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val libraryGroups by viewModel.libraryGroups.collectAsStateWithLifecycle()
+
+    val compoundDbStatus by viewModel.compoundDbStatus.collectAsStateWithLifecycle()
+    val isCompoundDbLoading by viewModel.isCompoundDbLoading.collectAsStateWithLifecycle()
+    val matchSourceMode by viewModel.matchSourceMode.collectAsStateWithLifecycle()
+    val rawXyInputText by viewModel.rawXyInputText.collectAsStateWithLifecycle()
+    val parsedXySpectrum by viewModel.parsedXySpectrum.collectAsStateWithLifecycle()
+    val xyParseError by viewModel.xyParseError.collectAsStateWithLifecycle()
+    val compoundRegionMode by viewModel.compoundRegionMode.collectAsStateWithLifecycle()
+    val compoundSearchQuery by viewModel.compoundSearchQuery.collectAsStateWithLifecycle()
+    val compoundMatchResults by viewModel.compoundMatchResults.collectAsStateWithLifecycle()
+    val isMatchingCompounds by viewModel.isMatchingCompounds.collectAsStateWithLifecycle()
+    val overlayCompounds by viewModel.overlayCompounds.collectAsStateWithLifecycle()
 
     var isShowingEditor by rememberSaveable { mutableStateOf(false) }
     var canvasMode by rememberSaveable { mutableStateOf(IrCanvasMode.PEAKS) }
@@ -297,13 +316,13 @@ fun IrLookupScreen(
                     }
                 },
                 actions = {
-                    val shareContent = if (selectedTab == 0) {
-                        viewModel.generateReportText()
-                    } else {
-                        "FT-IR Spectrum Analyzer — Frequency Library\nQuery: $searchQuery\nCategory: $selectedCategory\n\n" +
+                    val shareContent = when (selectedTab) {
+                        0 -> viewModel.generateReportText()
+                        1 -> "FT-IR Spectrum Analyzer — Frequency Library\nQuery: $searchQuery\nCategory: $selectedCategory\n\n" +
                             libraryGroups.joinToString("\n\n") {
                                 "${it.name} (${it.assignment})\nRange: ${it.minWavenumber.toInt()}–${it.maxWavenumber.toInt()} cm⁻¹\nIntensity: ${it.intensity}"
                             }
+                        else -> viewModel.generateCompoundMatchReportText()
                     }
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -350,29 +369,44 @@ fun IrLookupScreen(
                     onClick = { viewModel.setTab(0) },
                     text = {
                         Text(
-                            text = "Spectrum Digitizer",
+                            text = "Digitizer",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
-                    icon = { Icon(Icons.Default.Timeline, contentDescription = null) }
+                    icon = { Icon(Icons.Default.Timeline, contentDescription = null) },
+                    modifier = Modifier.testTag("ir_tab_digitizer")
                 )
                 Tab(
                     selected = selectedTab == 1,
                     onClick = { viewModel.setTab(1) },
                     text = {
                         Text(
-                            text = "Frequency Library",
+                            text = "Freq. Library",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     },
-                    icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) }
+                    icon = { Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null) },
+                    modifier = Modifier.testTag("ir_tab_library")
+                )
+                Tab(
+                    selected = selectedTab == 2,
+                    onClick = { viewModel.setTab(2) },
+                    text = {
+                        Text(
+                            text = "Compound Match",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    icon = { Icon(Icons.Outlined.Fingerprint, contentDescription = null) },
+                    modifier = Modifier.testTag("ir_tab_compound_match")
                 )
             }
 
-            if (selectedTab == 0) {
-                IrDigitizerTabContent(
+            when (selectedTab) {
+                0 -> IrDigitizerTabContent(
                     spectrumBitmap = spectrumBitmap,
                     calibration = calibration,
                     digitizerUiState = digitizerUiState,
@@ -422,10 +456,12 @@ fun IrLookupScreen(
                     onEditActiveProfile = {
                         activeProfile?.let { profileToEdit = it }
                     },
-                    onUpdateMarkerNote = { markerId, note -> viewModel.updateMarkerNote(markerId, note) }
+                    onUpdateMarkerNote = { markerId, note -> viewModel.updateMarkerNote(markerId, note) },
+                    overlayCompounds = overlayCompounds,
+                    onToggleOverlayVisibility = { id -> viewModel.toggleOverlayVisibility(id) },
+                    onRemoveOverlay = { id -> viewModel.removeOverlayCompound(id) }
                 )
-            } else {
-                IrLibraryTabContent(
+                1 -> IrLibraryTabContent(
                     searchQuery = searchQuery,
                     selectedCategory = selectedCategory,
                     categories = viewModel.categories,
@@ -435,6 +471,33 @@ fun IrLookupScreen(
                     onPinToDigitizer = { wavenumber ->
                         viewModel.addMarkerAtWavenumber(wavenumber)
                     }
+                )
+                else -> FtirCompoundMatchTab(
+                    dbStatus = compoundDbStatus,
+                    isDbLoading = isCompoundDbLoading,
+                    sourceMode = matchSourceMode,
+                    pinnedPeakWavenumbers = digitizerUiState.markers.map { it.wavenumber },
+                    rawXyInputText = rawXyInputText,
+                    parsedXySpectrum = parsedXySpectrum,
+                    xyParseError = xyParseError,
+                    axisMinWn = minOf(calibration.startAnchor.wavenumber, calibration.endAnchor.wavenumber),
+                    axisMaxWn = maxOf(calibration.startAnchor.wavenumber, calibration.endAnchor.wavenumber),
+                    toleranceCm = digitizerUiState.toleranceCm,
+                    regionMode = compoundRegionMode,
+                    searchQuery = compoundSearchQuery,
+                    matchResults = compoundMatchResults,
+                    isMatching = isMatchingCompounds,
+                    overlayCompounds = overlayCompounds,
+                    onSourceModeChange = { viewModel.setMatchSourceMode(it) },
+                    onImportRawXyText = { viewModel.importRawXyText(it) },
+                    onLoadSampleXy = { viewModel.loadSampleXySpectrum() },
+                    onClearRawXy = { viewModel.clearRawXySpectrum() },
+                    onRegionModeChange = { viewModel.setCompoundRegionMode(it) },
+                    onSearchQueryChange = { viewModel.setCompoundSearchQuery(it) },
+                    onToleranceChange = { viewModel.setTolerance(it) },
+                    onToggleOverlay = { viewModel.toggleOverlayCompound(it) },
+                    onExpandedMatchChange = { viewModel.setExpandedMatchId(it) },
+                    onGoToDigitizer = { viewModel.setTab(0) }
                 )
             }
         }
@@ -471,7 +534,10 @@ fun IrDigitizerTabContent(
     saveStatus: String = "Saved",
     markerNotes: Map<String, String> = emptyMap(),
     onEditActiveProfile: (() -> Unit)? = null,
-    onUpdateMarkerNote: ((String, String) -> Unit)? = null
+    onUpdateMarkerNote: ((String, String) -> Unit)? = null,
+    overlayCompounds: List<FtirOverlayEntry> = emptyList(),
+    onToggleOverlayVisibility: (String) -> Unit = {},
+    onRemoveOverlay: (String) -> Unit = {}
 ) {
     val markers = digitizerUiState.markers
     val matches = digitizerUiState.peakMatches
@@ -1019,6 +1085,105 @@ fun IrDigitizerTabContent(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
+                    // Sleek Active Overlay Legend Bar (shows up to 2 overlaid reference compounds)
+                    if (overlayCompounds.isNotEmpty()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .testTag("ir_active_overlay_legend_bar"),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            overlayCompounds.forEach { entry ->
+                                val chipColor = if (entry.colorSlot == 0) {
+                                    IrOverlayColorEmerald
+                                } else {
+                                    IrOverlayColorMagenta
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(10.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (entry.isVisible) chipColor else chipColor.copy(alpha = 0.25f)
+                                            )
+                                    )
+                                    Text(
+                                        text = entry.compound.name,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (entry.isVisible) {
+                                            MaterialTheme.colorScheme.onSurface
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = chipColor.copy(alpha = 0.12f)
+                                    ) {
+                                        Text(
+                                            text = entry.scoreLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = chipColor,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onToggleOverlayVisibility(entry.compound.id) },
+                                        modifier = Modifier.testTag("ir_overlay_eye_${entry.compound.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (entry.isVisible) {
+                                                Icons.Outlined.Visibility
+                                            } else {
+                                                Icons.Outlined.VisibilityOff
+                                            },
+                                            contentDescription = if (entry.isVisible) "Hide overlay" else "Show overlay",
+                                            tint = if (entry.isVisible) chipColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { onRemoveOverlay(entry.compound.id) },
+                                        modifier = Modifier.testTag("ir_overlay_remove_${entry.compound.id}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Close,
+                                            contentDescription = "Remove overlay",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    }
+
+                    val visibleCanvasOverlays = remember(overlayCompounds) {
+                        overlayCompounds
+                            .filter { it.isVisible }
+                            .map { entry ->
+                                IrCanvasOverlay(
+                                    id = entry.compound.id,
+                                    name = entry.compound.name,
+                                    color = if (entry.colorSlot == 0) IrOverlayColorEmerald else IrOverlayColorMagenta,
+                                    peaks = entry.compound.peaks
+                                )
+                            }
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1054,7 +1219,8 @@ fun IrDigitizerTabContent(
                                 onClearSelection()
                                 onSelectCalibrationPin(pin)
                                 editingPinType = pin
-                            }
+                            },
+                            overlayEntries = visibleCanvasOverlays
                         )
 
                         if (spectrumBitmap == null) {

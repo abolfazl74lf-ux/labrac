@@ -93,7 +93,9 @@ val IrScienceInfoSections: List<Pair<String, String>> = listOf(
         "• Diagnostic Region (4000–1500 cm⁻¹): Clean, characteristic stretches for functional group identification — O–H / N–H (3650–3200), C–H (3300–2700), C≡C / C≡N (2260–2100), C=O (1830–1630), and C=C / NO₂ (1680–1500 cm⁻¹).\n" +
         "• Fingerprint Region (1500–400 cm⁻¹): Complex skeletal bends and single-bond stretches (C–O, C–N, C–Cl, C–Br, Ar–H out-of-plane) unique to each molecule.",
     "Practical Lab Tip" to
-        "Always run a fresh background scan and dry your samples thoroughly. Residual water exhibits a very broad, intense O–H band near 3300 cm⁻¹ (and H–O–H bend near 1640 cm⁻¹) that can mask hydroxyl, amine, and amide peaks in hydrophilic polymers or KBr pellets."
+        "Always run a fresh background scan and dry your samples thoroughly. Residual water exhibits a very broad, intense O–H band near 3300 cm⁻¹ (and H–O–H bend near 1640 cm⁻¹) that can mask hydroxyl, amine, and amide peaks in hydrophilic polymers or KBr pellets.",
+    "Offline Library Attribution" to
+        "Reference FT-IR spectra derived from Open Specy (CC BY 4.0) — Labrac Offline Library."
 )
 
 /**
