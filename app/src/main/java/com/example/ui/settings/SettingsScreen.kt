@@ -32,14 +32,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.GridOn
-import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Restore
@@ -91,7 +89,6 @@ import com.example.data.settings.BackupRestoreStatus
 import com.example.data.settings.LocalDataOverview
 import com.example.data.settings.ThemeMode
 import com.example.data.settings.ThemePreferencesRepository
-import com.example.ui.ai.AiKeyVaultDialog
 import com.example.ui.theme.LocalLabThemeExtras
 import com.example.ui.theme.labSurfaceTexture
 import com.example.ui.theme.resolveColorSchemeForPalette
@@ -104,21 +101,18 @@ import kotlinx.coroutines.launch
 @Composable
 fun SettingsScreen(
     viewModel: SettingsViewModel,
-    onBack: () -> Unit,
-    onNavigateToAiKeyVault: (() -> Unit)? = null
+    onBack: () -> Unit
 ) {
     BackHandler { onBack() }
 
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val selectedPalette by viewModel.selectedPalette.collectAsStateWithLifecycle()
     val enableSurfaceTexture by viewModel.enableSurfaceTexture.collectAsStateWithLifecycle()
-    val includeApiKeys by viewModel.includeApiKeys.collectAsStateWithLifecycle()
     val backupStatus by viewModel.backupRestoreStatus.collectAsStateWithLifecycle()
     val pendingRestoreUri by viewModel.pendingRestoreUri.collectAsStateWithLifecycle()
 
     var showThemeModeSheet by remember { mutableStateOf(false) }
     var showPaletteSheet by remember { mutableStateOf(false) }
-    var showFallbackAiVaultDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.refreshLocalDataOverview()
@@ -287,27 +281,6 @@ fun SettingsScreen(
                                 )
                             }
                         )
-
-                        SettingsGroupDivider()
-
-                        SettingsSingleLineRow(
-                            title = "Include API Keys in Backup",
-                            icon = Icons.Default.Key,
-                            iconBadgeBackground = if (isDark) Color(0xFF422006) else Color(0xFFFEF3C7),
-                            iconTint = if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706),
-                            showChevron = false,
-                            enabled = !isBusy,
-                            testTag = "row_include_api_keys",
-                            onClick = { viewModel.setIncludeApiKeys(!includeApiKeys) },
-                            trailingContent = {
-                                Switch(
-                                    checked = includeApiKeys,
-                                    onCheckedChange = { viewModel.setIncludeApiKeys(it) },
-                                    enabled = !isBusy,
-                                    modifier = Modifier.testTag("switch_include_api_keys")
-                                )
-                            }
-                        )
                     }
                 }
 
@@ -316,27 +289,6 @@ fun SettingsScreen(
                         BackupRestoreCompactStatusCard(
                             status = backupStatus,
                             onDismiss = { viewModel.dismissBackupStatus() }
-                        )
-                    }
-                }
-
-                item {
-                    SettingsGroupSection(title = "AI & INTEGRATIONS") {
-                        SettingsSingleLineRow(
-                            title = "AI Providers & Key Vault",
-                            icon = Icons.Default.AutoAwesome,
-                            iconBadgeBackground = if (isDark) Color(0xFF2E1065) else Color(0xFFEDE9FE),
-                            iconTint = if (isDark) Color(0xFFA78BFA) else Color(0xFF6D28D9),
-                            trailingText = "Configure",
-                            showChevron = true,
-                            testTag = "row_ai_key_vault",
-                            onClick = {
-                                if (onNavigateToAiKeyVault != null) {
-                                    onNavigateToAiKeyVault()
-                                } else {
-                                    showFallbackAiVaultDialog = true
-                                }
-                            }
                         )
                     }
                 }
@@ -370,11 +322,6 @@ fun SettingsScreen(
             onDismiss = { showPaletteSheet = false }
         )
     }
-
-    AiKeyVaultDialog(
-        isOpen = showFallbackAiVaultDialog,
-        onDismiss = { showFallbackAiVaultDialog = false }
-    )
 
     if (pendingRestoreUri != null) {
         AlertDialog(

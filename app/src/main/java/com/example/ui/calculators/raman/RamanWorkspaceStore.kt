@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import com.example.data.ir.CalibrationAnchor
 import com.example.data.ir.IrCalibrationAxis
 import com.example.data.ir.IrMarker
+import com.example.data.raman.RamanCalibration2D
 import com.google.gson.Gson
 import java.io.File
 import java.io.FileOutputStream
@@ -20,12 +21,15 @@ data class RamanPeakRecord(
     val normalizedY: Float = 0.5f,
     val wavenumber: Float = 0f,
     val transmission: Float = 100f,
+    val intensity: Float? = null,
+    val relIntensity: Float? = null,
     val assignmentNote: String = ""
 )
 
 /**
  * Serializable record for the Raman calibration axis (2-Point Linear or 3-Point Split),
- * including optional independent 2D anchor Y coordinates for tilted screenshots/photos.
+ * including optional independent 2D anchor Y coordinates and Y-Max crosshair bounds
+ * (`I Min`, `I Max`, `autoNormalize`) for tilted screenshots/photos.
  */
 data class RamanCalibrationRecord(
     val startX: Float = 0.08f,
@@ -37,7 +41,12 @@ data class RamanCalibrationRecord(
     val axisY: Float = 0.86f,
     val startY: Float? = null,
     val endY: Float? = null,
-    val midY: Float? = null
+    val midY: Float? = null,
+    val iMin: Float? = null,
+    val iMax: Float? = null,
+    val yMaxAnchorX: Float? = null,
+    val yMaxAnchorY: Float? = null,
+    val autoNormalize: Boolean? = null
 )
 
 /**
@@ -66,7 +75,9 @@ data class RamanWorkspaceIndex(
     val profiles: List<RamanSpectrumProfile> = emptyList()
 )
 
-fun IrCalibrationAxis.toRamanRecord(): RamanCalibrationRecord {
+fun IrCalibrationAxis.toRamanRecord(
+    cal2d: RamanCalibration2D = RamanCalibration2D()
+): RamanCalibrationRecord {
     val sy = resolvedStartY()
     val ey = resolvedEndY()
     val my = if (midAnchor != null) resolvedMidY() else null
@@ -80,7 +91,31 @@ fun IrCalibrationAxis.toRamanRecord(): RamanCalibrationRecord {
         axisY = ((sy + ey) / 2f).coerceIn(0.03f, 0.97f),
         startY = sy,
         endY = ey,
-        midY = my
+        midY = my,
+        iMin = cal2d.iMin,
+        iMax = cal2d.iMax,
+        yMaxAnchorX = cal2d.yMaxAnchorX,
+        yMaxAnchorY = cal2d.yMaxAnchorY,
+        autoNormalize = cal2d.autoNormalize
+    )
+}
+
+fun RamanCalibrationRecord.toCalibration2D(): RamanCalibration2D {
+    val safeStartX = startX.coerceIn(0.001f, 0.98f)
+    val safeAxisY = axisY.coerceIn(0.03f, 0.97f)
+    val safeStartY = (startY?.takeIf { it.isFinite() } ?: safeAxisY).coerceIn(0.03f, 0.97f)
+    val safeIMin = iMin?.takeIf { it.isFinite() } ?: 0f
+    val rawIMax = iMax?.takeIf { it.isFinite() } ?: 100f
+    val safeIMax = if (kotlin.math.abs(rawIMax - safeIMin) > 1e-4f) rawIMax else safeIMin + 100f
+    val defaultTopY = (safeStartY - 0.78f).coerceAtLeast(0.08f).coerceAtMost((safeStartY - 0.14f).coerceAtLeast(0.03f))
+    val safeYMaxX = (yMaxAnchorX?.takeIf { it.isFinite() } ?: safeStartX).coerceIn(0.001f, 0.999f)
+    val safeYMaxY = (yMaxAnchorY?.takeIf { it.isFinite() } ?: defaultTopY).coerceIn(0.02f, 0.97f)
+    return RamanCalibration2D(
+        iMin = safeIMin,
+        iMax = safeIMax,
+        yMaxAnchorX = safeYMaxX,
+        yMaxAnchorY = safeYMaxY,
+        autoNormalize = autoNormalize ?: true
     )
 }
 
@@ -129,6 +164,8 @@ fun RamanCalibrationRecord.toAxis(): IrCalibrationAxis {
 
 fun IrMarker.toRamanRecord(
     normalizedY: Float = 0.5f,
+    intensity: Float? = null,
+    relIntensity: Float? = null,
     assignmentNote: String = ""
 ): RamanPeakRecord =
     RamanPeakRecord(
@@ -136,7 +173,9 @@ fun IrMarker.toRamanRecord(
         normalizedX = normalizedX,
         normalizedY = normalizedY.coerceIn(0f, 1f),
         wavenumber = wavenumber,
-        transmission = transmission,
+        transmission = relIntensity ?: transmission,
+        intensity = intensity,
+        relIntensity = relIntensity,
         assignmentNote = assignmentNote
     )
 
@@ -146,7 +185,7 @@ fun RamanPeakRecord.toMarker(): IrMarker =
         normalizedX = normalizedX.coerceIn(0f, 1f),
         wavenumber = wavenumber,
         isSelected = false,
-        transmission = transmission
+        transmission = relIntensity ?: transmission
     )
 
 /**

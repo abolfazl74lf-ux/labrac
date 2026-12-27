@@ -12,8 +12,9 @@ import kotlin.math.sqrt
  * Source mode for FT-IR compound matching in Tab 3.
  */
 enum class FtirMatchSourceMode(val label: String, val shortLabel: String) {
-    PHOTO_PINS("From Photo Pins", "Photo Pins"),
-    RAW_XY_HQI("Full Spectrum (Raw XY · HQI)", "Raw XY · HQI")
+    TRACED_CURVE_HQI("From Traced Curve (Best)", "Traced Curve"),
+    PHOTO_PINS("From 2D Photo Pins", "2D Pins"),
+    RAW_XY_HQI("Raw XY / CSV", "Raw XY")
 }
 
 /**
@@ -65,7 +66,8 @@ data class PeakComparisonRow(
     val refIntensity: Float,
     val userWn: Float?,
     val deltaWn: Float?,
-    val isFingerprint: Boolean
+    val isFingerprint: Boolean,
+    val userIntensityPct: Float? = null
 ) {
     val isMatched: Boolean get() = userWn != null
     val isMajor: Boolean get() = refIntensity >= FtirCompoundMatcher.MAJOR_PEAK_INTENSITY_THRESHOLD
@@ -74,8 +76,10 @@ data class PeakComparisonRow(
 /**
  * Ranked compound match result returned by [FtirCompoundMatcher].
  *
- * In Photo Pins mode [hqiPct] is `null` and [scorePct] is the fingerprint-weighted peak score.
- * In Full-Spectrum Raw XY mode [hqiPct] holds the exact 1-decimal Pearson 1st-derivative HQI %.
+ * In 2D Photo Pins mode [hqiPct] is `null` and [scorePct] is the intensity- & fingerprint-weighted score.
+ * In Traced Curve mode [hqiPct] holds the lag-tolerant 1st-derivative Pearson HQI % (`bestR` over `{-1,0,+1}` steps)
+ * and [scorePct] holds `0.70 * HQI + 0.30 * intensityWeightedPeakAgreement`.
+ * In Raw XY mode [hqiPct] holds the exact 1-decimal Pearson 1st-derivative HQI %.
  */
 data class FtirMatchResult(
     val compound: FtirReferenceCompound,
@@ -84,7 +88,8 @@ data class FtirMatchResult(
     val totalUserPeaks: Int,
     val matchedFingerprintCount: Int,
     val peakMatches: List<PeakComparisonRow>,
-    val hqiPct: Float? = null
+    val hqiPct: Float? = null,
+    val bestLagCm: Int? = null
 )
 
 /**
@@ -126,6 +131,12 @@ object FtirCompoundMatcher {
 
     /**
      * Scores [library] compounds against [userPinWavenumbers] within ±[toleranceCm].
+     *
+     * When [userPinIntensities] is supplied (from 2D peak pin Y positions), applies:
+     * - Pin weighting: `(0.35 + 0.65 * userRelIntensity / 100f)`
+     * - Intensity-similarity factor on matches: `1f - 0.45f * |userInt - refInt| / 100f`
+     * - Gentle quiet-region penalty for major unpinned reference peaks (`intensity >= 60%`)
+     *   in empty spectral regions far from every user pin.
      */
     fun matchCompounds(
         userPinWavenumbers: List<Float>,
@@ -134,7 +145,8 @@ object FtirCompoundMatcher {
         minWn: Float = 400f,
         maxWn: Float = 4000f,
         regionMode: FtirRegionMode = FtirRegionMode.FULL_FP_WEIGHTED,
-        maxResults: Int = MAX_RESULTS
+        maxResults: Int = MAX_RESULTS,
+        userPinIntensities: List<Float>? = null
     ): List<FtirMatchResult> {
         if (library.isEmpty() || userPinWavenumbers.size < 2) return emptyList()
 
@@ -143,16 +155,36 @@ object FtirCompoundMatcher {
         val twoSigmaSq = 2.0 * sigma * sigma
         val lo = minOf(minWn, maxWn)
         val hi = maxOf(minWn, maxWn)
+        val use2DIntensity = userPinIntensities != null && userPinIntensities.size == userPinWavenumbers.size
 
-        val activeUserPins = userPinWavenumbers.filter { isInActiveRegion(it, regionMode) }
-        if (activeUserPins.isEmpty()) return emptyList()
+        val activeUserIndices = ArrayList<Int>(userPinWavenumbers.size)
+        for (i in userPinWavenumbers.indices) {
+            if (isInActiveRegion(userPinWavenumbers[i], regionMode)) {
+                activeUserIndices.add(i)
+            }
+        }
+        if (activeUserIndices.isEmpty()) return emptyList()
 
-        val userWeights = DoubleArray(activeUserPins.size) { i ->
-            regionWeight(activeUserPins[i], regionMode)
+        val activeUserPins = ArrayList<Float>(activeUserIndices.size)
+        val activeUserInts = FloatArray(activeUserIndices.size)
+        val userWeights = DoubleArray(activeUserIndices.size)
+        for (idx in activeUserIndices.indices) {
+            val origIdx = activeUserIndices[idx]
+            val wn = userPinWavenumbers[origIdx]
+            activeUserPins.add(wn)
+            val relInt = if (use2DIntensity) {
+                userPinIntensities!![origIdx].coerceIn(0f, 100f)
+            } else {
+                100f
+            }
+            activeUserInts[idx] = relInt
+            val intWeight = if (use2DIntensity) (0.35 + 0.65 * (relInt / 100.0)) else 1.0
+            userWeights[idx] = regionWeight(wn, regionMode) * intWeight
         }
         val totalUserWeight = userWeights.sum()
         if (totalUserWeight <= 0.0) return emptyList()
 
+        val quietGapCm = max(tol * 2.5f, 140f)
         val scored = ArrayList<ScoredEntry>(minOf(library.size, 256))
 
         for (compound in library) {
@@ -202,11 +234,17 @@ object FtirCompoundMatcher {
                 refMatched[pair.refIndex] = true
 
                 val closeness = exp(-(pair.delta.toDouble() * pair.delta.toDouble()) / twoSigmaSq)
+                val refPeak = allPeaks[activeRefIndices[pair.refIndex]]
+                val intSim = if (use2DIntensity) {
+                    (1.0 - 0.45 * abs(activeUserInts[pair.userIndex] - refPeak.intensity) / 100.0).coerceIn(0.55, 1.0)
+                } else {
+                    1.0
+                }
                 val uWn = activeUserPins[pair.userIndex]
 
-                weightedUserScoreSum += userWeights[pair.userIndex] * closeness
+                weightedUserScoreSum += userWeights[pair.userIndex] * closeness * intSim
                 matchedRefToUser[pair.refIndex] = pair.userIndex
-                matchedRefCloseness[pair.refIndex] = closeness
+                matchedRefCloseness[pair.refIndex] = closeness * intSim
                 matchedRefDelta[pair.refIndex] = pair.signedDelta
                 matchedCount++
                 sumAbsDelta += pair.delta
@@ -221,6 +259,7 @@ object FtirCompoundMatcher {
 
             var majorRefWeightSum = 0.0
             var matchedMajorRefWeightSum = 0.0
+            var unpinnedQuietMajorCount = 0
             for (rPos in activeRefIndices.indices) {
                 val refPeak = allPeaks[activeRefIndices[rPos]]
                 val inBounds = refPeak.wavenumber in lo..hi
@@ -229,6 +268,11 @@ object FtirCompoundMatcher {
                     majorRefWeightSum += w
                     if (refMatched[rPos]) {
                         matchedMajorRefWeightSum += w * matchedRefCloseness[rPos]
+                    } else if (use2DIntensity && refPeak.intensity >= 60f) {
+                        val nearestUserDist = activeUserPins.minOfOrNull { abs(it - refPeak.wavenumber) } ?: Float.MAX_VALUE
+                        if (nearestUserDist > quietGapCm) {
+                            unpinnedQuietMajorCount++
+                        }
                     }
                 }
             }
@@ -239,7 +283,14 @@ object FtirCompoundMatcher {
                 userCoverage
             }
 
-            val rawScore = (USER_COVERAGE_WEIGHT * userCoverage + REF_RECALL_WEIGHT * refMajorRecall) * 100.0
+            // Gentle quiet-region penalty when a compound predicts strong bands (≥60%) where the user pinned nothing
+            val quietPenalty = if (use2DIntensity && unpinnedQuietMajorCount > 0) {
+                (1.0 - minOf(0.28, unpinnedQuietMajorCount * 0.07))
+            } else {
+                1.0
+            }
+
+            val rawScore = (USER_COVERAGE_WEIGHT * userCoverage + REF_RECALL_WEIGHT * refMajorRecall) * 100.0 * quietPenalty
             val scorePct = rawScore.roundToInt().coerceIn(0, 100)
             if (scorePct <= 0) continue
 
@@ -253,7 +304,8 @@ object FtirCompoundMatcher {
                         refIntensity = refPeak.intensity,
                         userWn = if (uIdx >= 0) activeUserPins[uIdx] else null,
                         deltaWn = if (uIdx >= 0) matchedRefDelta[rPos] else null,
-                        isFingerprint = refPeak.wavenumber <= FINGERPRINT_CUTOFF_CM
+                        isFingerprint = refPeak.wavenumber <= FINGERPRINT_CUTOFF_CM,
+                        userIntensityPct = if (uIdx >= 0 && use2DIntensity) activeUserInts[uIdx] else null
                     )
                 )
             }
@@ -536,6 +588,252 @@ object FtirCompoundMatcher {
         )
 
         return scored.take(maxResults.coerceAtLeast(1)).map { it.result }
+    }
+
+    /**
+     * Hand-trace resilient **Traced Curve HQI** matcher:
+     * 1. Converts traced `(wavenumber, Y)` polyline into normalized absorption `0..100`
+     *    (inverting `%T` via `yMax - y`, subtracting 5th-percentile baseline).
+     * 2. Smoothly interpolates onto the exact Open Specy library grid (`500..3684 cm⁻¹`, step `16`, `200` pts).
+     * 3. Computes central 1st derivative `d1` and gently smooths with `[0.25, 0.5, 0.25]`.
+     * 4. Computes **lag-tolerant Pearson HQI** across lags `{-1, 0, +1}` grid steps (`±16 cm⁻¹`),
+     *    taking `bestR = max(r(-1), r(0), r(+1))`.
+     * 5. Combines into composite score (`0–100%`):
+     *    `0.70 * max(0, bestR) * 100 + 0.30 * intensityWeightedPeakAgreement`.
+     */
+    fun matchTracedCurve(
+        tracedPoints: List<IrCurvePoint>,
+        isTransmittance: Boolean,
+        yMaxVal: Float,
+        library: List<FtirReferenceCompound>,
+        regionMode: FtirRegionMode = FtirRegionMode.FULL_FP_WEIGHTED,
+        toleranceCm: Float = 32f,
+        maxResults: Int = MAX_RESULTS
+    ): List<FtirMatchResult> {
+        if (library.isEmpty() || tracedPoints.size < 6) return emptyList()
+
+        val sorted = tracedPoints
+            .filter { it.wavenumber.isFinite() && it.yValue.isFinite() }
+            .sortedBy { it.wavenumber }
+        if (sorted.size < 6) return emptyList()
+
+        val normPts = IrSplineEngine.toNormalizedAbsorptionPoints(
+            points = sorted,
+            isTransmittance = isTransmittance,
+            yMaxVal = yMaxVal
+        )
+        if (normPts.size < 6) return emptyList()
+
+        val minWn = normPts.first().first
+        val maxWn = normPts.last().first
+        if (maxWn - minWn < 80f) return emptyList()
+
+        // Interpolate onto exact library grid 500..3684 cm⁻¹ (step 16, 200 pts)
+        val gridY = DoubleArray(HQI_GRID_COUNT)
+        val valid = BooleanArray(HQI_GRID_COUNT)
+        var seg = 0
+        for (g in 0 until HQI_GRID_COUNT) {
+            val targetWn = (HQI_GRID_START + g * HQI_GRID_STEP).toFloat()
+            if (targetWn < minWn || targetWn > maxWn) {
+                gridY[g] = if (targetWn < minWn) normPts.first().second else normPts.last().second
+                valid[g] = false
+                continue
+            }
+            valid[g] = true
+            while (seg < normPts.size - 2 && normPts[seg + 1].first < targetWn) seg++
+            val p0 = normPts[seg]
+            val p1 = normPts[(seg + 1).coerceAtMost(normPts.lastIndex)]
+            val dx = (p1.first - p0.first).toDouble()
+            val t = if (abs(dx) < 1e-6) 0.0 else ((targetWn - p0.first) / dx).coerceIn(0.0, 1.0)
+            gridY[g] = p0.second + t * (p1.second - p0.second)
+        }
+
+        // Compute central 1st derivative and smooth gently with [0.25, 0.5, 0.25]
+        val rawD1 = computeFirstDerivative(gridY)
+        val smoothD1 = DoubleArray(HQI_GRID_COUNT) { i ->
+            when {
+                !valid[i] -> 0.0
+                i == 0 || i == HQI_GRID_COUNT - 1 || !valid[i - 1] || !valid[i + 1] -> rawD1[i]
+                else -> 0.25 * rawD1[i - 1] + 0.5 * rawD1[i] + 0.25 * rawD1[i + 1]
+            }
+        }
+
+        // Auto-detect strong peaks from the traced curve for intensity cosine agreement
+        val userDetectedPeaks = ArrayList<Pair<Float, Float>>(24)
+        for (i in 1 until HQI_GRID_COUNT - 1) {
+            if (!valid[i] || !valid[i - 1] || !valid[i + 1]) continue
+            val v = gridY[i]
+            if (v >= 12.0 && v >= gridY[i - 1] && v >= gridY[i + 1] && (v > gridY[i - 1] || v > gridY[i + 1])) {
+                userDetectedPeaks.add((HQI_GRID_START + i * HQI_GRID_STEP).toFloat() to v.toFloat())
+            }
+        }
+        val activeUserPeaks = userDetectedPeaks.filter { isInActiveRegion(it.first, regionMode) }
+
+        val activeIndices = ArrayList<Int>(HQI_GRID_COUNT)
+        for (i in 0 until HQI_GRID_COUNT) {
+            if (!valid[i]) continue
+            if (i > 0 && !valid[i - 1]) continue
+            if (i < HQI_GRID_COUNT - 1 && !valid[i + 1]) continue
+            val wn = HQI_GRID_START + i * HQI_GRID_STEP
+            val inMask = when (regionMode) {
+                FtirRegionMode.FULL_FP_WEIGHTED -> true
+                FtirRegionMode.FINGERPRINT_ONLY -> wn <= HQI_FINGERPRINT_MAX_CM
+                FtirRegionMode.FUNCTIONAL_GROUP_ONLY -> wn >= HQI_FINGERPRINT_MAX_CM
+            }
+            if (inMask) activeIndices.add(i)
+        }
+        if (activeIndices.size < 8) return emptyList()
+
+        val tol = toleranceCm.coerceAtLeast(16f)
+        val lags = intArrayOf(-1, 0, 1)
+        val scored = ArrayList<ScoredEntry>(minOf(library.size, 256))
+
+        for (compound in library) {
+            val refD1 = compound.d1
+            val hqiBest: Double
+            val bestLagStep: Int
+
+            if (refD1 != null && refD1.size == HQI_GRID_COUNT) {
+                var bestR = Double.NEGATIVE_INFINITY
+                var chosenLag = 0
+                for (lag in lags) {
+                    var sumU = 0.0
+                    var sumR = 0.0
+                    var count = 0
+                    for (idx in activeIndices) {
+                        val rIdx = idx + lag
+                        if (rIdx !in 0 until HQI_GRID_COUNT) continue
+                        sumU += smoothD1[idx]
+                        sumR += refD1[rIdx].toDouble()
+                        count++
+                    }
+                    if (count < 8) continue
+                    val meanU = sumU / count
+                    val meanR = sumR / count
+                    var cov = 0.0
+                    var varU = 0.0
+                    var varR = 0.0
+                    for (idx in activeIndices) {
+                        val rIdx = idx + lag
+                        if (rIdx !in 0 until HQI_GRID_COUNT) continue
+                        val du = smoothD1[idx] - meanU
+                        val dr = refD1[rIdx].toDouble() - meanR
+                        cov += du * dr
+                        varU += du * du
+                        varR += dr * dr
+                    }
+                    if (varU <= 1e-12 || varR <= 1e-12) continue
+                    val r = cov / sqrt(varU * varR)
+                    if (r > bestR) {
+                        bestR = r
+                        chosenLag = lag
+                    }
+                }
+                hqiBest = if (bestR.isFinite()) (max(0.0, bestR) * 100.0).coerceIn(0.0, 100.0) else 0.0
+                bestLagStep = chosenLag
+            } else {
+                hqiBest = 0.0
+                bestLagStep = 0
+            }
+
+            // Intensity-weighted peak cosine agreement (0..100%)
+            val activeRefPeaks = compound.peaks.filter { isInActiveRegion(it.wavenumber, regionMode) && it.wavenumber in minWn..maxWn }
+            val peakAgreementPct = computeIntensityWeightedPeakAgreement(
+                userPeaks = activeUserPeaks,
+                refPeaks = activeRefPeaks,
+                toleranceCm = tol
+            )
+
+            // Composite score: 0.70 * max(0, bestR) * 100 + 0.30 * intensityWeightedPeakAgreement
+            val composite = if (refD1 != null && refD1.size == HQI_GRID_COUNT) {
+                (0.70 * hqiBest + 0.30 * peakAgreementPct).coerceIn(0.0, 100.0)
+            } else {
+                peakAgreementPct.coerceIn(0.0, 100.0)
+            }
+            if (composite < 8.0) continue
+
+            val rows = activeRefPeaks.map { ref ->
+                val closest = activeUserPeaks.minByOrNull { abs(it.first - ref.wavenumber) }
+                val matched = closest?.takeIf { abs(it.first - ref.wavenumber) <= tol }
+                PeakComparisonRow(
+                    refWn = ref.wavenumber,
+                    refIntensity = ref.intensity,
+                    userWn = matched?.first,
+                    deltaWn = matched?.let { it.first - ref.wavenumber },
+                    isFingerprint = ref.wavenumber <= FINGERPRINT_CUTOFF_CM,
+                    userIntensityPct = matched?.second
+                )
+            }.sortedByDescending { it.refWn }
+
+            val matchedCount = rows.count { it.isMatched }
+            val matchedFpCount = rows.count { it.isMatched && it.isFingerprint }
+
+            scored.add(
+                ScoredEntry(
+                    result = FtirMatchResult(
+                        compound = compound,
+                        scorePct = composite.roundToInt().coerceIn(0, 100),
+                        matchedUserPeaks = matchedCount,
+                        totalUserPeaks = rows.size.coerceAtLeast(matchedCount),
+                        matchedFingerprintCount = matchedFpCount,
+                        peakMatches = rows,
+                        hqiPct = hqiBest.toFloat(),
+                        bestLagCm = bestLagStep * HQI_GRID_STEP
+                    ),
+                    sortScore = composite,
+                    avgAbsDelta = 0f
+                )
+            )
+        }
+
+        scored.sortWith(
+            compareByDescending<ScoredEntry> { it.sortScore }
+                .thenByDescending { it.result.hqiPct ?: 0f }
+                .thenByDescending { it.result.matchedFingerprintCount }
+                .thenBy { it.result.compound.name.lowercase(Locale.US) }
+        )
+        return scored.take(maxResults.coerceAtLeast(1)).map { it.result }
+    }
+
+    /**
+     * Intensity cosine similarity between auto-detected traced-curve peaks and reference compound peaks.
+     */
+    private fun computeIntensityWeightedPeakAgreement(
+        userPeaks: List<Pair<Float, Float>>,
+        refPeaks: List<FtirRefPeak>,
+        toleranceCm: Float
+    ): Double {
+        if (userPeaks.isEmpty() || refPeaks.isEmpty()) return 0.0
+        val uNormSq = userPeaks.sumOf { (it.second.toDouble()) * (it.second.toDouble()) }
+        val rNormSq = refPeaks.sumOf { (it.intensity.toDouble()) * (it.intensity.toDouble()) }
+        if (uNormSq <= 1e-6 || rNormSq <= 1e-6) return 0.0
+
+        val pairs = ArrayList<CandidatePair>()
+        for (u in userPeaks.indices) {
+            for (r in refPeaks.indices) {
+                val signed = userPeaks[u].first - refPeaks[r].wavenumber
+                val d = abs(signed)
+                if (d <= toleranceCm) {
+                    pairs.add(CandidatePair(u, r, d, signed))
+                }
+            }
+        }
+        if (pairs.isEmpty()) return 0.0
+        pairs.sortBy { it.delta }
+
+        val uUsed = BooleanArray(userPeaks.size)
+        val rUsed = BooleanArray(refPeaks.size)
+        val sigma = 0.7 * toleranceCm
+        val twoSigmaSq = 2.0 * sigma * sigma
+        var dot = 0.0
+        for (p in pairs) {
+            if (uUsed[p.userIndex] || rUsed[p.refIndex]) continue
+            uUsed[p.userIndex] = true
+            rUsed[p.refIndex] = true
+            val closeness = exp(-(p.delta.toDouble() * p.delta.toDouble()) / twoSigmaSq)
+            dot += userPeaks[p.userIndex].second.toDouble() * refPeaks[p.refIndex].intensity.toDouble() * closeness
+        }
+        return ((dot / sqrt(uNormSq * rNormSq)) * 100.0).coerceIn(0.0, 100.0)
     }
 
     private fun extractLocalPeakWavenumbers(gridY: DoubleArray, validGrid: BooleanArray): List<Float> {

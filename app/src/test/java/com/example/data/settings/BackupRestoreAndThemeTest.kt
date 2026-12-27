@@ -3,8 +3,6 @@ package com.example.data.settings
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
-import com.example.data.ai.AiKeyVaultRepository
-import com.example.data.ai.AiProviderId
 import com.example.data.db.BlockType
 import com.example.data.db.DatabaseProvider
 import com.example.data.db.LabNote
@@ -79,9 +77,11 @@ class BackupRestoreAndThemeTest {
             .putString(TargetPhAdjusterViewModel.KEY_CORRECTION_FACTOR, "0.942")
             .commit()
 
-        // 3. Seed AI Key Vault to verify API key filtering when includeApiKeys = false
-        val aiVault = AiKeyVaultRepository.getInstance(context)
-        aiVault.saveApiKey(AiProviderId.GEMINI, "AIzaSyTestSecretKey12345")
+        // 3. Seed legacy vault SharedPreferences entry to verify it is always excluded from export
+        val legacyVaultPrefs = context.getSharedPreferences("labcalc_ai_vault", Context.MODE_PRIVATE)
+        legacyVaultPrefs.edit()
+            .putString("vault_key_gemini", "AIzaSyTestSecretKey12345")
+            .commit()
 
         // 4. Seed an Offline SDS PDF and a notebook media attachment in context.filesDir
         val sdsDir = File(context.filesDir, "sds_pdfs").apply { mkdirs() }
@@ -98,12 +98,11 @@ class BackupRestoreAndThemeTest {
         assertTrue(overview.sdsPdfsCount >= 1)
         assertTrue(overview.hasEmpiricalStockCalibration)
 
-        // 5. Export Backup to a temporary .zip file (includeApiKeys = false)
+        // 5. Export Backup to a temporary .zip file
         val zipFile = File(context.cacheDir, "test_backup.zip")
         var lastStatus: BackupRestoreStatus = BackupRestoreStatus.Idle
         manager.exportBackupToUri(
             destinationUri = Uri.fromFile(zipFile),
-            includeApiKeys = false,
             onStatusChange = { lastStatus = it }
         )
 
@@ -121,7 +120,8 @@ class BackupRestoreAndThemeTest {
 
             val prefsJson = zf.getInputStream(zf.getEntry("preferences/app_preferences.json"))
                 .bufferedReader().readText()
-            assertFalse("API key should not be exported when includeApiKeys = false", prefsJson.contains("AIzaSyTestSecretKey12345"))
+            assertFalse("Legacy vault keys must never be exported", prefsJson.contains("AIzaSyTestSecretKey12345"))
+            assertFalse("Legacy vault prefs must not be exported", prefsJson.contains("labcalc_ai_vault"))
             assertTrue("Empirical calibration should be exported", prefsJson.contains("0.942"))
             assertTrue("Scientific palette should be exported", prefsJson.contains("BIOTECHNOLOGY"))
         }

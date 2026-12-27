@@ -11,6 +11,9 @@ import com.example.data.ir.IrCalibrationAxis
 import com.example.data.ir.IrCalibrationEngine
 import com.example.data.ir.IrMarker
 import com.example.data.ir.NormalizedPoint
+import com.example.data.raman.RamanCalHandle2D
+import com.example.data.raman.RamanCalibration2D
+import com.example.data.raman.RamanCalibration2DEngine
 import com.example.data.raman.RamanCompoundDatabase
 import com.example.data.raman.RamanCompoundMatcher
 import com.example.data.raman.RamanDomainFilter
@@ -18,6 +21,7 @@ import com.example.data.raman.RamanLoadedLibrary
 import com.example.data.raman.RamanMatchResult
 import com.example.data.raman.RamanMatchSourceMode
 import com.example.data.raman.RamanParsedXySpectrum
+import com.example.data.raman.RamanPeakSortMode
 import com.example.data.raman.RamanReferenceCompound
 import com.example.data.raman.RamanRegionMode
 import kotlinx.coroutines.Dispatchers
@@ -220,13 +224,16 @@ class RamanAnalyzerViewModel : ViewModel() {
     // Default Raman Calibration: Left Anchor 0 cm⁻¹ (normalizedX = 0.08f), Right Anchor 3500 cm⁻¹ (normalizedX = 0.95f)
     private val _calibration = MutableStateFlow(
         IrCalibrationAxis(
-            startAnchor = CalibrationAnchor(normalizedX = 0.08f, wavenumber = 0f),
-            endAnchor = CalibrationAnchor(normalizedX = 0.95f, wavenumber = 3500f),
+            startAnchor = CalibrationAnchor(normalizedX = 0.08f, wavenumber = 0f, normalizedY = 0.86f),
+            endAnchor = CalibrationAnchor(normalizedX = 0.95f, wavenumber = 3500f, normalizedY = 0.86f),
             midAnchor = null,
             axisY = 0.86f
         )
     )
     val calibration: StateFlow<IrCalibrationAxis> = _calibration.asStateFlow()
+
+    private val _calibration2D = MutableStateFlow(RamanCalibration2D())
+    val calibration2D: StateFlow<RamanCalibration2D> = _calibration2D.asStateFlow()
 
     private val _digitizerUiState = MutableStateFlow(RamanDigitizerUiState())
     val digitizerUiState: StateFlow<RamanDigitizerUiState> = _digitizerUiState.asStateFlow()
@@ -306,6 +313,7 @@ class RamanAnalyzerViewModel : ViewModel() {
     private data class RamanMatchQueryInput(
         val sourceMode: RamanMatchSourceMode,
         val pinShifts: List<Float>,
+        val pinIntensities: List<Float>,
         val rawXy: RamanParsedXySpectrum?,
         val toleranceCm: Float,
         val minShift: Float,
@@ -325,9 +333,14 @@ class RamanAnalyzerViewModel : ViewModel() {
             ) { digitizer, cal, domain, region ->
                 val minShift = minOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
                 val maxShift = maxOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
+                val shifts = digitizer.markers.map { it.wavenumber }
+                val relInts = digitizer.markers.map { m ->
+                    digitizer.pinRelIntensities[m.id] ?: m.transmission.coerceIn(0f, 100f)
+                }
                 RamanMatchQueryInput(
                     sourceMode = _matchSourceMode.value,
-                    pinShifts = digitizer.markers.map { it.wavenumber },
+                    pinShifts = shifts,
+                    pinIntensities = relInts,
                     rawXy = _parsedXySpectrum.value,
                     toleranceCm = digitizer.toleranceCm,
                     minShift = minShift,
@@ -360,7 +373,8 @@ class RamanAnalyzerViewModel : ViewModel() {
                                     minShift = input.minShift,
                                     maxShift = input.maxShift,
                                     domainFilter = input.domainFilter,
-                                    regionMode = input.regionMode
+                                    regionMode = input.regionMode,
+                                    userPinIntensities = input.pinIntensities
                                 )
                             }
                             _compoundMatchResults.value = results
@@ -408,23 +422,8 @@ class RamanAnalyzerViewModel : ViewModel() {
                     val sampleBitmap = RamanSampleSpectrumGenerator.generateSampleSpectrumBitmap()
                     val profileId = UUID.randomUUID().toString()
                     val cal = defaultCalibration()
-                    val p1 = IrCalibrationEngine.createMarker(
-                        normalizedX = IrCalibrationEngine.calculateNormalizedX(1002f, cal),
-                        calibration = cal
-                    )
-                    val p2 = IrCalibrationEngine.createMarker(
-                        normalizedX = IrCalibrationEngine.calculateNormalizedX(1602f, cal),
-                        calibration = cal
-                    )
-                    val p3 = IrCalibrationEngine.createMarker(
-                        normalizedX = IrCalibrationEngine.calculateNormalizedX(2920f, cal),
-                        calibration = cal
-                    )
-                    val peaks = listOf(
-                        p1.toRamanRecord(normalizedY = 0.50f),
-                        p2.toRamanRecord(normalizedY = 0.50f),
-                        p3.toRamanRecord(normalizedY = 0.50f)
-                    )
+                    val cal2d = defaultCalibration2D()
+                    val peaks = buildPolystyrenePresetRecords(cal, cal2d)
                     val imageName = wsStore.saveImage(profileId, sampleBitmap)
                     val now = System.currentTimeMillis()
                     val profile = RamanSpectrumProfile(
@@ -432,10 +431,10 @@ class RamanAnalyzerViewModel : ViewModel() {
                         title = "Polystyrene Std",
                         laserWavelengthNm = 532,
                         sampleState = "Film",
-                        notes = "Built-in Raman reference spectrum (0–3500 cm⁻¹).",
+                        notes = "Built-in Raman reference spectrum (0–3500 cm⁻¹, 0–100%).",
                         imageFileName = imageName,
                         isSampleChart = true,
-                        calibration = cal.toRamanRecord(),
+                        calibration = cal.toRamanRecord(cal2d),
                         peaks = peaks,
                         toleranceCm = 25f,
                         createdAtMillis = now,
@@ -470,11 +469,81 @@ class RamanAnalyzerViewModel : ViewModel() {
     }
 
     private fun defaultCalibration(): IrCalibrationAxis = IrCalibrationAxis(
-        startAnchor = CalibrationAnchor(normalizedX = 0.08f, wavenumber = 0f),
-        endAnchor = CalibrationAnchor(normalizedX = 0.95f, wavenumber = 3500f),
+        startAnchor = CalibrationAnchor(normalizedX = 0.08f, wavenumber = 0f, normalizedY = 0.86f),
+        endAnchor = CalibrationAnchor(normalizedX = 0.95f, wavenumber = 3500f, normalizedY = 0.86f),
         midAnchor = null,
         axisY = 0.86f
     )
+
+    private fun defaultCalibration2D(): RamanCalibration2D = RamanCalibration2D(
+        iMin = 0f,
+        iMax = 100f,
+        yMaxAnchorX = 0.08f,
+        yMaxAnchorY = 0.08f,
+        autoNormalize = true
+    )
+
+    /**
+     * Exact 5-pin Polystyrene Std preset sitting cleanly on each Lorentzian peak apex:
+     * 1002 cm⁻¹ · 100%, 1438 cm⁻¹ · 55%, 1602 cm⁻¹ · 78%, 2920 cm⁻¹ · 88%, 3059 cm⁻¹ · 68%.
+     */
+    private fun buildPolystyrenePresetRecords(
+        cal: IrCalibrationAxis,
+        cal2d: RamanCalibration2D
+    ): List<RamanPeakRecord> {
+        val specs = listOf(
+            Pair(1002f, 98.0f),
+            Pair(1438f, 53.9f),
+            Pair(1602f, 76.44f),
+            Pair(2920f, 86.24f),
+            Pair(3059f, 66.64f)
+        )
+        val rawMap = LinkedHashMap<String, Float>()
+        val ids = specs.map { UUID.randomUUID().toString() }
+        specs.forEachIndexed { idx, (_, rawInt) -> rawMap[ids[idx]] = rawInt }
+        val relMap = RamanCalibration2DEngine.computeRelativeIntensities(
+            rawIntensities = rawMap,
+            iMin = cal2d.iMin,
+            iMax = cal2d.iMax,
+            autoNormalize = cal2d.autoNormalize
+        )
+        return specs.mapIndexed { idx, (shift, rawInt) ->
+            val (nx, ny) = RamanCalibration2DEngine.projectToNormalized(shift, rawInt, cal, cal2d)
+            val id = ids[idx]
+            val rel = relMap[id] ?: rawInt
+            RamanPeakRecord(
+                id = id,
+                normalizedX = nx,
+                normalizedY = ny,
+                wavenumber = shift,
+                transmission = rel,
+                intensity = rawInt,
+                relIntensity = rel,
+                assignmentNote = ""
+            )
+        }
+    }
+
+    private fun computePinIntensityPair(
+        markers: List<IrMarker>,
+        yMap: Map<String, Float>,
+        cal: IrCalibrationAxis,
+        cal2d: RamanCalibration2D
+    ): Pair<Map<String, Float>, Map<String, Float>> {
+        val rawMap = LinkedHashMap<String, Float>(markers.size)
+        for (m in markers) {
+            val ny = yMap[m.id] ?: cal.axisY
+            val raw = RamanCalibration2DEngine.calculateIntensity(m.normalizedX, ny, cal, cal2d)
+            rawMap[m.id] = raw
+        }
+        val relMap = RamanCalibration2DEngine.computeRelativeIntensities(
+            rawIntensities = rawMap,
+            iMin = cal2d.iMin,
+            iMax = cal2d.iMax,
+            autoNormalize = cal2d.autoNormalize
+        )
+        return rawMap to relMap
+    }
 
     private fun applyProfileToUi(
         profile: RamanSpectrumProfile,
@@ -484,18 +553,32 @@ class RamanAnalyzerViewModel : ViewModel() {
         activeIsSampleChart = profile.isSampleChart
         activeImageFileName = profile.imageFileName
         val cal = profile.calibration.toAxis()
-        val markers = profile.peaks.map { it.toMarker() }
+        val cal2d = profile.calibration.toCalibration2D()
+        val baseMarkers = profile.peaks.map { it.toMarker() }
         val yMap = profile.peaks.associate { it.id to it.normalizedY }
         val noteMap = profile.peaks.associate { it.id to it.assignmentNote }.filterValues { it.isNotBlank() }
 
+        // If a legacy sample chart was saved with old centered Y=0.50, preserve exact Y coordinates
+        // unless it's a fresh profile. Compute calibrated raw & relative intensities live.
+        val (rawMap, relMap) = computePinIntensityPair(baseMarkers, yMap, cal, cal2d)
+        val markers = baseMarkers.map { m ->
+            m.copy(transmission = relMap[m.id] ?: m.transmission)
+        }
+
         _spectrumBitmap.value = bitmap
         _calibration.value = cal
+        _calibration2D.value = cal2d
         _markerYPositions.value = yMap
         _markerNotes.value = noteMap
 
         val matches = if (autoAnalyze && markers.isNotEmpty()) {
             markers.map { marker ->
-                RamanPeakMatch(marker, findMatchingPeaks(marker.wavenumber, profile.toleranceCm))
+                RamanPeakMatch(
+                    marker = marker,
+                    matchedPeaks = findMatchingPeaks(marker.wavenumber, profile.toleranceCm),
+                    intensity = rawMap[marker.id] ?: 0f,
+                    relIntensity = relMap[marker.id] ?: 0f
+                )
             }.sortedBy { it.marker.wavenumber }
         } else {
             emptyList()
@@ -511,6 +594,12 @@ class RamanAnalyzerViewModel : ViewModel() {
             selectedMarkerId = firstId,
             selectedPeakId = firstId,
             selectedCalibrationPin = null,
+            selectedCalHandle2D = null,
+            calibration2D = cal2d,
+            markerNormY = yMap,
+            pinIntensities = rawMap,
+            pinRelIntensities = relMap,
+            peakSortMode = _digitizerUiState.value.peakSortMode,
             hasUnanalyzedChanges = !autoAnalyze && markers.isNotEmpty(),
             isAnalyzing = false,
             toleranceCm = profile.toleranceCm
@@ -522,18 +611,21 @@ class RamanAnalyzerViewModel : ViewModel() {
         val existing = _profiles.value.firstOrNull { it.id == id } ?: return null
         val yMap = _markerYPositions.value
         val noteMap = _markerNotes.value
-        val peakRecords = _digitizerUiState.value.markers.map { marker ->
+        val state = _digitizerUiState.value
+        val peakRecords = state.markers.map { marker ->
             marker.toRamanRecord(
-                normalizedY = yMap[marker.id] ?: 0.5f,
+                normalizedY = yMap[marker.id] ?: _calibration.value.axisY,
+                intensity = state.pinIntensities[marker.id],
+                relIntensity = state.pinRelIntensities[marker.id],
                 assignmentNote = noteMap[marker.id] ?: ""
             )
         }
         return existing.copy(
             imageFileName = activeImageFileName,
             isSampleChart = activeIsSampleChart,
-            calibration = _calibration.value.toRamanRecord(),
+            calibration = _calibration.value.toRamanRecord(_calibration2D.value),
             peaks = peakRecords,
-            toleranceCm = _digitizerUiState.value.toleranceCm,
+            toleranceCm = state.toleranceCm,
             updatedAtMillis = System.currentTimeMillis()
         )
     }
@@ -657,7 +749,7 @@ class RamanAnalyzerViewModel : ViewModel() {
             notes = notes.trim(),
             imageFileName = null,
             isSampleChart = false,
-            calibration = defaultCalibration().toRamanRecord(),
+            calibration = defaultCalibration().toRamanRecord(defaultCalibration2D()),
             peaks = emptyList(),
             toleranceCm = 25f,
             createdAtMillis = now,
@@ -728,7 +820,7 @@ class RamanAnalyzerViewModel : ViewModel() {
                 notes = "",
                 imageFileName = null,
                 isSampleChart = false,
-                calibration = defaultCalibration().toRamanRecord(),
+                calibration = defaultCalibration().toRamanRecord(defaultCalibration2D()),
                 peaks = emptyList(),
                 toleranceCm = 25f,
                 createdAtMillis = now,
@@ -925,7 +1017,14 @@ class RamanAnalyzerViewModel : ViewModel() {
                     appendLine("Raw XY Input: None loaded")
                 }
             } else {
-                appendLine("Pinned Shifts (${pins.size}): ${if (pins.isEmpty()) "None" else pins.joinToString(", ") { "$it cm⁻¹" }}")
+                val relMap = _digitizerUiState.value.pinRelIntensities
+                val pinSummary = _digitizerUiState.value.markers
+                    .sortedBy { it.wavenumber }
+                    .joinToString(", ") { m ->
+                        val rel = (relMap[m.id] ?: m.transmission).roundToInt()
+                        "${m.wavenumber.roundToInt()} cm⁻¹ ($rel%)"
+                    }
+                appendLine("Pinned Peaks (${pins.size}): ${if (pins.isEmpty()) "None" else pinSummary}")
             }
             appendLine()
             if (results.isEmpty()) {
@@ -948,7 +1047,7 @@ class RamanAnalyzerViewModel : ViewModel() {
                     appendLine()
                     val detailFormula = detailHit.compound.formula.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
                     appendLine("Peak Comparison — ${detailHit.compound.name}$detailFormula")
-                    appendLine("Ref cm⁻¹ | Observed cm⁻¹ | Δν | Int % | Status")
+                    appendLine("Ref cm⁻¹ | Pin cm⁻¹ | Δν | Ref I% | Pin I% | Status")
                     detailHit.peakMatches.forEach { row ->
                         val refTxt = String.format(Locale.US, "%.1f", row.refShift)
                         val obsTxt = row.userShift?.let { String.format(Locale.US, "%.1f", it) } ?: "—"
@@ -956,12 +1055,13 @@ class RamanAnalyzerViewModel : ViewModel() {
                             val r = d.roundToInt()
                             if (r > 0) "+$r" else "$r"
                         } ?: "—"
+                        val pinIntTxt = row.userIntensityPct?.let { "${it.roundToInt()}%" } ?: "—"
                         val status = when {
                             row.isMatched -> "Matched"
                             row.isMajor -> "Major missing"
                             else -> "Minor"
                         }
-                        appendLine("$refTxt | $obsTxt | $deltaTxt | ${row.refIntensity.roundToInt()}% | $status")
+                        appendLine("$refTxt | $obsTxt | $deltaTxt | ${row.refIntensity.roundToInt()}% | $pinIntTxt | $status")
                     }
                 }
             }
@@ -998,41 +1098,50 @@ class RamanAnalyzerViewModel : ViewModel() {
         _spectrumBitmap.value = bitmap
         activeIsSampleChart = true
 
-        // Standard Raman calibration: 0 cm⁻¹ at left, 3500 cm⁻¹ at right
+        // Standard 2D Raman calibration: 0..3500 cm⁻¹, 0..100%
         val cal = defaultCalibration()
+        val cal2d = defaultCalibration2D()
         _calibration.value = cal
+        _calibration2D.value = cal2d
 
-        // Pre-drop pins for characteristic peaks: 1002 cm⁻¹ (Phenyl), 1602 cm⁻¹ (Aromatic C=C), 2920 cm⁻¹ (C–H)
-        val p1 = IrCalibrationEngine.createMarker(
-            normalizedX = IrCalibrationEngine.calculateNormalizedX(1002f, cal),
-            calibration = cal
-        )
-        val p2 = IrCalibrationEngine.createMarker(
-            normalizedX = IrCalibrationEngine.calculateNormalizedX(1602f, cal),
-            calibration = cal
-        )
-        val p3 = IrCalibrationEngine.createMarker(
-            normalizedX = IrCalibrationEngine.calculateNormalizedX(2920f, cal),
-            calibration = cal
-        )
-        val initialMarkers = listOf(p1, p2, p3)
-        _markerYPositions.value = initialMarkers.associate { it.id to 0.50f }
+        // Pre-drop all 5 Polystyrene Std pins directly at peak tips
+        val records = buildPolystyrenePresetRecords(cal, cal2d)
+        val initialMarkers = records.map { it.toMarker() }
+        val yMap = records.associate { it.id to it.normalizedY }
+        val (rawMap, relMap) = computePinIntensityPair(initialMarkers, yMap, cal, cal2d)
+        _markerYPositions.value = yMap
         _markerNotes.value = emptyMap()
 
+        val firstId = initialMarkers.firstOrNull()?.id
         val initialMatches = initialMarkers.map { marker ->
             val matched = findMatchingPeaks(marker.wavenumber, _digitizerUiState.value.toleranceCm)
-            RamanPeakMatch(marker, matched)
+            RamanPeakMatch(
+                marker = marker.copy(transmission = relMap[marker.id] ?: marker.transmission),
+                matchedPeaks = matched,
+                intensity = rawMap[marker.id] ?: 0f,
+                relIntensity = relMap[marker.id] ?: 0f
+            )
         }.sortedBy { it.marker.wavenumber }
 
         _digitizerUiState.update { current ->
             current.copy(
-                markers = initialMarkers.map { it.copy(isSelected = it.id == p1.id) },
-                peakMatches = initialMatches.map { m ->
-                    m.copy(marker = m.marker.copy(isSelected = m.marker.id == p1.id))
+                markers = initialMarkers.map { m ->
+                    m.copy(
+                        isSelected = m.id == firstId,
+                        transmission = relMap[m.id] ?: m.transmission
+                    )
                 },
-                selectedMarkerId = p1.id,
-                selectedPeakId = p1.id,
+                peakMatches = initialMatches.map { m ->
+                    m.copy(marker = m.marker.copy(isSelected = m.marker.id == firstId))
+                },
+                selectedMarkerId = firstId,
+                selectedPeakId = firstId,
                 selectedCalibrationPin = null,
+                selectedCalHandle2D = null,
+                calibration2D = cal2d,
+                markerNormY = yMap,
+                pinIntensities = rawMap,
+                pinRelIntensities = relMap,
                 hasUnanalyzedChanges = false
             )
         }
@@ -1053,6 +1162,9 @@ class RamanAnalyzerViewModel : ViewModel() {
                 peakMatches = emptyList(),
                 selectedMarkerId = null,
                 selectedPeakId = null,
+                markerNormY = emptyMap(),
+                pinIntensities = emptyMap(),
+                pinRelIntensities = emptyMap(),
                 hasUnanalyzedChanges = false
             )
         }
@@ -1087,33 +1199,160 @@ class RamanAnalyzerViewModel : ViewModel() {
             axisY = ((safeStartY + safeEndY) / 2f).coerceIn(0.03f, 0.97f)
         )
         _calibration.value = normalizedAxis
+        val cal2d = _calibration2D.value
+        val yMap = _markerYPositions.value
         _digitizerUiState.update { current ->
-            val updated = current.markers.map { marker ->
-                IrCalibrationEngine.updateMarkerWavenumber(marker, normalizedAxis)
+            val shiftedMarkers = current.markers.map { marker ->
+                val ny = yMap[marker.id] ?: normalizedAxis.axisY
+                val newShift = RamanCalibration2DEngine.calculateShift2D(marker.normalizedX, ny, normalizedAxis, cal2d)
+                marker.copy(wavenumber = newShift)
             }
+            val (rawMap, relMap) = computePinIntensityPair(shiftedMarkers, yMap, normalizedAxis, cal2d)
+            val updated = shiftedMarkers.map { m -> m.copy(transmission = relMap[m.id] ?: m.transmission) }
             current.copy(
                 markers = updated,
-                hasUnanalyzedChanges = current.markers.isNotEmpty()
+                calibration2D = cal2d,
+                pinIntensities = rawMap,
+                pinRelIntensities = relMap,
+                hasUnanalyzedChanges = updated.isNotEmpty()
             )
         }
         scheduleAutoSave()
     }
 
-    fun onMarkerDrag(markerId: String, newNormalizedX: Float) {
+    fun updateCalibration2D(cal2d: RamanCalibration2D) {
+        val safeIMin = if (cal2d.iMin.isFinite()) cal2d.iMin else 0f
+        val safeIMax = if (cal2d.iMax.isFinite() && kotlin.math.abs(cal2d.iMax - safeIMin) > 1e-4f) {
+            cal2d.iMax
+        } else {
+            safeIMin + 100f
+        }
+        val cleanCal2d = cal2d.copy(
+            iMin = safeIMin,
+            iMax = safeIMax,
+            yMaxAnchorX = cal2d.yMaxAnchorX.coerceIn(0.001f, 0.999f),
+            yMaxAnchorY = cal2d.yMaxAnchorY.coerceIn(0.02f, 0.97f)
+        )
+        _calibration2D.value = cleanCal2d
         val cal = _calibration.value
+        val yMap = _markerYPositions.value
+        _digitizerUiState.update { current ->
+            val shiftedMarkers = current.markers.map { marker ->
+                val ny = yMap[marker.id] ?: cal.axisY
+                val newShift = RamanCalibration2DEngine.calculateShift2D(marker.normalizedX, ny, cal, cleanCal2d)
+                marker.copy(wavenumber = newShift)
+            }
+            val (rawMap, relMap) = computePinIntensityPair(shiftedMarkers, yMap, cal, cleanCal2d)
+            val updated = shiftedMarkers.map { m -> m.copy(transmission = relMap[m.id] ?: m.transmission) }
+            current.copy(
+                markers = updated,
+                calibration2D = cleanCal2d,
+                pinIntensities = rawMap,
+                pinRelIntensities = relMap,
+                hasUnanalyzedChanges = updated.isNotEmpty()
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun updateYBounds(iMin: Float, iMax: Float) {
+        val current = _calibration2D.value
+        updateCalibration2D(current.copy(iMin = iMin, iMax = iMax))
+    }
+
+    fun toggleAutoNormalize() {
+        val current = _calibration2D.value
+        updateCalibration2D(current.copy(autoNormalize = !current.autoNormalize))
+    }
+
+    fun setPeakSortMode(mode: RamanPeakSortMode) {
+        _digitizerUiState.update { it.copy(peakSortMode = mode) }
+    }
+
+    fun selectCalHandle2D(handle: RamanCalHandle2D?) {
+        val mappedPin = when (handle) {
+            RamanCalHandle2D.ORIGIN -> CalibrationPinType.START
+            RamanCalHandle2D.X_MAX -> CalibrationPinType.END
+            RamanCalHandle2D.SPLIT -> CalibrationPinType.MID
+            RamanCalHandle2D.Y_MAX, null -> null
+        }
+        _digitizerUiState.update { current ->
+            val updatedMarkers = if (handle != null) {
+                current.markers.map { it.copy(isSelected = false) }
+            } else {
+                current.markers
+            }
+            current.copy(
+                selectedCalHandle2D = handle,
+                selectedCalibrationPin = mappedPin,
+                selectedMarkerId = if (handle != null) null else current.selectedMarkerId,
+                selectedPeakId = if (handle != null) null else current.selectedPeakId,
+                markers = updatedMarkers
+            )
+        }
+    }
+
+    fun nudgeCalibrationHandle2D(handle: RamanCalHandle2D, deltaX: Int, deltaY: Int = 0) {
+        val stepX = 0.001f * deltaX
+        val stepY = 0.001f * deltaY
+        val cal = _calibration.value
+        val cal2d = _calibration2D.value
+        when (handle) {
+            RamanCalHandle2D.ORIGIN -> {
+                val nx = (cal.startAnchor.normalizedX + stepX).coerceIn(0.001f, 0.98f)
+                val ny = (cal.resolvedStartY() + stepY).coerceIn(0.03f, 0.97f)
+                updateCalibration(cal.copy(startAnchor = cal.startAnchor.copy(normalizedX = nx, normalizedY = ny)))
+            }
+            RamanCalHandle2D.X_MAX -> {
+                val nx = (cal.endAnchor.normalizedX + stepX).coerceIn(0.02f, 0.999f)
+                val ny = (cal.resolvedEndY() + stepY).coerceIn(0.03f, 0.97f)
+                updateCalibration(cal.copy(endAnchor = cal.endAnchor.copy(normalizedX = nx, normalizedY = ny)))
+            }
+            RamanCalHandle2D.Y_MAX -> {
+                val nx = (cal2d.yMaxAnchorX + stepX).coerceIn(0.001f, 0.999f)
+                val ny = (cal2d.yMaxAnchorY + stepY).coerceIn(0.02f, 0.97f)
+                updateCalibration2D(cal2d.copy(yMaxAnchorX = nx, yMaxAnchorY = ny))
+            }
+            RamanCalHandle2D.SPLIT -> {
+                val mid = cal.midAnchor ?: return
+                val nx = (mid.normalizedX + stepX).coerceIn(0.01f, 0.99f)
+                val ny = (cal.resolvedMidY() + stepY).coerceIn(0.03f, 0.97f)
+                updateCalibration(cal.copy(midAnchor = mid.copy(normalizedX = nx, normalizedY = ny)))
+            }
+        }
+    }
+
+    fun onMarkerDrag(markerId: String, newNormalizedX: Float) {
+        val currentY = _markerYPositions.value[markerId] ?: _calibration.value.axisY
+        onMarkerDrag2D(markerId, newNormalizedX, currentY)
+    }
+
+    fun onMarkerDrag2D(markerId: String, newNormalizedX: Float, newNormalizedY: Float) {
+        val cal = _calibration.value
+        val cal2d = _calibration2D.value
+        val clampedX = newNormalizedX.coerceIn(0f, 1f)
+        val clampedY = newNormalizedY.coerceIn(0f, 1f)
+        val newYMap = _markerYPositions.value + (markerId to clampedY)
+        _markerYPositions.value = newYMap
         var changed = false
         _digitizerUiState.update { current ->
-            val updated = current.markers.map { marker ->
+            val shifted = current.markers.map { marker ->
                 if (marker.id == markerId) {
                     changed = true
-                    IrCalibrationEngine.updateMarkerPosition(marker, newNormalizedX, cal)
+                    val newShift = RamanCalibration2DEngine.calculateShift2D(clampedX, clampedY, cal, cal2d)
+                    marker.copy(normalizedX = clampedX, wavenumber = newShift)
                 } else {
                     marker
                 }
             }
             if (changed) {
+                val (rawMap, relMap) = computePinIntensityPair(shifted, newYMap, cal, cal2d)
+                val updated = shifted.map { m -> m.copy(transmission = relMap[m.id] ?: m.transmission) }
                 current.copy(
                     markers = updated,
+                    markerNormY = newYMap,
+                    pinIntensities = rawMap,
+                    pinRelIntensities = relMap,
                     hasUnanalyzedChanges = true
                 )
             } else {
@@ -1125,19 +1364,32 @@ class RamanAnalyzerViewModel : ViewModel() {
 
     fun addMarker(point: NormalizedPoint) {
         val cal = _calibration.value
-        val newMarker = IrCalibrationEngine.createMarker(
-            normalizedX = point.x,
-            calibration = cal,
-            isSelected = true
+        val cal2d = _calibration2D.value
+        val cx = point.x.coerceIn(0f, 1f)
+        val cy = point.y.coerceIn(0f, 1f)
+        val shift = RamanCalibration2DEngine.calculateShift2D(cx, cy, cal, cal2d)
+        val newMarker = IrMarker(
+            id = UUID.randomUUID().toString(),
+            normalizedX = cx,
+            wavenumber = shift,
+            isSelected = true,
+            transmission = 0f
         )
-        _markerYPositions.update { it + (newMarker.id to point.y.coerceIn(0f, 1f)) }
+        val newYMap = _markerYPositions.value + (newMarker.id to cy)
+        _markerYPositions.value = newYMap
         _digitizerUiState.update { current ->
-            val updated = current.markers.map { it.copy(isSelected = false) } + newMarker
+            val combined = current.markers.map { it.copy(isSelected = false) } + newMarker
+            val (rawMap, relMap) = computePinIntensityPair(combined, newYMap, cal, cal2d)
+            val updated = combined.map { m -> m.copy(transmission = relMap[m.id] ?: m.transmission) }
             current.copy(
                 markers = updated,
                 selectedMarkerId = newMarker.id,
                 selectedPeakId = newMarker.id,
                 selectedCalibrationPin = null,
+                selectedCalHandle2D = null,
+                markerNormY = newYMap,
+                pinIntensities = rawMap,
+                pinRelIntensities = relMap,
                 hasUnanalyzedChanges = true
             )
         }
@@ -1166,66 +1418,49 @@ class RamanAnalyzerViewModel : ViewModel() {
                 peakMatches = updatedMatches,
                 selectedMarkerId = cleanId,
                 selectedPeakId = cleanId,
-                selectedCalibrationPin = if (cleanId != null) null else current.selectedCalibrationPin
+                selectedCalibrationPin = if (cleanId != null) null else current.selectedCalibrationPin,
+                selectedCalHandle2D = if (cleanId != null) null else current.selectedCalHandle2D
             )
         }
     }
 
     fun selectCalibrationPin(pinType: CalibrationPinType?) {
-        _digitizerUiState.update { current ->
-            val updatedMarkers = if (pinType != null) {
-                current.markers.map { it.copy(isSelected = false) }
-            } else {
-                current.markers
-            }
-            current.copy(
-                selectedCalibrationPin = pinType,
-                selectedMarkerId = if (pinType != null) null else current.selectedMarkerId,
-                selectedPeakId = if (pinType != null) null else current.selectedPeakId,
-                markers = updatedMarkers
-            )
+        val handle = when (pinType) {
+            CalibrationPinType.START -> RamanCalHandle2D.ORIGIN
+            CalibrationPinType.END -> RamanCalHandle2D.X_MAX
+            CalibrationPinType.MID -> RamanCalHandle2D.SPLIT
+            null -> null
         }
+        selectCalHandle2D(handle)
     }
 
     fun nudgeCalibrationPin(pinType: CalibrationPinType, delta: Int) {
-        val currentCal = _calibration.value
-        val step = 0.001f * delta
-        val newCal = when (pinType) {
-            CalibrationPinType.START -> {
-                val maxLimit = (currentCal.midAnchor?.normalizedX ?: currentCal.endAnchor.normalizedX) - 0.01f
-                val newNormX = (currentCal.startAnchor.normalizedX + step).coerceIn(0.001f, maxLimit)
-                currentCal.copy(startAnchor = currentCal.startAnchor.copy(normalizedX = newNormX))
-            }
-            CalibrationPinType.END -> {
-                val minLimit = (currentCal.midAnchor?.normalizedX ?: currentCal.startAnchor.normalizedX) + 0.01f
-                val newNormX = (currentCal.endAnchor.normalizedX + step).coerceIn(minLimit, 0.999f)
-                currentCal.copy(endAnchor = currentCal.endAnchor.copy(normalizedX = newNormX))
-            }
-            CalibrationPinType.MID -> {
-                val mid = currentCal.midAnchor ?: return
-                val minLimit = currentCal.startAnchor.normalizedX + 0.01f
-                val maxLimit = currentCal.endAnchor.normalizedX - 0.01f
-                val newNormX = (mid.normalizedX + step).coerceIn(minLimit, maxLimit)
-                currentCal.copy(midAnchor = mid.copy(normalizedX = newNormX))
-            }
+        val handle = when (pinType) {
+            CalibrationPinType.START -> RamanCalHandle2D.ORIGIN
+            CalibrationPinType.END -> RamanCalHandle2D.X_MAX
+            CalibrationPinType.MID -> RamanCalHandle2D.SPLIT
         }
-        updateCalibration(newCal)
+        nudgeCalibrationHandle2D(handle, deltaX = delta, deltaY = 0)
     }
 
     fun nudgeMarkerWavenumber(markerId: String, deltaCm: Float) {
         val cal = _calibration.value
+        val cal2d = _calibration2D.value
         val minWn = minOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
         val maxWn = maxOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
+        val yMap = _markerYPositions.value
+        var newYMap = yMap
         var changed = false
         _digitizerUiState.update { current ->
-            val updated = current.markers.map { marker ->
+            val shifted = current.markers.map { marker ->
                 if (marker.id == markerId) {
                     changed = true
-                    val currentWn = marker.wavenumber
-                    val newWn = (currentWn + deltaCm).coerceIn(minWn, maxWn)
-                    val newNormX = IrCalibrationEngine.calculateNormalizedX(newWn, cal)
+                    val currentRawInt = current.pinIntensities[markerId] ?: cal2d.iMin
+                    val newWn = (marker.wavenumber + deltaCm).coerceIn(minWn, maxWn)
+                    val (nx, ny) = RamanCalibration2DEngine.projectToNormalized(newWn, currentRawInt, cal, cal2d)
+                    newYMap = newYMap + (markerId to ny)
                     marker.copy(
-                        normalizedX = newNormX.coerceIn(0f, 1f),
+                        normalizedX = nx.coerceIn(0f, 1f),
                         wavenumber = newWn
                     )
                 } else {
@@ -1233,8 +1468,14 @@ class RamanAnalyzerViewModel : ViewModel() {
                 }
             }
             if (changed) {
+                _markerYPositions.value = newYMap
+                val (rawMap, relMap) = computePinIntensityPair(shifted, newYMap, cal, cal2d)
+                val updated = shifted.map { m -> m.copy(transmission = relMap[m.id] ?: m.transmission) }
                 current.copy(
                     markers = updated,
+                    markerNormY = newYMap,
+                    pinIntensities = rawMap,
+                    pinRelIntensities = relMap,
                     hasUnanalyzedChanges = true
                 )
             } else {
@@ -1245,19 +1486,27 @@ class RamanAnalyzerViewModel : ViewModel() {
     }
 
     fun deleteMarker(markerId: String) {
-        _markerYPositions.update { it - markerId }
+        val newYMap = _markerYPositions.value - markerId
+        _markerYPositions.value = newYMap
         _markerNotes.update { it - markerId }
+        val cal = _calibration.value
+        val cal2d = _calibration2D.value
         _digitizerUiState.update { current ->
             val remaining = current.markers.filterNot { it.id == markerId }
+            val (rawMap, relMap) = computePinIntensityPair(remaining, newYMap, cal, cal2d)
+            val updated = remaining.map { m -> m.copy(transmission = relMap[m.id] ?: m.transmission) }
             val isCurrentSelected = (current.selectedMarkerId == markerId || current.selectedPeakId == markerId)
             val newSelectedId = if (isCurrentSelected) null else current.selectedMarkerId
             val filteredMatches = current.peakMatches.filterNot { it.marker.id == markerId }
             current.copy(
-                markers = remaining,
+                markers = updated,
                 peakMatches = filteredMatches,
                 selectedMarkerId = newSelectedId,
                 selectedPeakId = newSelectedId,
-                hasUnanalyzedChanges = remaining.isNotEmpty()
+                markerNormY = newYMap,
+                pinIntensities = rawMap,
+                pinRelIntensities = relMap,
+                hasUnanalyzedChanges = updated.isNotEmpty()
             )
         }
         scheduleAutoSave()
@@ -1272,6 +1521,9 @@ class RamanAnalyzerViewModel : ViewModel() {
                 peakMatches = emptyList(),
                 selectedMarkerId = null,
                 selectedPeakId = null,
+                markerNormY = emptyMap(),
+                pinIntensities = emptyMap(),
+                pinRelIntensities = emptyMap(),
                 hasUnanalyzedChanges = false
             )
         }
@@ -1301,7 +1553,12 @@ class RamanAnalyzerViewModel : ViewModel() {
 
         val matches = activeMarkers.map { marker ->
             val matched = findMatchingPeaks(marker.wavenumber, tol)
-            RamanPeakMatch(marker = marker, matchedPeaks = matched)
+            RamanPeakMatch(
+                marker = marker,
+                matchedPeaks = matched,
+                intensity = state.pinIntensities[marker.id] ?: 0f,
+                relIntensity = state.pinRelIntensities[marker.id] ?: 0f
+            )
         }.sortedBy { it.marker.wavenumber }
 
         _digitizerUiState.update { current ->
@@ -1329,8 +1586,10 @@ class RamanAnalyzerViewModel : ViewModel() {
 
     fun pinToDigitizer(wavenumber: Float) {
         val cal = _calibration.value
-        val normX = IrCalibrationEngine.calculateNormalizedX(wavenumber, cal)
-        addMarker(NormalizedPoint(normX, cal.axisY))
+        val cal2d = _calibration2D.value
+        val defaultIntensity = cal2d.iMin + 0.5f * cal2d.intensitySpan
+        val (nx, ny) = RamanCalibration2DEngine.projectToNormalized(wavenumber, defaultIntensity, cal, cal2d)
+        addMarker(NormalizedPoint(nx, ny))
         _selectedTab.value = 0 // Switch to digitizer tab
     }
 
@@ -1431,9 +1690,11 @@ class RamanAnalyzerViewModel : ViewModel() {
     }
 
     fun generateReportText(): String {
-        val matches = _digitizerUiState.value.peakMatches
+        val state = _digitizerUiState.value
+        val matches = state.peakMatches
         val cal = _calibration.value
-        val tol = _digitizerUiState.value.toleranceCm
+        val cal2d = _calibration2D.value
+        val tol = state.toleranceCm
         val profile = activeProfile.value
         val notesMap = _markerNotes.value
         return buildString {
@@ -1445,28 +1706,31 @@ class RamanAnalyzerViewModel : ViewModel() {
                     appendLine("Notes: ${profile.notes}")
                 }
             }
-            appendLine("Calibration Baseline: ${cal.startAnchor.wavenumber.roundToInt()} cm⁻¹ → ${cal.endAnchor.wavenumber.roundToInt()} cm⁻¹")
+            appendLine("X-Axis Calibration: ${cal.startAnchor.wavenumber.roundToInt()} cm⁻¹ → ${cal.endAnchor.wavenumber.roundToInt()} cm⁻¹")
+            appendLine("Y-Axis Calibration: I Min ${cal2d.iMin.roundToInt()} → I Max ${cal2d.iMax.roundToInt()}${if (cal2d.autoNormalize) " (Auto-Normalized I/I₀)" else ""}")
             if (cal.midAnchor != null) {
                 appendLine("Piecewise Split Point: ${cal.midAnchor.wavenumber.roundToInt()} cm⁻¹")
             }
             appendLine("Tolerance Window: ±${tol.roundToInt()} cm⁻¹")
-            appendLine("Total Pins Detected: ${_digitizerUiState.value.markers.size}")
+            appendLine("Total Pins Detected: ${state.markers.size}")
             appendLine("Analyzed Peaks: ${matches.size}")
             appendLine()
             if (matches.isEmpty()) {
-                if (_digitizerUiState.value.markers.isEmpty()) {
+                if (state.markers.isEmpty()) {
                     appendLine("No peak pins placed on the Raman spectrum canvas.")
                 } else {
-                    appendLine("Peak pins placed (${_digitizerUiState.value.markers.size} pins). Tap 'Analyze Spectrum' to calculate matches.")
-                    _digitizerUiState.value.markers.forEachIndexed { i, m ->
+                    appendLine("Peak pins placed (${state.markers.size} pins). Tap 'Analyze Spectrum' to calculate matches.")
+                    state.markers.sortedBy { it.wavenumber }.forEachIndexed { i, m ->
+                        val rel = (state.pinRelIntensities[m.id] ?: m.transmission).roundToInt()
                         val note = notesMap[m.id]?.takeIf { it.isNotBlank() }?.let { " — $it" } ?: ""
-                        appendLine("Pin #${i + 1}: ${m.wavenumber.roundToInt()} cm⁻¹$note")
+                        appendLine("Pin #${i + 1}: ${m.wavenumber.roundToInt()} cm⁻¹ · I/I₀ $rel%$note")
                     }
                 }
             } else {
                 matches.forEachIndexed { index, match ->
+                    val rel = (state.pinRelIntensities[match.marker.id] ?: match.relIntensity).roundToInt()
                     val note = notesMap[match.marker.id]?.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""
-                    appendLine(String.format(Locale.US, "Peak #%d: %d cm⁻¹%s", index + 1, match.marker.wavenumber.roundToInt(), note))
+                    appendLine(String.format(Locale.US, "Peak #%d: %d cm⁻¹ · I/I₀ %d%%%s", index + 1, match.marker.wavenumber.roundToInt(), rel, note))
                     if (match.matchedPeaks.isEmpty()) {
                         appendLine("  • Unassigned Raman band")
                     } else {

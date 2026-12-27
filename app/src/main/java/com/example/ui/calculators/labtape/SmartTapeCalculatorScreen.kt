@@ -686,25 +686,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         category = "Hardware & Ref"
     ),
 
-    // 7. Research & AI (8 tools)
-    StandaloneLabTool(
-        id = "voice_lab_copilot",
-        title = "Voice Lab Copilot",
-        subtitle = "Hands-free voice note logger and assistant",
-        route = "voice-lab-copilot?importMode=true",
-        icon = Icons.Default.Biotech,
-        testTag = "tool_item_voice_copilot",
-        category = "Research & AI"
-    ),
-    StandaloneLabTool(
-        id = "spectra_vision_analyzer",
-        title = "Spectra Vision AI Analyzer",
-        subtitle = "Multimodal AI spectrum interpretation",
-        route = "spectra-vision-analyzer?importMode=true",
-        icon = Icons.Default.Biotech,
-        testTag = "tool_item_spectra_vision",
-        category = "Research & AI"
-    ),
+    // 7. Research Tools (6 tools)
     StandaloneLabTool(
         id = "digital_ruler",
         title = "Digital Ruler & Particle Size",
@@ -712,7 +694,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "digital_ruler?importMode=true",
         icon = Icons.Default.Scale,
         testTag = "tool_item_digital_ruler",
-        category = "Research & AI"
+        category = "Research Tools"
     ),
     StandaloneLabTool(
         id = "nanoparticle_analyzer",
@@ -721,7 +703,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "nanoparticle_analyzer?importMode=true",
         icon = Icons.Default.Grain,
         testTag = "tool_item_nanoparticle_analyzer",
-        category = "Research & AI"
+        category = "Research Tools"
     ),
     StandaloneLabTool(
         id = "my_materials",
@@ -730,7 +712,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "my_materials?importMode=true",
         icon = Icons.Default.Folder,
         testTag = "tool_item_my_materials",
-        category = "Research & AI"
+        category = "Research Tools"
     ),
     StandaloneLabTool(
         id = "notebook",
@@ -739,7 +721,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "notebook?importMode=true",
         icon = Icons.Default.Edit,
         testTag = "tool_item_notebook",
-        category = "Research & AI"
+        category = "Research Tools"
     ),
     StandaloneLabTool(
         id = "project_workflow",
@@ -748,7 +730,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "project_workflow?importMode=true",
         icon = Icons.Default.AutoMode,
         testTag = "tool_item_project_workflow",
-        category = "Research & AI"
+        category = "Research Tools"
     ),
     StandaloneLabTool(
         id = "scientific_reference_center",
@@ -757,7 +739,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "scientific_reference_center?importMode=true",
         icon = Icons.Default.Folder,
         testTag = "tool_item_reference_center",
-        category = "Research & AI"
+        category = "Research Tools"
     ),
     StandaloneLabTool(
         id = "chem_sketch",

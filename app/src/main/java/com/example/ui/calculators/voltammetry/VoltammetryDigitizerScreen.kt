@@ -267,7 +267,9 @@ fun VoltammetryDigitizerScreen(
                     onUpdateAxisBound = { field, value -> viewModel.updateAxisBound(field, value) },
                     onSelectCorner = { viewModel.selectCorner(it) },
                     onUpdateCorner = { c, pt, persist -> viewModel.updateCalibrationCorner(c, pt, persist) },
-                    onAddTraceVertex = { pt -> viewModel.addTraceVertex(pt) },
+                    onBeginTraceUndo = { viewModel.beginTraceUndoSnapshot() },
+                    onCommitTraceStroke = { pts -> viewModel.commitFreehandTraceLoop(pts) },
+                    onInsertTraceNode = { idx, pt -> viewModel.insertTraceNodeOnLoop(idx, pt) },
                     onSelectNode = { viewModel.selectNode(it) },
                     onMoveTraceNode = { id, pt, persist -> viewModel.moveTraceNode(id, pt, persist) },
                     onUndoLastTraceNode = { viewModel.undoLastTraceNode() },
@@ -364,7 +366,12 @@ private fun buildCvShareReport(profile: VoltammetryScanProfile): String = buildS
     if (profile.traceNodes.isNotEmpty()) {
         appendLine()
         appendLine("Potential_$pUnit,Current_$iUnit")
-        profile.traceNodes.mapNotNull { profile.calibration.normToData(it.point) }.forEach { pt ->
+        val exportPts = VoltammetrySplineEngine.sampleClosedLoopDataPoints(
+            nodes = profile.traceNodes,
+            calibration = profile.calibration,
+            targetSampleCount = 240
+        )
+        exportPts.forEach { pt ->
             appendLine("${String.format(Locale.US, "%.4f", pt.e)},${String.format(Locale.US, "%.4f", pt.i)}")
         }
     }

@@ -340,35 +340,42 @@ fun TgaDigitizerTab(
                             }
                         }
 
-                        // Editable Axis Bounds Pills
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            AxisBoundField(
-                                label = "T Min (${state.tgaTempUnit.label})",
-                                value = state.tgaTMinText,
-                                onValueChange = { viewModel.updateTgaAxisBounds(tMin = it) },
-                                modifier = Modifier.weight(1f)
-                            )
-                            AxisBoundField(
-                                label = "T Max (${state.tgaTempUnit.label})",
-                                value = state.tgaTMaxText,
-                                onValueChange = { viewModel.updateTgaAxisBounds(tMax = it) },
-                                modifier = Modifier.weight(1f)
-                            )
-                            AxisBoundField(
-                                label = "Y Min (${state.tgaYMode.unitSuffix})",
-                                value = state.tgaYMinText,
-                                onValueChange = { viewModel.updateTgaAxisBounds(yMin = it) },
-                                modifier = Modifier.weight(1f)
-                            )
-                            AxisBoundField(
-                                label = "Y Max (${state.tgaYMode.unitSuffix})",
-                                value = state.tgaYMaxText,
-                                onValueChange = { viewModel.updateTgaAxisBounds(yMax = it) },
-                                modifier = Modifier.weight(1f)
-                            )
+                        // Editable Axis Bounds (2×2 grid matching UV-Vis / TGA-DTG Analyzer)
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AxisBoundField(
+                                    label = "T Min (${state.tgaTempUnit.label})",
+                                    value = state.tgaTMinText,
+                                    onValueChange = { viewModel.updateTgaAxisBounds(tMin = it) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                AxisBoundField(
+                                    label = "T Max (${state.tgaTempUnit.label})",
+                                    value = state.tgaTMaxText,
+                                    onValueChange = { viewModel.updateTgaAxisBounds(tMax = it) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                AxisBoundField(
+                                    label = "Y Min (${state.tgaYMode.unitSuffix})",
+                                    value = state.tgaYMinText,
+                                    onValueChange = { viewModel.updateTgaAxisBounds(yMin = it) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                AxisBoundField(
+                                    label = "Y Max (${state.tgaYMode.unitSuffix})",
+                                    value = state.tgaYMaxText,
+                                    onValueChange = { viewModel.updateTgaAxisBounds(yMax = it) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }
@@ -389,12 +396,17 @@ fun TgaDigitizerTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val toolbarBadge = when (state.tgaToolMode) {
+                                TgaToolMode.CALIBRATE -> "Calibrate"
+                                TgaToolMode.TRACE -> "Trace · ${activeCurve?.betaText ?: "—"} °C/min"
+                                TgaToolMode.ADJUST -> "Adjust · ${activeCurve?.points?.size ?: 0} nodes"
+                            }
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
                                 color = (activeCurve?.let { Color(it.colorHex) } ?: PrimaryPurple).copy(alpha = 0.14f)
                             ) {
                                 Text(
-                                    text = "${state.tgaToolMode.label} · ${activeCurve?.betaText ?: "—"} °C/min",
+                                    text = toolbarBadge,
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                     color = activeCurve?.let { Color(it.colorHex) } ?: PrimaryPurple,
                                     maxLines = 1,
@@ -406,10 +418,10 @@ fun TgaDigitizerTab(
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
                                     onClick = { viewModel.undoLastTgaPoint() },
-                                    enabled = (activeCurve?.points?.isNotEmpty() == true),
+                                    enabled = viewModel.canUndoActiveTgaCurve(),
                                     modifier = Modifier.testTag("tga_undo_button")
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo point", modifier = Modifier.size(18.dp))
+                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo curve edit", modifier = Modifier.size(18.dp))
                                 }
                                 IconButton(onClick = { viewport.zoomBy(0.8f, canvasSize) }) {
                                     Icon(Icons.Default.Remove, contentDescription = "Zoom out", modifier = Modifier.size(18.dp))
@@ -444,11 +456,22 @@ fun TgaDigitizerTab(
                             isZoomPanLocked = isZoomPanLocked,
                             onCanvasSizeChanged = { canvasSize = it },
                             onUpdateCorner = viewModel::updateTgaCorner,
-                            onAddTracePoint = viewModel::addTgaTracePoint,
+                            onCommitTraceStroke = viewModel::replaceActiveTgaCurveWithStroke,
+                            onBeginNodeEditUndo = viewModel::beginTgaNodeEditUndoSnapshot,
                             onMoveTracePoint = viewModel::moveTgaTracePoint,
+                            onInsertTracePoint = viewModel::insertTgaTracePointOnCurve,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(310.dp)
+                        )
+                        Text(
+                            text = when (state.tgaToolMode) {
+                                TgaToolMode.CALIBRATE -> "Drag Origin, T Max, and Y Max crosshairs onto plot corners. Pinch to zoom up to 6×."
+                                TgaToolMode.TRACE -> "Drag smoothly along the β = ${activeCurve?.betaText ?: "—"} °C/min curve — auto-simplifies to 12–24 smooth nodes on lift."
+                                TgaToolMode.ADJUST -> "Drag hollow nodes to bend the monotone spline, or tap a curve segment to insert a node."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }

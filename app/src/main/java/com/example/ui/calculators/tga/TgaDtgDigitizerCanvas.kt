@@ -51,9 +51,10 @@ internal const val TGA_MAX_ZOOM = 6f
 
 private val CrosshairAmber = Color(0xFFFF9800)
 private val CrosshairAmberDark = Color(0xFFE65100)
-private val CurveTeal = Color(0xFF0F766E)
-private val CurveTealFill = Color(0x1C0F766E)
-private val NodeSelectedPurple = Color(0xFF5E35B1)
+private val TraceCyan = Color(0xFF00ACC1)
+private val TraceCyanBright = Color(0xFF00E5FF)
+private val CurveTealFill = Color(0x1C00ACC1)
+private val NodeSelectedAccent = Color(0xFF5E35B1)
 
 private enum class TgaDragTarget {
     NONE,
@@ -61,8 +62,9 @@ private enum class TgaDragTarget {
     PIN_ORIGIN,
     PIN_X_MAX,
     PIN_Y_MAX,
-    CURVE_NODE,
-    BG_OR_TAP
+    TRACE_STROKE,
+    CONTROL_NODE,
+    ADJUST_BG_OR_TAP
 }
 
 @Stable
@@ -94,18 +96,20 @@ class TgaDtgViewportState {
 fun rememberTgaDtgViewportState(): TgaDtgViewportState = remember { TgaDtgViewportState() }
 
 /**
- * Precision 2D TGA Digitizer Canvas:
- * - Free 2D draggable calibration crosshairs (Origin, X-Max, Y-Max) with inverse-scale hairlines & grid
- * - Dual source rendering: photographed TGA bitmap OR crisp vector curve from CSV/TXT
- * - 2-finger pinch-to-zoom (1×–6×) & pan across all modes
- * - Circular ~96.dp Magnifier Loupe (2.5× extra zoom) pinned in opposite upper corner during drags
- * - Trace Curve mode: tap along the thermogram curve to place connected points
- * - Adjust mode: drag any node cleanly to refine curve fidelity
+ * Precision 2D TGA Digitizer Canvas — matching UV-Vis Analyzer's exact Trace & Adjust experience:
+ * - Simultaneous 2-finger pinch-to-zoom (1×–6×, centroid-anchored) & pan across ALL modes.
+ * - Calibrate mode: 3 linked draggable orange/amber crosshair pins with inverse-scale hairlines.
+ * - Trace mode: 1-finger continuous freehand drawing with smooth bright cyan preview stroke and
+ *   ZERO cluttering node dots; auto-simplifies via slope-weighted RDP into ~12–28 nodes on lift.
+ * - Adjust mode: Fritsch–Carlson monotone cubic Hermite spline (zero overshoot on flat plateaus)
+ *   with crisp inverse-scaled hollow circular node handles, live bending + dashed guides + 96.dp
+ *   2.5× Magnifier Loupe in opposite upper corner, and tap-on-curve node insertion.
  */
 @Composable
 fun TgaDtgDigitizerCanvas(
     bitmap: Bitmap?,
     points: List<TgaDtgPoint>,
+    activeTraceStroke: List<TgaDtgNormPoint>,
     sourceMode: TgaDtgSourceMode,
     calibration: TgaDtgCalibration2D,
     yUnit: TgaDtgYUnit,
@@ -118,26 +122,47 @@ fun TgaDtgDigitizerCanvas(
     onDragStartCheckpoint: () -> Unit,
     onSelectCorner: (TgaDtgCalCorner?) -> Unit,
     onMoveCorner: (TgaDtgCalCorner, TgaDtgNormPoint) -> Unit,
-    onAddPointAtNorm: (TgaDtgNormPoint) -> Unit,
+    onStartTrace: (TgaDtgNormPoint) -> Unit,
+    onAppendTrace: (TgaDtgNormPoint) -> Unit,
+    onFinishTrace: () -> Unit,
+    onCancelTrace: () -> Unit,
     onMovePointToNorm: (String, TgaDtgNormPoint) -> Unit,
     onSelectPoint: (String?) -> Unit,
+    onInsertNodeOnCurve: (TgaDtgNormPoint) -> Boolean,
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    val baseHitRadiusPx = with(density) { 26.dp.toPx() }
+    val basePinHitRadiusPx = with(density) { 26.dp.toPx() }
+    val baseNodeHitRadiusPx = with(density) { 22.dp.toPx() }
     val minHitRadiusPx = with(density) { 16.dp.toPx() }
     val tapSlopPx = with(density) { 9.dp.toPx() }
 
+    var activelyDraggingPointId by remember { mutableStateOf<String?>(null) }
+    var activelyDraggingCorner by remember { mutableStateOf<TgaDtgCalCorner?>(null) }
     var activeFingerPosPx by remember { mutableStateOf<Offset?>(null) }
-    var activeLoupeNorm by remember { mutableStateOf<TgaDtgNormPoint?>(null) }
-    var activeLoupeLabel by remember { mutableStateOf<String?>(null) }
 
     val safeBitmap = if (sourceMode == TgaDtgSourceMode.PHOTO) bitmap?.takeUnless { it.isRecycled } else null
     val imageBitmap = remember(safeBitmap) { safeBitmap?.asImageBitmap() }
 
+    // Precompute sorted control nodes in normalized space and their smooth monotone cubic spline
+    val sortedPoints = remember(points) { points.sortedBy { it.temperatureC } }
+    val controlNorms = remember(sortedPoints, calibration, yUnit, initialMassMg, sourceMode) {
+        sortedPoints.map { pt -> resolvePointNorm(pt, calibration, yUnit, initialMassMg, sourceMode) }
+    }
+    val splineNorms = remember(controlNorms) {
+        when {
+            controlNorms.size < 2 -> emptyList()
+            controlNorms.size > 220 -> controlNorms
+            else -> {
+                val samplesPerSeg = if (controlNorms.size <= 48) 18 else 6
+                TgaSplineEngine.evaluateMonotoneCubicSpline(controlNorms, samplesPerSegment = samplesPerSeg)
+            }
+        }
+    }
+
     val curMode by rememberUpdatedState(mode)
     val curCal by rememberUpdatedState(calibration)
-    val curPoints by rememberUpdatedState(points)
+    val curPoints by rememberUpdatedState(sortedPoints)
     val curYUnit by rememberUpdatedState(yUnit)
     val curMassMg by rememberUpdatedState(initialMassMg)
     val curLocked by rememberUpdatedState(isZoomPanLocked)
@@ -145,21 +170,25 @@ fun TgaDtgDigitizerCanvas(
     val curOnCheckpoint by rememberUpdatedState(onDragStartCheckpoint)
     val curOnSelectCorner by rememberUpdatedState(onSelectCorner)
     val curOnMoveCorner by rememberUpdatedState(onMoveCorner)
-    val curOnAddPoint by rememberUpdatedState(onAddPointAtNorm)
+    val curOnStartTrace by rememberUpdatedState(onStartTrace)
+    val curOnAppendTrace by rememberUpdatedState(onAppendTrace)
+    val curOnFinishTrace by rememberUpdatedState(onFinishTrace)
+    val curOnCancelTrace by rememberUpdatedState(onCancelTrace)
     val curOnMovePoint by rememberUpdatedState(onMovePointToNorm)
     val curOnSelectPoint by rememberUpdatedState(onSelectPoint)
+    val curOnInsertNode by rememberUpdatedState(onInsertNodeOnCurve)
 
     val cornerTextPaint = remember(density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE
-            textSize = with(density) { 9.5.sp.toPx() }
+            textSize = with(density) { 10.sp.toPx() }
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
     }
-    val loupeTextPaint = remember(density) {
+    val loupeBadgePaint = remember(density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE
-            textSize = with(density) { 9.sp.toPx() }
+            textSize = with(density) { 9.5.sp.toPx() }
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
@@ -178,8 +207,24 @@ fun TgaDtgDigitizerCanvas(
             textAlign = Paint.Align.RIGHT
         }
     }
-    val pillOrange = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(235, 230, 81, 0) } }
-    val loupeBadgeBg = remember { Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(226, 20, 24, 34) } }
+    val pillOrange = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(230, 230, 81, 0)
+            style = Paint.Style.FILL
+        }
+    }
+    val pillOrangeSelected = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(245, 191, 54, 12)
+            style = Paint.Style.FILL
+        }
+    }
+    val loupeBadgeBg = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(220, 25, 25, 32)
+            style = Paint.Style.FILL
+        }
+    }
 
     BoxWithConstraints(
         modifier = modifier
@@ -217,6 +262,18 @@ fun TgaDtgDigitizerCanvas(
             return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
         }
 
+        val zoomScale = viewportState.zoomScale
+        val panOffset = clampPan(viewportState.panOffset, zoomScale)
+
+        fun normToScreen(p: TgaDtgNormPoint): Offset {
+            val cx = baseLeft + p.u * baseWidth
+            val cy = baseTop + p.v * baseHeight
+            return Offset(
+                center.x + (cx - center.x) * zoomScale + panOffset.x,
+                center.y + (cy - center.y) * zoomScale + panOffset.y
+            )
+        }
+
         fun normToScreenLive(p: TgaDtgNormPoint): Offset {
             val z = viewportState.zoomScale
             val pOff = clampPan(viewportState.panOffset, z)
@@ -238,28 +295,6 @@ fun TgaDtgDigitizerCanvas(
             return TgaDtgNormPoint(u, v)
         }
 
-        fun pointNorm(pt: TgaDtgPoint, cal: TgaDtgCalibration2D, unit: TgaDtgYUnit, m0: Double, src: TgaDtgSourceMode): TgaDtgNormPoint {
-            val u = pt.normU
-            val v = pt.normV
-            return if (src == TgaDtgSourceMode.PHOTO && u != null && v != null) {
-                TgaDtgNormPoint(u, v)
-            } else {
-                cal.dataToNorm(pt.temperatureC, pt.displayY(unit, m0)) ?: TgaDtgNormPoint(u ?: 0.5f, v ?: 0.5f)
-            }
-        }
-
-        val zoomScale = viewportState.zoomScale
-        val panOffset = clampPan(viewportState.panOffset, zoomScale)
-
-        fun normToScreen(p: TgaDtgNormPoint): Offset {
-            val cx = baseLeft + p.u * baseWidth
-            val cy = baseTop + p.v * baseHeight
-            return Offset(
-                center.x + (cx - center.x) * zoomScale + panOffset.x,
-                center.y + (cy - center.y) * zoomScale + panOffset.y
-            )
-        }
-
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -269,14 +304,19 @@ fun TgaDtgDigitizerCanvas(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val modeNow = curMode
                         val cal = curCal
+                        val pointsNow = curPoints
                         val unitNow = curYUnit
                         val massNow = curMassMg
                         val srcNow = curSourceMode
                         val zNow = viewportState.zoomScale
-                        val hitPx = (baseHitRadiusPx / zNow.coerceAtLeast(1f)).coerceAtLeast(minHitRadiusPx)
+
+                        // Inverse-scaled hit radii so closely spaced zoomed nodes stay sharply selectable
+                        val nodeHitPx = (baseNodeHitRadiusPx / zNow.coerceAtLeast(1f)).coerceAtLeast(minHitRadiusPx)
+                        val pinHitPx = (basePinHitRadiusPx / zNow.coerceAtLeast(1f)).coerceAtLeast(minHitRadiusPx)
 
                         var target = TgaDragTarget.NONE
                         var draggedPointId: String? = null
+                        var nodeDragOffsetPx = Offset.Zero
                         var isMultiTouch = false
                         var movedBeyondSlop = false
                         var checkpointRecorded = false
@@ -295,25 +335,22 @@ fun TgaDtgDigitizerCanvas(
                                 val dX = (normToScreenLive(cal.xMax) - down.position).getDistance()
                                 val dY = (normToScreenLive(cal.yMax) - down.position).getDistance()
                                 val nearest = min(dO, min(dX, dY))
-                                if (nearest <= hitPx) {
+                                if (nearest <= pinHitPx) {
                                     activeFingerPosPx = down.position
                                     target = when (nearest) {
                                         dO -> {
                                             curOnSelectCorner(TgaDtgCalCorner.ORIGIN)
-                                            activeLoupeNorm = cal.origin
-                                            activeLoupeLabel = "Origin"
+                                            activelyDraggingCorner = TgaDtgCalCorner.ORIGIN
                                             TgaDragTarget.PIN_ORIGIN
                                         }
                                         dX -> {
                                             curOnSelectCorner(TgaDtgCalCorner.X_MAX)
-                                            activeLoupeNorm = cal.xMax
-                                            activeLoupeLabel = "T Max"
+                                            activelyDraggingCorner = TgaDtgCalCorner.X_MAX
                                             TgaDragTarget.PIN_X_MAX
                                         }
                                         else -> {
                                             curOnSelectCorner(TgaDtgCalCorner.Y_MAX)
-                                            activeLoupeNorm = cal.yMax
-                                            activeLoupeLabel = "Y Max"
+                                            activelyDraggingCorner = TgaDtgCalCorner.Y_MAX
                                             TgaDragTarget.PIN_Y_MAX
                                         }
                                     }
@@ -323,50 +360,50 @@ fun TgaDtgDigitizerCanvas(
                             }
 
                             TgaDtgDigitizerMode.TRACE_CURVE -> {
-                                val hitPt = curPoints.minByOrNull { pt ->
-                                    (normToScreenLive(pointNorm(pt, cal, unitNow, massNow, srcNow)) - down.position).getDistance()
-                                }
-                                val dist = hitPt?.let {
-                                    (normToScreenLive(pointNorm(it, cal, unitNow, massNow, srcNow)) - down.position).getDistance()
-                                } ?: Float.MAX_VALUE
-                                if (hitPt != null && dist <= hitPx * 0.72f) {
-                                    draggedPointId = hitPt.id
-                                    curOnSelectPoint(hitPt.id)
-                                    activeFingerPosPx = down.position
-                                    activeLoupeNorm = pointNorm(hitPt, cal, unitNow, massNow, srcNow)
-                                    activeLoupeLabel = formatLoupeData(hitPt.temperatureC, hitPt.displayY(unitNow, massNow), unitNow)
-                                    target = TgaDragTarget.CURVE_NODE
-                                } else {
-                                    target = TgaDragTarget.BG_OR_TAP
-                                }
+                                // Match UV-Vis Analyzer: 1-finger drag continuously traces freehand stroke
+                                target = TgaDragTarget.TRACE_STROKE
+                                curOnStartTrace(screenToNorm(down.position))
                             }
 
                             TgaDtgDigitizerMode.ADJUST -> {
-                                val hitPt = curPoints.minByOrNull { pt ->
-                                    (normToScreenLive(pointNorm(pt, cal, unitNow, massNow, srcNow)) - down.position).getDistance()
+                                val hitPt = pointsNow.minByOrNull { pt ->
+                                    (normToScreenLive(resolvePointNorm(pt, cal, unitNow, massNow, srcNow)) - down.position).getDistance()
                                 }
-                                val dist = hitPt?.let {
-                                    (normToScreenLive(pointNorm(it, cal, unitNow, massNow, srcNow)) - down.position).getDistance()
+                                val hitDist = hitPt?.let { pt ->
+                                    (normToScreenLive(resolvePointNorm(pt, cal, unitNow, massNow, srcNow)) - down.position).getDistance()
                                 } ?: Float.MAX_VALUE
-                                if (hitPt != null && dist <= hitPx) {
+
+                                if (hitPt != null && hitDist <= nodeHitPx) {
+                                    val ptScreen = normToScreenLive(resolvePointNorm(hitPt, cal, unitNow, massNow, srcNow))
                                     draggedPointId = hitPt.id
-                                    curOnSelectPoint(hitPt.id)
+                                    // Preserve finger offset so the node never jumps beneath the finger
+                                    nodeDragOffsetPx = ptScreen - down.position
+                                    activelyDraggingPointId = hitPt.id
                                     activeFingerPosPx = down.position
-                                    activeLoupeNorm = pointNorm(hitPt, cal, unitNow, massNow, srcNow)
-                                    activeLoupeLabel = formatLoupeData(hitPt.temperatureC, hitPt.displayY(unitNow, massNow), unitNow)
-                                    target = TgaDragTarget.CURVE_NODE
+                                    curOnSelectPoint(hitPt.id)
+                                    target = TgaDragTarget.CONTROL_NODE
                                 } else {
-                                    target = TgaDragTarget.PAN_CANVAS
+                                    target = TgaDragTarget.ADJUST_BG_OR_TAP
                                 }
                             }
                         }
 
+                        var wasTracing = target == TgaDragTarget.TRACE_STROKE
+
                         do {
                             val event = awaitPointerEvent()
                             val pressed = event.changes.filter { it.pressed }
+
                             if (pressed.size >= 2) {
+                                // Simultaneous 2-finger pinch-to-zoom & pan ALWAYS active across all modes
+                                if (wasTracing) {
+                                    curOnCancelTrace()
+                                    wasTracing = false
+                                }
+                                activelyDraggingPointId = null
+                                activelyDraggingCorner = null
                                 activeFingerPosPx = null
-                                activeLoupeNorm = null
+                                draggedPointId = null
                                 isMultiTouch = true
                                 target = TgaDragTarget.NONE
 
@@ -392,45 +429,46 @@ fun TgaDtgDigitizerCanvas(
                                 if ((change.position - startPos).getDistance() > tapSlopPx) {
                                     movedBeyondSlop = true
                                 }
-                                val norm = screenToNorm(change.position)
+
                                 when (target) {
                                     TgaDragTarget.PIN_ORIGIN -> {
                                         if (movedBeyondSlop) ensureCheckpoint()
                                         activeFingerPosPx = change.position
-                                        activeLoupeNorm = norm
-                                        curOnMoveCorner(TgaDtgCalCorner.ORIGIN, norm)
+                                        curOnMoveCorner(TgaDtgCalCorner.ORIGIN, screenToNorm(change.position))
                                         change.consume()
                                     }
                                     TgaDragTarget.PIN_X_MAX -> {
                                         if (movedBeyondSlop) ensureCheckpoint()
                                         activeFingerPosPx = change.position
-                                        activeLoupeNorm = norm
-                                        curOnMoveCorner(TgaDtgCalCorner.X_MAX, norm)
+                                        curOnMoveCorner(TgaDtgCalCorner.X_MAX, screenToNorm(change.position))
                                         change.consume()
                                     }
                                     TgaDragTarget.PIN_Y_MAX -> {
                                         if (movedBeyondSlop) ensureCheckpoint()
                                         activeFingerPosPx = change.position
-                                        activeLoupeNorm = norm
-                                        curOnMoveCorner(TgaDtgCalCorner.Y_MAX, norm)
+                                        curOnMoveCorner(TgaDtgCalCorner.Y_MAX, screenToNorm(change.position))
                                         change.consume()
                                     }
-                                    TgaDragTarget.CURVE_NODE -> {
+                                    TgaDragTarget.TRACE_STROKE -> {
+                                        curOnAppendTrace(screenToNorm(change.position))
+                                        change.consume()
+                                    }
+                                    TgaDragTarget.CONTROL_NODE -> {
                                         if (movedBeyondSlop) ensureCheckpoint()
                                         activeFingerPosPx = change.position
-                                        activeLoupeNorm = norm
                                         draggedPointId?.let { id ->
-                                            curOnMovePoint(id, norm)
-                                            curCal.normToData(norm.u, norm.v)?.let { (tVal, yVal) ->
-                                                activeLoupeLabel = formatLoupeData(tVal, yVal, unitNow)
-                                            }
+                                            curOnMovePoint(id, screenToNorm(change.position + nodeDragOffsetPx))
                                         }
                                         change.consume()
                                     }
-                                    TgaDragTarget.BG_OR_TAP, TgaDragTarget.PAN_CANVAS -> {
+                                    TgaDragTarget.ADJUST_BG_OR_TAP,
+                                    TgaDragTarget.PAN_CANVAS -> {
                                         val z = viewportState.zoomScale
                                         if (movedBeyondSlop && !curLocked && z > 1.02f && delta != Offset.Zero) {
-                                            viewportState.updateTransform(z, clampPan(viewportState.panOffset + delta, z))
+                                            viewportState.updateTransform(
+                                                z,
+                                                clampPan(clampPan(viewportState.panOffset, z) + delta, z)
+                                            )
                                             change.consume()
                                         }
                                     }
@@ -439,22 +477,39 @@ fun TgaDtgDigitizerCanvas(
                             }
                         } while (event.changes.any { it.pressed })
 
-                        if (!isMultiTouch && !movedBeyondSlop && target == TgaDragTarget.BG_OR_TAP) {
-                            if (modeNow == TgaDtgDigitizerMode.TRACE_CURVE) {
-                                curOnAddPoint(screenToNorm(startPos))
+                        // Finger lift finalization
+                        if (!isMultiTouch) {
+                            if (wasTracing) {
+                                curOnFinishTrace()
+                            } else if (target == TgaDragTarget.ADJUST_BG_OR_TAP && !movedBeyondSlop) {
+                                val tapNorm = screenToNorm(startPos)
+                                val inserted = curOnInsertNode(tapNorm)
+                                if (!inserted) {
+                                    curOnSelectPoint(null)
+                                }
                             }
                         }
 
+                        activelyDraggingPointId = null
+                        activelyDraggingCorner = null
                         activeFingerPosPx = null
-                        activeLoupeNorm = null
-                        activeLoupeLabel = null
                     }
                 }
         ) {
-            val invScale = 1f / zoomScale.coerceAtLeast(1f)
-            val hairlinePx = 1.5f.dp.toPx() * invScale.coerceIn(0.4f, 1f)
+            // Inverse-scale visual factor so zooming 4x–6x keeps spline, nodes & crosshairs hairline-sharp
+            val invZoom = 1f / zoomScale.coerceAtLeast(1f)
+            val splineStrokePx = (2.8.dp.toPx() * invZoom).coerceAtLeast(1.0.dp.toPx())
+            val splineHaloPx = (splineStrokePx * 1.9f).coerceAtLeast(2.0.dp.toPx())
+            val nodeRadiusPx = (6.0.dp.toPx() * invZoom).coerceAtLeast(2.4.dp.toPx())
+            val selectedNodeRadiusPx = (7.4.dp.toPx() * invZoom).coerceAtLeast(3.1.dp.toPx())
+            val nodeStrokePx = (2.1.dp.toPx() * invZoom).coerceAtLeast(0.85.dp.toPx())
+            val nodeSelectedStrokePx = (2.6.dp.toPx() * invZoom).coerceAtLeast(1.05.dp.toPx())
+            val selectedHaloRadiusPx = (14.dp.toPx() * invZoom).coerceAtLeast(6.5.dp.toPx())
+            val selectedDotPx = (2.3.dp.toPx() * invZoom).coerceAtLeast(1.0.dp.toPx())
+            val gridStrokePx = (1.1.dp.toPx() * invZoom).coerceAtLeast(0.55.dp.toPx())
+            val axisStrokePx = (2.2.dp.toPx() * invZoom).coerceAtLeast(0.95.dp.toPx())
 
-            // 1. Draw Photo Bitmap OR Crisp Vector TGA Plot
+            // 1. Photo Bitmap OR Clean Vector TGA Axes Frame
             if (imageBitmap != null) {
                 val topLeft = normToScreen(TgaDtgNormPoint(0f, 0f))
                 val bottomRight = normToScreen(TgaDtgNormPoint(1f, 1f))
@@ -466,12 +521,11 @@ fun TgaDtgDigitizerCanvas(
                         (bottomRight.y - topLeft.y).roundToInt().coerceAtLeast(1)
                     )
                 )
-            } else if (points.isNotEmpty()) {
-                drawVectorTgaPlot(
-                    points = points,
+            } else if (sortedPoints.isNotEmpty()) {
+                drawVectorTgaAxesAndFill(
+                    splineNorms = splineNorms,
                     calibration = calibration,
                     yUnit = yUnit,
-                    initialMassMg = initialMassMg,
                     normToScreen = ::normToScreen,
                     axisTextPaint = axisTextPaint,
                     axisYTextPaint = axisYTextPaint
@@ -490,168 +544,506 @@ fun TgaDtgDigitizerCanvas(
                 )
             }
 
-            // 2. Subtle Calibrated Grid Overlay (in Photo or Calibrate mode)
-            if (mode == TgaDtgDigitizerMode.CALIBRATE || imageBitmap != null) {
-                val gridColor = if (mode == TgaDtgDigitizerMode.CALIBRATE) {
-                    CrosshairAmber.copy(alpha = 0.28f)
-                } else {
-                    Color(0xFF64748B).copy(alpha = 0.14f)
+            // 2. Calibrated 2D Coordinate Grid & Orange/Amber Axes Overlay
+            val originPx = normToScreen(calibration.origin)
+            val xMaxPx = normToScreen(calibration.xMax)
+            val yMaxPx = normToScreen(calibration.yMax)
+            val topRightPx = normToScreen(
+                TgaDtgNormPoint(
+                    u = calibration.xMax.u + calibration.yMax.u - calibration.origin.u,
+                    v = calibration.xMax.v + calibration.yMax.v - calibration.origin.v
+                )
+            )
+            val isCalibrate = mode == TgaDtgDigitizerMode.CALIBRATE
+            val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
+
+            if (isCalibrate || imageBitmap != null) {
+                val gridAlpha = if (isCalibrate) 0.28f else 0.09f
+                val axisAlpha = if (isCalibrate) 0.95f else 0.36f
+                val vSteps = 5
+                for (i in 1 until vSteps) {
+                    val frac = i / vSteps.toFloat()
+                    drawLine(
+                        color = CrosshairAmber.copy(alpha = gridAlpha),
+                        start = Offset(originPx.x + (xMaxPx.x - originPx.x) * frac, originPx.y + (xMaxPx.y - originPx.y) * frac),
+                        end = Offset(yMaxPx.x + (topRightPx.x - yMaxPx.x) * frac, yMaxPx.y + (topRightPx.y - yMaxPx.y) * frac),
+                        strokeWidth = gridStrokePx
+                    )
                 }
-                val dash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
-                for (step in 0..4) {
-                    val f = step / 4.0
-                    val xData = calibration.tMinC + f * (calibration.tMaxC - calibration.tMinC)
-                    val yData = calibration.yMin + f * (calibration.yMaxVal - calibration.yMin)
-                    val bx = calibration.dataToNorm(xData, calibration.yMin)?.let(::normToScreen)
-                    val tx = calibration.dataToNorm(xData, calibration.yMaxVal)?.let(::normToScreen)
-                    if (bx != null && tx != null) drawLine(gridColor, bx, tx, strokeWidth = 1f, pathEffect = dash)
-                    val ly = calibration.dataToNorm(calibration.tMinC, yData)?.let(::normToScreen)
-                    val ry = calibration.dataToNorm(calibration.tMaxC, yData)?.let(::normToScreen)
-                    if (ly != null && ry != null) drawLine(gridColor, ly, ry, strokeWidth = 1f, pathEffect = dash)
+                val hSteps = 4
+                for (i in 1 until hSteps) {
+                    val frac = i / hSteps.toFloat()
+                    drawLine(
+                        color = CrosshairAmber.copy(alpha = gridAlpha),
+                        start = Offset(originPx.x + (yMaxPx.x - originPx.x) * frac, originPx.y + (yMaxPx.y - originPx.y) * frac),
+                        end = Offset(xMaxPx.x + (topRightPx.x - xMaxPx.x) * frac, xMaxPx.y + (topRightPx.y - xMaxPx.y) * frac),
+                        strokeWidth = gridStrokePx
+                    )
                 }
+                drawLine(
+                    color = CrosshairAmber.copy(alpha = if (isCalibrate) 0.55f else 0.22f),
+                    start = yMaxPx,
+                    end = topRightPx,
+                    strokeWidth = gridStrokePx * 1.15f,
+                    pathEffect = dashEffect
+                )
+                drawLine(
+                    color = CrosshairAmber.copy(alpha = if (isCalibrate) 0.55f else 0.22f),
+                    start = xMaxPx,
+                    end = topRightPx,
+                    strokeWidth = gridStrokePx * 1.15f,
+                    pathEffect = dashEffect
+                )
+                drawLine(
+                    color = CrosshairAmber.copy(alpha = axisAlpha),
+                    start = originPx,
+                    end = xMaxPx,
+                    strokeWidth = if (isCalibrate) axisStrokePx else gridStrokePx * 1.25f,
+                    cap = StrokeCap.Round,
+                    pathEffect = if (isCalibrate) null else dashEffect
+                )
+                drawLine(
+                    color = CrosshairAmber.copy(alpha = axisAlpha),
+                    start = originPx,
+                    end = yMaxPx,
+                    strokeWidth = if (isCalibrate) axisStrokePx else gridStrokePx * 1.25f,
+                    cap = StrokeCap.Round,
+                    pathEffect = if (isCalibrate) null else dashEffect
+                )
             }
 
-            // 3. Connected Traced / Imported Curve Overlay on Photo mode (Vector mode already draws curve)
-            val sortedPts = points.sortedBy { it.temperatureC }
-            if (imageBitmap != null && sortedPts.size >= 2) {
-                val path = Path()
-                sortedPts.forEachIndexed { i, pt ->
-                    val sp = normToScreen(pointNorm(pt, calibration, yUnit, initialMassMg, sourceMode))
-                    if (i == 0) path.moveTo(sp.x, sp.y) else path.lineTo(sp.x, sp.y)
+            // 3. Smooth Fritsch–Carlson Monotone Cubic Spline Curve Overlay (ZERO jagged polylines)
+            if (splineNorms.size >= 2) {
+                val splinePath = Path().apply {
+                    splineNorms.forEachIndexed { idx, p ->
+                        val s = normToScreen(p)
+                        if (idx == 0) moveTo(s.x, s.y) else lineTo(s.x, s.y)
+                    }
+                }
+                val curveAlpha = when (mode) {
+                    TgaDtgDigitizerMode.ADJUST -> 0.96f
+                    TgaDtgDigitizerMode.TRACE_CURVE -> if (activeTraceStroke.isNotEmpty()) 0.24f else 0.72f
+                    TgaDtgDigitizerMode.CALIBRATE -> 0.45f
                 }
                 drawPath(
-                    path = path,
-                    color = Color(0xFF6D28D9).copy(alpha = 0.85f),
-                    style = Stroke(width = 2.2f.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round)
+                    path = splinePath,
+                    color = Color.White.copy(alpha = curveAlpha * 0.85f),
+                    style = Stroke(width = splineHaloPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+                drawPath(
+                    path = splinePath,
+                    color = TraceCyan.copy(alpha = curveAlpha),
+                    style = Stroke(width = splineStrokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
             }
 
-            // 4. Curve Node Dots (always shown in Trace/Adjust; ultra-clean sizing for dense curves)
-            if (sortedPts.isNotEmpty() && mode != TgaDtgDigitizerMode.CALIBRATE) {
-                val isDense = sortedPts.size > 48
-                val stride = if (isDense && mode == TgaDtgDigitizerMode.TRACE_CURVE) 3 else 1
-                sortedPts.forEachIndexed { idx, pt ->
+            // 4. Live Freehand Trace Preview Stroke (Trace mode — NO cluttering dots!)
+            if (activeTraceStroke.size >= 2) {
+                val livePath = buildSmoothPreviewPath(activeTraceStroke, ::normToScreen)
+                drawPath(
+                    path = livePath,
+                    color = Color.White.copy(alpha = 0.88f),
+                    style = Stroke(
+                        width = (6.0.dp.toPx() * invZoom).coerceAtLeast(2.2.dp.toPx()),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+                drawPath(
+                    path = livePath,
+                    color = TraceCyanBright,
+                    style = Stroke(
+                        width = (3.3.dp.toPx() * invZoom).coerceAtLeast(1.2.dp.toPx()),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
+                )
+            }
+
+            // 5. Crisp Hollow Circular Node Handles (Adjust mode ONLY — Trace stays dot-free!)
+            if (mode == TgaDtgDigitizerMode.ADJUST && sortedPoints.isNotEmpty()) {
+                val isUltraDense = sortedPoints.size > 120
+                sortedPoints.forEachIndexed { idx, pt ->
                     val isSelected = pt.id == selectedPointId
-                    if (!isSelected && stride > 1 && idx % stride != 0 && idx != sortedPts.lastIndex) return@forEachIndexed
-                    val sp = normToScreen(pointNorm(pt, calibration, yUnit, initialMassMg, sourceMode))
-                    val outerR = when {
-                        isSelected -> 7.5.dp.toPx()
-                        isDense -> 3.0.dp.toPx()
-                        else -> 5.0.dp.toPx()
+                    if (isUltraDense && !isSelected && idx % 6 != 0 && idx != sortedPoints.lastIndex) return@forEachIndexed
+                    val nodePx = normToScreen(controlNorms[idx])
+                    val isDraggingThis = pt.id == activelyDraggingPointId
+
+                    if (isDraggingThis) {
+                        val guideDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f), 0f)
+                        drawLine(
+                            color = NodeSelectedAccent.copy(alpha = 0.65f),
+                            start = Offset(0f, nodePx.y),
+                            end = Offset(size.width, nodePx.y),
+                            strokeWidth = 0.8.dp.toPx(),
+                            pathEffect = guideDash
+                        )
+                        drawLine(
+                            color = NodeSelectedAccent.copy(alpha = 0.65f),
+                            start = Offset(nodePx.x, 0f),
+                            end = Offset(nodePx.x, size.height),
+                            strokeWidth = 0.8.dp.toPx(),
+                            pathEffect = guideDash
+                        )
                     }
-                    val innerR = when {
-                        isSelected -> 5.0.dp.toPx()
-                        isDense -> 2.0.dp.toPx()
-                        else -> 3.5.dp.toPx()
+
+                    if (isSelected) {
+                        drawCircle(
+                            color = NodeSelectedAccent.copy(alpha = 0.22f),
+                            radius = selectedHaloRadiusPx,
+                            center = nodePx
+                        )
                     }
-                    val dotColor = if (isSelected) NodeSelectedPurple else CurveTeal
-                    if (isSelected || !isDense) {
-                        drawCircle(Color.White, radius = outerR, center = sp)
+
+                    val r = if (isSelected) selectedNodeRadiusPx else nodeRadiusPx
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.95f),
+                        radius = r,
+                        center = nodePx
+                    )
+                    drawCircle(
+                        color = if (isSelected) NodeSelectedAccent else TraceCyan,
+                        radius = r,
+                        center = nodePx,
+                        style = Stroke(width = if (isSelected) nodeSelectedStrokePx else nodeStrokePx)
+                    )
+                    if (isSelected) {
+                        drawCircle(
+                            color = NodeSelectedAccent,
+                            radius = selectedDotPx,
+                            center = nodePx
+                        )
                     }
-                    drawCircle(dotColor, radius = innerR, center = sp)
                 }
             }
 
-            // 5. Free 2D Calibration Crosshairs (shown in Calibrate mode)
-            if (mode == TgaDtgDigitizerMode.CALIBRATE) {
-                val corners = listOf(
-                    Triple(TgaDtgCalCorner.ORIGIN, calibration.origin, "Origin"),
-                    Triple(TgaDtgCalCorner.X_MAX, calibration.xMax, "T Max"),
-                    Triple(TgaDtgCalCorner.Y_MAX, calibration.yMax, "Y Max")
-                )
-                corners.forEach { (corner, norm, label) ->
-                    val pt = normToScreen(norm)
-                    val isSel = selectedCorner == corner
-                    val cColor = if (isSel) CrosshairAmberDark else CrosshairAmber
-                    val arm = (if (isSel) 18.dp else 14.dp).toPx()
-                    drawLine(cColor, pt.copy(x = pt.x - arm), pt.copy(x = pt.x + arm), strokeWidth = hairlinePx * 1.4f)
-                    drawLine(cColor, pt.copy(y = pt.y - arm), pt.copy(y = pt.y + arm), strokeWidth = hairlinePx * 1.4f)
-                    drawCircle(Color.White, radius = (if (isSel) 9.dp else 7.dp).toPx(), center = pt)
-                    drawCircle(cColor, radius = (if (isSel) 6.dp else 4.5.dp).toPx(), center = pt)
+            // 6. 3 Linked Draggable Orange/Amber Crosshair Pins (Calibrate mode, inverse-scaled)
+            if (isCalibrate) {
+                val tMinStr = TgaDtgEngine.formatCompact(calibration.tMinC, 0)
+                val tMaxStr = TgaDtgEngine.formatCompact(calibration.tMaxC, 0)
+                val yMinStr = TgaDtgEngine.formatCompact(calibration.yMin, 1)
+                val yMaxStr = TgaDtgEngine.formatCompact(calibration.yMaxVal, 1)
 
-                    val tw = cornerTextPaint.measureText(label)
-                    val lx = (pt.x + 12.dp.toPx()).coerceAtMost(canvasW - tw - 14.dp.toPx())
-                    val ly = (pt.y - 10.dp.toPx()).coerceAtLeast(18.dp.toPx())
-                    drawContext.canvas.nativeCanvas.drawRoundRect(
-                        lx - 5.dp.toPx(), ly - 11.dp.toPx(), lx + tw + 5.dp.toPx(), ly + 4.dp.toPx(), 4.dp.toPx(), 4.dp.toPx(), pillOrange
-                    )
-                    drawContext.canvas.nativeCanvas.drawText(label, lx, ly, cornerTextPaint)
-                }
+                drawTgaCrosshairPin(
+                    center = originPx,
+                    label = "Origin ($tMinStr, $yMinStr)",
+                    isSelected = selectedCorner == TgaDtgCalCorner.ORIGIN,
+                    invZoom = invZoom,
+                    labelAbove = false,
+                    alignRight = false,
+                    canvasW = size.width,
+                    canvasH = size.height,
+                    textPaint = cornerTextPaint,
+                    pillPaint = if (selectedCorner == TgaDtgCalCorner.ORIGIN) pillOrangeSelected else pillOrange
+                )
+                drawTgaCrosshairPin(
+                    center = xMaxPx,
+                    label = "T-Max ($tMaxStr, $yMinStr)",
+                    isSelected = selectedCorner == TgaDtgCalCorner.X_MAX,
+                    invZoom = invZoom,
+                    labelAbove = false,
+                    alignRight = true,
+                    canvasW = size.width,
+                    canvasH = size.height,
+                    textPaint = cornerTextPaint,
+                    pillPaint = if (selectedCorner == TgaDtgCalCorner.X_MAX) pillOrangeSelected else pillOrange
+                )
+                drawTgaCrosshairPin(
+                    center = yMaxPx,
+                    label = "Y-Max ($tMinStr, $yMaxStr)",
+                    isSelected = selectedCorner == TgaDtgCalCorner.Y_MAX,
+                    invZoom = invZoom,
+                    labelAbove = true,
+                    alignRight = false,
+                    canvasW = size.width,
+                    canvasH = size.height,
+                    textPaint = cornerTextPaint,
+                    pillPaint = if (selectedCorner == TgaDtgCalCorner.Y_MAX) pillOrangeSelected else pillOrange
+                )
             }
 
-            // 6. Circular Magnifier Loupe (~96.dp, 2.5× extra zoom) in opposite upper corner during drag
-            val finger = activeFingerPosPx
-            val loupeNorm = activeLoupeNorm
-            if (finger != null && loupeNorm != null) {
-                val loupeRadius = 48.dp.toPx()
-                val margin = 12.dp.toPx()
-                val loupeCenter = Offset(
-                    x = if (finger.x < canvasW / 2f) canvasW - loupeRadius - margin else loupeRadius + margin,
-                    y = loupeRadius + margin
-                )
-                val targetScreen = normToScreen(loupeNorm)
-                val extraZoom = 2.5f
-                val clipCircle = Path().apply {
-                    addOval(
-                        Rect(
-                            loupeCenter.x - loupeRadius,
-                            loupeCenter.y - loupeRadius,
-                            loupeCenter.x + loupeRadius,
-                            loupeCenter.y + loupeRadius
-                        )
-                    )
+            // 7. Precision Circular Magnifier Loupe (~96.dp, 2.5× extra zoom) during node or pin drag
+            val loupeTargetNorm: TgaDtgNormPoint? = when {
+                activelyDraggingPointId != null -> {
+                    val idx = sortedPoints.indexOfFirst { it.id == activelyDraggingPointId }
+                    if (idx >= 0) controlNorms[idx] else null
                 }
-                drawCircle(Color.White, radius = loupeRadius, center = loupeCenter)
-                clipPath(clipCircle) {
-                    if (imageBitmap != null) {
-                        val imgTL = normToScreen(TgaDtgNormPoint(0f, 0f))
-                        val imgBR = normToScreen(TgaDtgNormPoint(1f, 1f))
-                        val dstLeft = loupeCenter.x + (imgTL.x - targetScreen.x) * extraZoom
-                        val dstTop = loupeCenter.y + (imgTL.y - targetScreen.y) * extraZoom
-                        val dstW = (imgBR.x - imgTL.x) * extraZoom
-                        val dstH = (imgBR.y - imgTL.y) * extraZoom
-                        drawImage(
-                            image = imageBitmap,
-                            dstOffset = IntOffset(dstLeft.roundToInt(), dstTop.roundToInt()),
-                            dstSize = IntSize(dstW.roundToInt().coerceAtLeast(1), dstH.roundToInt().coerceAtLeast(1))
+                activelyDraggingCorner != null -> when (activelyDraggingCorner) {
+                    TgaDtgCalCorner.ORIGIN -> calibration.origin
+                    TgaDtgCalCorner.X_MAX -> calibration.xMax
+                    TgaDtgCalCorner.Y_MAX -> calibration.yMax
+                    null -> null
+                }
+                else -> null
+            }
+
+            if (loupeTargetNorm != null) {
+                val loupeAccent = if (activelyDraggingPointId != null) NodeSelectedAccent else CrosshairAmberDark
+                val fingerX = activeFingerPosPx?.x ?: normToScreen(loupeTargetNorm).x
+                val placeOnRight = fingerX < size.width / 2f
+                val readout = if (activelyDraggingPointId != null) {
+                    val pt = sortedPoints.firstOrNull { it.id == activelyDraggingPointId }
+                    pt?.let {
+                        String.format(
+                            Locale.US,
+                            "%.0f °C · %.1f%s",
+                            it.temperatureC,
+                            it.displayY(yUnit, initialMassMg),
+                            yUnit.unitSuffix
                         )
-                    } else if (sortedPts.size >= 2) {
-                        val path = Path()
-                        sortedPts.forEachIndexed { idx, pt ->
-                            val sp = normToScreen(pointNorm(pt, calibration, yUnit, initialMassMg, sourceMode))
-                            val lx = loupeCenter.x + (sp.x - targetScreen.x) * extraZoom
-                            val ly = loupeCenter.y + (sp.y - targetScreen.y) * extraZoom
-                            if (idx == 0) path.moveTo(lx, ly) else path.lineTo(lx, ly)
-                        }
-                        drawPath(path, CurveTeal, style = Stroke(width = 2.6f.dp.toPx(), join = StrokeJoin.Round))
+                    }.orEmpty()
+                } else {
+                    when (activelyDraggingCorner) {
+                        TgaDtgCalCorner.ORIGIN -> "Origin"
+                        TgaDtgCalCorner.X_MAX -> "T Max"
+                        TgaDtgCalCorner.Y_MAX -> "Y Max"
+                        null -> ""
                     }
-                    // Precision crosshair inside loupe
-                    drawLine(CrosshairAmberDark, Offset(loupeCenter.x - loupeRadius, loupeCenter.y), Offset(loupeCenter.x + loupeRadius, loupeCenter.y), strokeWidth = 1.dp.toPx())
-                    drawLine(CrosshairAmberDark, Offset(loupeCenter.x, loupeCenter.y - loupeRadius), Offset(loupeCenter.x, loupeCenter.y + loupeRadius), strokeWidth = 1.dp.toPx())
                 }
-                drawCircle(CrosshairAmberDark, radius = loupeRadius, center = loupeCenter, style = Stroke(width = 2.5.dp.toPx()))
-                activeLoupeLabel?.let { lbl ->
-                    val tw = cornerTextPaint.measureText(lbl) + 12.dp.toPx()
-                    val by = loupeCenter.y + loupeRadius - 10.dp.toPx()
-                    drawContext.canvas.nativeCanvas.drawRoundRect(
-                        loupeCenter.x - tw / 2f, by - 9.dp.toPx(), loupeCenter.x + tw / 2f, by + 6.dp.toPx(), 5.dp.toPx(), 5.dp.toPx(), loupeBadgeBg
-                    )
-                    drawContext.canvas.nativeCanvas.drawText(lbl, loupeCenter.x, by + 2.dp.toPx(), loupeTextPaint)
-                }
+
+                drawTgaMagnifierLoupe(
+                    targetNorm = loupeTargetNorm,
+                    placeOnRight = placeOnRight,
+                    imageBitmap = imageBitmap,
+                    baseWidth = baseWidth,
+                    baseHeight = baseHeight,
+                    currentZoom = zoomScale,
+                    splineNorms = splineNorms,
+                    nodeNorms = if (sortedPoints.size <= 120) controlNorms else emptyList(),
+                    calibration = calibration,
+                    isCalibrateMode = isCalibrate,
+                    accentColor = loupeAccent,
+                    readoutText = readout,
+                    badgePaint = loupeBadgePaint,
+                    badgeBgPaint = loupeBadgeBg
+                )
             }
         }
     }
 }
 
-private fun formatLoupeData(t: Double, yVal: Double, unit: TgaDtgYUnit): String {
-    return String.format(Locale.US, "%.0f°C · %.1f%s", t, yVal, unit.unitSuffix)
+private fun resolvePointNorm(
+    pt: TgaDtgPoint,
+    cal: TgaDtgCalibration2D,
+    unit: TgaDtgYUnit,
+    m0: Double,
+    src: TgaDtgSourceMode
+): TgaDtgNormPoint {
+    val u = pt.normU
+    val v = pt.normV
+    return if (src == TgaDtgSourceMode.PHOTO && u != null && v != null) {
+        TgaDtgNormPoint(u, v)
+    } else {
+        cal.dataToNorm(pt.temperatureC, pt.displayY(unit, m0)) ?: TgaDtgNormPoint(u ?: 0.5f, v ?: 0.5f)
+    }
 }
 
-private fun DrawScope.drawVectorTgaPlot(
-    points: List<TgaDtgPoint>,
+private fun buildSmoothPreviewPath(
+    stroke: List<TgaDtgNormPoint>,
+    normToScreen: (TgaDtgNormPoint) -> Offset
+): Path {
+    val path = Path()
+    if (stroke.isEmpty()) return path
+    val first = normToScreen(stroke[0])
+    path.moveTo(first.x, first.y)
+    if (stroke.size == 2) {
+        val last = normToScreen(stroke[1])
+        path.lineTo(last.x, last.y)
+        return path
+    }
+    for (i in 1 until stroke.size - 1) {
+        val curr = normToScreen(stroke[i])
+        val next = normToScreen(stroke[i + 1])
+        val mid = Offset((curr.x + next.x) * 0.5f, (curr.y + next.y) * 0.5f)
+        path.quadraticTo(curr.x, curr.y, mid.x, mid.y)
+    }
+    val end = normToScreen(stroke.last())
+    path.lineTo(end.x, end.y)
+    return path
+}
+
+private fun DrawScope.drawTgaMagnifierLoupe(
+    targetNorm: TgaDtgNormPoint,
+    placeOnRight: Boolean,
+    imageBitmap: androidx.compose.ui.graphics.ImageBitmap?,
+    baseWidth: Float,
+    baseHeight: Float,
+    currentZoom: Float,
+    splineNorms: List<TgaDtgNormPoint>,
+    nodeNorms: List<TgaDtgNormPoint>,
+    calibration: TgaDtgCalibration2D,
+    isCalibrateMode: Boolean,
+    accentColor: Color,
+    readoutText: String,
+    badgePaint: Paint,
+    badgeBgPaint: Paint
+) {
+    val loupeRadius = 48.dp.toPx() // 96.dp diameter
+    val margin = 12.dp.toPx()
+    val cx = if (placeOnRight) size.width - loupeRadius - margin else loupeRadius + margin
+    val cy = loupeRadius + margin
+    val loupeCenter = Offset(cx, cy)
+
+    val extraZoom = 2.5f
+    val totalMag = (currentZoom * extraZoom).coerceAtLeast(2.5f)
+    val magW = baseWidth * totalMag
+    val magH = baseHeight * totalMag
+
+    fun normToLoupe(p: TgaDtgNormPoint): Offset = Offset(
+        x = loupeCenter.x + (p.u - targetNorm.u) * magW,
+        y = loupeCenter.y + (p.v - targetNorm.v) * magH
+    )
+
+    val clipCircle = Path().apply {
+        addOval(Rect(center = loupeCenter, radius = loupeRadius))
+    }
+
+    // Soft outer shadow
+    drawCircle(
+        color = Color.Black.copy(alpha = 0.25f),
+        radius = loupeRadius + 3.dp.toPx(),
+        center = Offset(cx, cy + 2.dp.toPx())
+    )
+
+    clipPath(clipCircle) {
+        drawCircle(color = Color.White, radius = loupeRadius, center = loupeCenter)
+
+        if (imageBitmap != null) {
+            val tl = normToLoupe(TgaDtgNormPoint(0f, 0f))
+            drawImage(
+                image = imageBitmap,
+                dstOffset = IntOffset(tl.x.roundToInt(), tl.y.roundToInt()),
+                dstSize = IntSize(magW.roundToInt().coerceAtLeast(1), magH.roundToInt().coerceAtLeast(1))
+            )
+        }
+
+        if (isCalibrateMode) {
+            val o = normToLoupe(calibration.origin)
+            val xm = normToLoupe(calibration.xMax)
+            val ym = normToLoupe(calibration.yMax)
+            drawLine(color = CrosshairAmber, start = o, end = xm, strokeWidth = 1.8.dp.toPx())
+            drawLine(color = CrosshairAmber, start = o, end = ym, strokeWidth = 1.8.dp.toPx())
+        }
+
+        if (!isCalibrateMode && splineNorms.size >= 2) {
+            val path = Path().apply {
+                splineNorms.forEachIndexed { idx, pt ->
+                    val lp = normToLoupe(pt)
+                    if (idx == 0) moveTo(lp.x, lp.y) else lineTo(lp.x, lp.y)
+                }
+            }
+            drawPath(
+                path = path,
+                color = Color.White.copy(alpha = 0.85f),
+                style = Stroke(width = 3.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+            drawPath(
+                path = path,
+                color = TraceCyan,
+                style = Stroke(width = 1.7.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+            )
+            nodeNorms.forEach { npNorm ->
+                val np = normToLoupe(npNorm)
+                if ((np - loupeCenter).getDistance() <= loupeRadius + 8f) {
+                    drawCircle(color = Color.White, radius = 3.5.dp.toPx(), center = np)
+                    drawCircle(
+                        color = TraceCyan,
+                        radius = 3.5.dp.toPx(),
+                        center = np,
+                        style = Stroke(width = 1.3.dp.toPx())
+                    )
+                }
+            }
+        }
+
+        // Precision central crosshair
+        val crossArm = 14.dp.toPx()
+        drawLine(Color.White.copy(alpha = 0.9f), Offset(loupeCenter.x - crossArm, loupeCenter.y), Offset(loupeCenter.x + crossArm, loupeCenter.y), strokeWidth = 2.4.dp.toPx())
+        drawLine(Color.White.copy(alpha = 0.9f), Offset(loupeCenter.x, loupeCenter.y - crossArm), Offset(loupeCenter.x, loupeCenter.y + crossArm), strokeWidth = 2.4.dp.toPx())
+        drawLine(accentColor, Offset(loupeCenter.x - crossArm, loupeCenter.y), Offset(loupeCenter.x + crossArm, loupeCenter.y), strokeWidth = 1.1.dp.toPx())
+        drawLine(accentColor, Offset(loupeCenter.x, loupeCenter.y - crossArm), Offset(loupeCenter.x, loupeCenter.y + crossArm), strokeWidth = 1.1.dp.toPx())
+        drawCircle(color = accentColor, radius = 2.2.dp.toPx(), center = loupeCenter)
+    }
+
+    // Crisp dual rim
+    drawCircle(Color.White, radius = loupeRadius, center = loupeCenter, style = Stroke(width = 3.5.dp.toPx()))
+    drawCircle(accentColor, radius = loupeRadius + 1.5.dp.toPx(), center = loupeCenter, style = Stroke(width = 1.8.dp.toPx()))
+
+    if (readoutText.isNotEmpty()) {
+        val tw = badgePaint.measureText(readoutText)
+        val pillW = tw + 14.dp.toPx()
+        val pillH = 18.dp.toPx()
+        val left = (cx - pillW / 2f).coerceIn(4.dp.toPx(), (size.width - pillW - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+        val top = (cy + loupeRadius + 5.dp.toPx()).coerceAtMost(size.height - pillH - 2.dp.toPx())
+        drawContext.canvas.nativeCanvas.drawRoundRect(
+            left, top, left + pillW, top + pillH, pillH / 2f, pillH / 2f, badgeBgPaint
+        )
+        val fm = badgePaint.fontMetrics
+        drawContext.canvas.nativeCanvas.drawText(
+            readoutText,
+            left + pillW / 2f,
+            top + (pillH - (fm.descent + fm.ascent)) / 2f,
+            badgePaint
+        )
+    }
+}
+
+private fun DrawScope.drawTgaCrosshairPin(
+    center: Offset,
+    label: String,
+    isSelected: Boolean,
+    invZoom: Float,
+    labelAbove: Boolean,
+    alignRight: Boolean,
+    canvasW: Float,
+    canvasH: Float,
+    textPaint: Paint,
+    pillPaint: Paint
+) {
+    val outerRadius = ((if (isSelected) 15.dp else 12.dp).toPx() * invZoom).coerceAtLeast(7.dp.toPx())
+    val ringRadius = (9.5.dp.toPx() * invZoom).coerceAtLeast(4.5.dp.toPx())
+    val tickLen = (14.dp.toPx() * invZoom).coerceAtLeast(7.dp.toPx())
+    val strokeW = ((if (isSelected) 2.5.dp else 2.0.dp).toPx() * invZoom).coerceAtLeast(0.9.dp.toPx())
+    val crossW = (1.5.dp.toPx() * invZoom).coerceAtLeast(0.75.dp.toPx())
+
+    drawCircle(CrosshairAmber.copy(alpha = if (isSelected) 0.28f else 0.15f), radius = outerRadius, center = center)
+    drawLine(Color.White, Offset(center.x - tickLen, center.y), Offset(center.x + tickLen, center.y), strokeWidth = crossW * 2f, cap = StrokeCap.Round)
+    drawLine(Color.White, Offset(center.x, center.y - tickLen), Offset(center.x, center.y + tickLen), strokeWidth = crossW * 2f, cap = StrokeCap.Round)
+    drawCircle(Color.White.copy(alpha = 0.88f), radius = ringRadius, center = center)
+    drawCircle(if (isSelected) CrosshairAmberDark else CrosshairAmber, radius = ringRadius, center = center, style = Stroke(width = strokeW))
+    drawLine(if (isSelected) CrosshairAmberDark else CrosshairAmber, Offset(center.x - tickLen, center.y), Offset(center.x + tickLen, center.y), strokeWidth = crossW, cap = StrokeCap.Round)
+    drawLine(if (isSelected) CrosshairAmberDark else CrosshairAmber, Offset(center.x, center.y - tickLen), Offset(center.x, center.y + tickLen), strokeWidth = crossW, cap = StrokeCap.Round)
+    drawCircle(CrosshairAmberDark, radius = (2.4.dp.toPx() * invZoom).coerceAtLeast(1.1.dp.toPx()), center = center)
+
+    val padH = 5.5.dp.toPx()
+    val padV = 3.dp.toPx()
+    val textW = textPaint.measureText(label)
+    val fm = textPaint.fontMetrics
+    val textH = fm.descent - fm.ascent
+    val pillW = textW + padH * 2f
+    val pillH = textH + padV * 2f
+
+    val rawLeft = if (alignRight) center.x - pillW else center.x - 10.dp.toPx()
+    val rawTop = if (labelAbove) center.y - outerRadius - pillH - 4.dp.toPx() else center.y + outerRadius + 4.dp.toPx()
+    val clampedLeft = rawLeft.coerceIn(4.dp.toPx(), (canvasW - pillW - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+    val clampedTop = rawTop.coerceIn(4.dp.toPx(), (canvasH - pillH - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+
+    val cornerR = 6.dp.toPx()
+    drawContext.canvas.nativeCanvas.drawRoundRect(
+        clampedLeft, clampedTop, clampedLeft + pillW, clampedTop + pillH, cornerR, cornerR, pillPaint
+    )
+    drawContext.canvas.nativeCanvas.drawText(
+        label,
+        clampedLeft + padH,
+        clampedTop + padV - fm.ascent,
+        textPaint
+    )
+}
+
+private fun DrawScope.drawVectorTgaAxesAndFill(
+    splineNorms: List<TgaDtgNormPoint>,
     calibration: TgaDtgCalibration2D,
     yUnit: TgaDtgYUnit,
-    initialMassMg: Double,
     normToScreen: (TgaDtgNormPoint) -> Offset,
     axisTextPaint: Paint,
     axisYTextPaint: Paint
@@ -662,7 +1054,6 @@ private fun DrawScope.drawVectorTgaPlot(
     val topRight = calibration.dataToNorm(calibration.tMaxC, calibration.yMaxVal)?.let(normToScreen)
         ?: Offset(xEnd.x, yEnd.y)
 
-    // Axes & frame border
     val borderPath = Path().apply {
         moveTo(o.x, o.y)
         lineTo(xEnd.x, xEnd.y)
@@ -672,7 +1063,6 @@ private fun DrawScope.drawVectorTgaPlot(
     }
     drawPath(borderPath, Color(0xFF334155), style = Stroke(width = 1.6f.dp.toPx()))
 
-    // Axis ticks & faint grid
     val gridDash = PathEffect.dashPathEffect(floatArrayOf(6f, 6f))
     for (step in 0..5) {
         val f = step / 5.0
@@ -684,12 +1074,7 @@ private fun DrawScope.drawVectorTgaPlot(
         }
         if (bp != null) {
             drawLine(Color(0xFF334155), bp, Offset(bp.x, bp.y + 4.dp.toPx()), strokeWidth = 1.2f.dp.toPx())
-            drawContext.canvas.nativeCanvas.drawText(
-                String.format(Locale.US, "%.0f", xv),
-                bp.x,
-                bp.y + 15.dp.toPx(),
-                axisTextPaint
-            )
+            drawContext.canvas.nativeCanvas.drawText(String.format(Locale.US, "%.0f", xv), bp.x, bp.y + 15.dp.toPx(), axisTextPaint)
         }
 
         val yv = calibration.yMin + f * (calibration.yMaxVal - calibration.yMin)
@@ -705,48 +1090,28 @@ private fun DrawScope.drawVectorTgaPlot(
             } else {
                 String.format(Locale.US, "%.1f", yv)
             }
-            drawContext.canvas.nativeCanvas.drawText(
-                yLbl,
-                lp.x - 6.dp.toPx(),
-                lp.y + 3.dp.toPx(),
-                axisYTextPaint
-            )
+            drawContext.canvas.nativeCanvas.drawText(yLbl, lp.x - 6.dp.toPx(), lp.y + 3.dp.toPx(), axisYTextPaint)
         }
     }
 
-    // Decimate gracefully for ultra-large files
-    val sorted = points.sortedBy { it.temperatureC }
-    val stride = (sorted.size / 1200).coerceAtLeast(1)
-    val sampled = if (stride == 1) sorted else sorted.filterIndexed { i, _ -> i % stride == 0 || i == sorted.lastIndex }
-
-    val strokePath = Path()
-    val fillPath = Path()
-    var firstScreen: Offset? = null
-    var lastScreen: Offset? = null
-    sampled.forEach { pt ->
-        val norm = calibration.dataToNorm(pt.temperatureC, pt.displayY(yUnit, initialMassMg)) ?: return@forEach
-        val sp = normToScreen(norm)
-        if (firstScreen == null) {
-            firstScreen = sp
-            strokePath.moveTo(sp.x, sp.y)
-            val basePt = calibration.dataToNorm(pt.temperatureC, calibration.yMin)?.let(normToScreen) ?: o
-            fillPath.moveTo(basePt.x, basePt.y)
-            fillPath.lineTo(sp.x, sp.y)
-        } else {
-            strokePath.lineTo(sp.x, sp.y)
-            fillPath.lineTo(sp.x, sp.y)
+    // Subtle shaded area beneath the smooth Fritsch–Carlson spline
+    if (splineNorms.size >= 2) {
+        val fillPath = Path().apply {
+            val firstNorm = splineNorms.first()
+            val lastNorm = splineNorms.last()
+            val firstBase = normToScreen(TgaDtgNormPoint(firstNorm.u, calibration.origin.v))
+            val lastBase = normToScreen(TgaDtgNormPoint(lastNorm.u, calibration.origin.v))
+            moveTo(firstBase.x, firstBase.y)
+            splineNorms.forEach { p ->
+                val sp = normToScreen(p)
+                lineTo(sp.x, sp.y)
+            }
+            lineTo(lastBase.x, lastBase.y)
+            close()
         }
-        lastScreen = sp
-    }
-    if (lastScreen != null) {
-        val lastBase = calibration.dataToNorm(sampled.last().temperatureC, calibration.yMin)?.let(normToScreen) ?: xEnd
-        fillPath.lineTo(lastBase.x, lastBase.y)
-        fillPath.close()
         drawPath(fillPath, CurveTealFill)
-        drawPath(strokePath, CurveTeal, style = Stroke(width = 2.2f.dp.toPx(), join = StrokeJoin.Round, cap = StrokeCap.Round))
     }
 
-    // Bottom X-axis title
     drawContext.canvas.nativeCanvas.drawText(
         "Temperature (°C)",
         (o.x + xEnd.x) / 2f,

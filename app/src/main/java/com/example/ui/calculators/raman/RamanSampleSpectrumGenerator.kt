@@ -94,19 +94,16 @@ object RamanSampleSpectrumGenerator {
         })
 
         // Raman peaks (Emission peaks rising up from baseline):
-        // Prominent features modeled:
-        // Phenylalanine / Phenyl ring: 1000 cm⁻¹
-        // Polystyrene / Carbon backbone C-C: 1050 cm⁻¹
-        // Amide I / Alkene C=C: 1600 cm⁻¹
-        // Nitrile C≡N or Alkyne: 2220 cm⁻¹
-        // Aliphatic C-H stretch: 2920 cm⁻¹
+        // Calibrated to match the 5 Polystyrene Std preset apex pins:
+        // 1002 cm⁻¹ (100% rel), 1438 cm⁻¹ (55% rel), 1602 cm⁻¹ (78% rel),
+        // 2920 cm⁻¹ (88% rel), 3059 cm⁻¹ (68% rel), plus subtle 1030 shoulder.
         val peaks = listOf(
-            Peak(center = 1002f, width = 14f, height = 0.88f), // Sharp Phenyl breathing
-            Peak(center = 1030f, width = 20f, height = 0.35f),
-            Peak(center = 1445f, width = 24f, height = 0.42f), // CH2 deformation
-            Peak(center = 1602f, width = 18f, height = 0.78f), // Aromatic C=C
-            Peak(center = 2920f, width = 35f, height = 0.82f), // C-H stretch
-            Peak(center = 3054f, width = 25f, height = 0.50f)  // Aromatic C-H
+            Peak(center = 1002f, width = 14f, height = 0.80f), // Sharp Phenyl breathing -> apex ~0.98
+            Peak(center = 1030f, width = 14f, height = 0.34f), // Minor shoulder
+            Peak(center = 1438f, width = 24f, height = 0.415f), // CH2 deformation -> apex ~0.539 (55% of 98)
+            Peak(center = 1602f, width = 18f, height = 0.645f), // Aromatic C=C -> apex ~0.764 (78% of 98)
+            Peak(center = 2920f, width = 30f, height = 0.745f), // Aliphatic C-H -> apex ~0.862 (88% of 98)
+            Peak(center = 3059f, width = 22f, height = 0.545f)  // Aromatic C-H -> apex ~0.666 (68% of 98)
         )
 
         val spectrumPath = Path()

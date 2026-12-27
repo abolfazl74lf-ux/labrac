@@ -287,4 +287,103 @@ class FtirCompoundMatcherTest {
         assertEquals("FP-ONLY", fpHits.first().compound.id)
         assertEquals("FG-ONLY", fgHits.first().compound.id)
     }
+
+    @Test
+    fun matchTracedCurve_toleratesPlus16CmLagAndTransmittanceInversion() {
+        val fpCenter = 1200.0
+        val fgCenter = 1700.0
+        val cleanAbs = DoubleArray(FtirCompoundMatcher.HQI_GRID_COUNT) { i ->
+            val wn = (FtirCompoundMatcher.HQI_GRID_START + i * FtirCompoundMatcher.HQI_GRID_STEP).toDouble()
+            val d1 = (wn - fpCenter) / 48.0
+            val d2 = (wn - fgCenter) / 48.0
+            0.9 * kotlin.math.exp(-0.5 * d1 * d1) + 0.7 * kotlin.math.exp(-0.5 * d2 * d2)
+        }
+        val refD1Double = FtirCompoundMatcher.computeFirstDerivative(cleanAbs)
+        val maxAbsD1 = refD1Double.maxOf { kotlin.math.abs(it) }.coerceAtLeast(1e-9)
+        val refD1Bytes = ByteArray(FtirCompoundMatcher.HQI_GRID_COUNT) { i ->
+            ((refD1Double[i] / maxAbsD1) * 99.0).toInt().coerceIn(-99, 99).toByte()
+        }
+        val target = FtirReferenceCompound(
+            id = "TR-TARGET",
+            name = "Target Carbonyl",
+            category = "Ketone",
+            source = "Unit",
+            peaks = listOf(FtirRefPeak(1700f, 78f), FtirRefPeak(1200f, 100f)),
+            d1 = refD1Bytes
+        )
+        val decoy = FtirReferenceCompound(
+            id = "TR-DECOY",
+            name = "Decoy Alkane",
+            category = "Polymer",
+            source = "Unit",
+            peaks = listOf(FtirRefPeak(2920f, 95f), FtirRefPeak(1456f, 80f)),
+            d1 = ByteArray(FtirCompoundMatcher.HQI_GRID_COUNT) { i ->
+                val wn = (FtirCompoundMatcher.HQI_GRID_START + i * FtirCompoundMatcher.HQI_GRID_STEP).toDouble()
+                val raw = -(wn - 2920.0) / 30.0 * kotlin.math.exp(-0.5 * ((wn - 2920.0) / 30.0).let { it * it })
+                (raw * 90.0).toInt().coerceIn(-99, 99).toByte()
+            }
+        )
+
+        // Simulate a hand-traced %T curve shifted by +16 cm⁻¹ with baseline offset
+        val tracedShift = 16.0
+        val tracedPts = (0 until FtirCompoundMatcher.HQI_GRID_COUNT).map { i ->
+            val wn = FtirCompoundMatcher.HQI_GRID_START + i * FtirCompoundMatcher.HQI_GRID_STEP
+            val shiftedWn = wn - tracedShift
+            val a = 0.9 * kotlin.math.exp(-0.5 * ((shiftedWn - fpCenter) / 48.0).let { it * it }) +
+                0.7 * kotlin.math.exp(-0.5 * ((shiftedWn - fgCenter) / 48.0).let { it * it })
+            val pctT = (90.0 - a * 68.0).coerceIn(5.0, 100.0).toFloat()
+            com.example.data.ir.IrCurvePoint(wn.toFloat(), pctT)
+        }
+
+        val results = FtirCompoundMatcher.matchTracedCurve(
+            tracedPoints = tracedPts,
+            isTransmittance = true,
+            yMaxVal = 100f,
+            library = listOf(decoy, target),
+            regionMode = FtirRegionMode.FULL_FP_WEIGHTED
+        )
+        assertTrue(results.isNotEmpty())
+        assertEquals("TR-TARGET", results.first().compound.id)
+        assertTrue("Expected composite score >= 80, got ${results.first().scorePct}", results.first().scorePct >= 80)
+        assertEquals(-16, results.first().bestLagCm)
+    }
+
+    @Test
+    fun matchCompounds_2dIntensitiesPreferMatchingHeightsAndPenalizeQuietUnpinnedPeaks() {
+        val matchingHeights = FtirReferenceCompound(
+            id = "INT-MATCH",
+            name = "Matching Heights",
+            category = "Test",
+            source = "Unit",
+            peaks = listOf(FtirRefPeak(1700f, 95f), FtirRefPeak(1200f, 40f))
+        )
+        val invertedHeights = FtirReferenceCompound(
+            id = "INT-INVERT",
+            name = "Inverted Heights",
+            category = "Test",
+            source = "Unit",
+            peaks = listOf(FtirRefPeak(1700f, 25f), FtirRefPeak(1200f, 98f))
+        )
+        val extraQuietPeak = FtirReferenceCompound(
+            id = "QUIET-MISS",
+            name = "Extra Unpinned Strong Peak",
+            category = "Test",
+            source = "Unit",
+            peaks = listOf(FtirRefPeak(1700f, 95f), FtirRefPeak(1200f, 40f), FtirRefPeak(3300f, 90f))
+        )
+
+        val results = FtirCompoundMatcher.matchCompounds(
+            userPinWavenumbers = listOf(1700f, 1200f),
+            userPinIntensities = listOf(95f, 40f),
+            library = listOf(invertedHeights, extraQuietPeak, matchingHeights),
+            toleranceCm = 20f
+        )
+        assertEquals(3, results.size)
+        assertEquals("INT-MATCH", results[0].compound.id)
+        assertTrue(results[0].scorePct > results[1].scorePct)
+        assertTrue(results[0].peakMatches.first { it.refWn == 1700f }.userIntensityPct == 95f)
+        // Quiet-region penalty should push extraQuietPeak strictly below exact matchingHeights
+        val quietScore = results.first { it.compound.id == "QUIET-MISS" }.scorePct
+        assertTrue("Expected quiet-region penalty to lower score below 100, got $quietScore", quietScore < results[0].scorePct)
+    }
 }

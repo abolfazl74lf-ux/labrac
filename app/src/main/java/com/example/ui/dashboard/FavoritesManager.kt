@@ -14,15 +14,26 @@ val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "fa
 class FavoritesManager(private val context: Context) {
     companion object {
         val FAVORITES_KEY = stringSetPreferencesKey("favorite_routes")
+        private val REMOVED_LEGACY_ROUTES = setOf(
+            "voice-lab-copilot",
+            "voice_lab_copilot",
+            "ai_copilot",
+            "ai_key_vault",
+            "ai_settings",
+            "reaction-ai-predictor",
+            "spectra-vision-analyzer",
+            "spectra_vision_analyzer"
+        )
     }
 
     val favoritesFlow: Flow<Set<String>> = context.dataStore.data
         .map { preferences ->
-            val set = preferences[FAVORITES_KEY] ?: emptySet()
-            if (set.contains("yield") || set.contains("limiting_reactant")) {
-                (set - "yield" - "limiting_reactant") + "percent_yield"
+            val raw = preferences[FAVORITES_KEY] ?: emptySet()
+            val cleaned = raw - REMOVED_LEGACY_ROUTES
+            if (cleaned.contains("yield") || cleaned.contains("limiting_reactant")) {
+                (cleaned - "yield" - "limiting_reactant") + "percent_yield"
             } else {
-                set
+                cleaned
             }
         }
 

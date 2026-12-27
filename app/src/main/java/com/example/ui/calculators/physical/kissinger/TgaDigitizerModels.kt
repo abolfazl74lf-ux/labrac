@@ -26,7 +26,7 @@ enum class TgaYMode(val label: String, val unitSuffix: String) {
 
 enum class TgaToolMode(val label: String) {
     CALIBRATE("Calibrate"),
-    TRACE("Trace β Curve"),
+    TRACE("Trace"),
     ADJUST("Adjust")
 }
 
@@ -182,7 +182,14 @@ object TgaMathEngine {
             val existing = grouped[t]
             if (existing == null) grouped[t] = mutableListOf(w) else existing.add(w)
         }
-        val sortedPts = grouped.entries.map { it.key to it.value.average() }.sortedBy { it.first }
+        val rawSortedPts = grouped.entries.map { it.key to it.value.average() }.sortedBy { it.first }
+        // Sample ~200 smooth points from the Fritsch–Carlson monotone cubic spline for α(T), OFW/KAS & DTG Tp
+        val sortedPts = if (rawSortedPts.size >= 3) {
+            TgaKineticsSplineEngine.sampleCalibratedCurve(curve.points, cal, targetPointCount = 200)
+                .takeIf { it.size >= 4 } ?: rawSortedPts
+        } else {
+            rawSortedPts
+        }
 
         val w0Auto = sortedPts.maxOf { it.second }
         val wInfAuto = sortedPts.minOf { it.second }

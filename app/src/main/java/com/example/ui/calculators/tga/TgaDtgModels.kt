@@ -5,7 +5,7 @@ import kotlin.math.abs
 
 enum class TgaDtgTab(val title: String) {
     DIGITIZER_DATA("Digitizer & Data"),
-    DTG_STEPS("TGA / DTG & Steps"),
+    DTG_STEPS("DTG & Steps"),
     STABILITY_ASH("Stability & Ash")
 }
 
@@ -28,7 +28,7 @@ enum class TgaDtgSourceMode(val label: String) {
 
 enum class TgaDtgDigitizerMode(val label: String) {
     CALIBRATE("Calibrate"),
-    TRACE_CURVE("Trace Curve"),
+    TRACE_CURVE("Trace"),
     ADJUST("Adjust")
 }
 

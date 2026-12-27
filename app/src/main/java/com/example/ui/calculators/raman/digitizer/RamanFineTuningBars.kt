@@ -40,16 +40,20 @@ import androidx.compose.ui.unit.sp
 import com.example.data.ir.CalibrationPinType
 import com.example.data.ir.FtIrPeak
 import com.example.data.ir.IrCalibrationAxis
+import com.example.data.raman.RamanCalHandle2D
+import com.example.data.raman.RamanCalibration2D
+import com.example.data.raman.RamanCalibration2DEngine
 import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
  * Compact proportional-typography fine-tuning bar for selected Raman peaks.
- * Formats wavenumbers cleanly without thousands commas (e.g., `1002 cm⁻¹`) using tabular numerals.
+ * Formats shifts cleanly without thousands commas (e.g., `1002 cm⁻¹ · 98%`) using tabular numerals.
  */
 @Composable
 fun RamanPeakFineTuningBar(
     selectedPeak: FtIrPeak?,
+    relIntensityPct: Float? = null,
     onNudge: (delta: Int) -> Unit,
     onDelete: () -> Unit,
     onClose: () -> Unit,
@@ -62,6 +66,7 @@ fun RamanPeakFineTuningBar(
         modifier = modifier
     ) {
         if (selectedPeak != null) {
+            val pctDisplay = (relIntensityPct ?: selectedPeak.transmission).roundToInt().coerceIn(0, 100)
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -91,10 +96,10 @@ fun RamanPeakFineTuningBar(
                                 .background(Color(0xFFFFB300), CircleShape)
                         )
                         Text(
-                            text = "${selectedPeak.wavenumber.roundToInt()} cm⁻¹",
+                            text = "${selectedPeak.wavenumber.roundToInt()} cm⁻¹ · $pctDisplay%",
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp,
+                                fontSize = 14.sp,
                                 fontFeatureSettings = "tnum"
                             ),
                             color = MaterialTheme.colorScheme.onSurface,
@@ -148,7 +153,8 @@ fun RamanPeakFineTuningBar(
 }
 
 /**
- * Compact proportional-typography micro-adjuster bar for active Raman calibration anchors.
+ * Compact proportional-typography micro-adjuster bar for active 2D Raman calibration crosshairs
+ * (`Origin`, `X-Max`, `Y-Max`, and optional `Split`).
  */
 @Composable
 fun RamanCalibrationFineTuningBar(
@@ -158,15 +164,25 @@ fun RamanCalibrationFineTuningBar(
     onDeleteSplitPin: () -> Unit = {},
     onEditWavenumber: (() -> Unit)? = null,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    selectedHandle2D: RamanCalHandle2D? = null,
+    calibration2D: RamanCalibration2D = RamanCalibration2D(),
+    onNudge2D: ((deltaX: Int, deltaY: Int) -> Unit)? = null,
+    onEditYMax: (() -> Unit)? = null
 ) {
+    val activeHandle = selectedHandle2D ?: when (selectedPin) {
+        CalibrationPinType.START -> RamanCalHandle2D.ORIGIN
+        CalibrationPinType.END -> RamanCalHandle2D.X_MAX
+        CalibrationPinType.MID -> RamanCalHandle2D.SPLIT
+        null -> null
+    }
     AnimatedVisibility(
-        visible = selectedPin != null,
+        visible = activeHandle != null,
         enter = fadeIn() + slideInVertically { it / 2 },
         exit = fadeOut() + slideOutVertically { it / 2 },
         modifier = modifier
     ) {
-        if (selectedPin != null) {
+        if (activeHandle != null) {
             Surface(
                 shape = RoundedCornerShape(18.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -185,25 +201,32 @@ fun RamanCalibrationFineTuningBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    val dotColor = if (selectedPin == CalibrationPinType.MID) {
-                        Color(0xFF9C27B0)
-                    } else {
-                        Color(0xFFFF9800)
+                    val dotColor = when (activeHandle) {
+                        RamanCalHandle2D.SPLIT -> Color(0xFF9C27B0)
+                        RamanCalHandle2D.Y_MAX -> Color(0xFF00897B)
+                        else -> Color(0xFFFF9800)
                     }
-                    val (pinName, normX) = when (selectedPin) {
-                        CalibrationPinType.START ->
-                            "Left ${calibration.startAnchor.wavenumber.roundToInt()} cm⁻¹" to calibration.startAnchor.normalizedX
-                        CalibrationPinType.END ->
-                            "Right ${calibration.endAnchor.wavenumber.roundToInt()} cm⁻¹" to calibration.endAnchor.normalizedX
-                        CalibrationPinType.MID ->
-                            "Split ${calibration.midAnchor?.wavenumber?.roundToInt() ?: 1800} cm⁻¹" to (calibration.midAnchor?.normalizedX ?: 0.5f)
+                    val (pinName, posText) = when (activeHandle) {
+                        RamanCalHandle2D.ORIGIN ->
+                            "Origin ${calibration.startAnchor.wavenumber.roundToInt()} cm⁻¹" to
+                                String.format(Locale.US, "x:%.3f y:%.3f", calibration.startAnchor.normalizedX, calibration.resolvedStartY())
+                        RamanCalHandle2D.X_MAX ->
+                            "X-Max ${calibration.endAnchor.wavenumber.roundToInt()} cm⁻¹" to
+                                String.format(Locale.US, "x:%.3f y:%.3f", calibration.endAnchor.normalizedX, calibration.resolvedEndY())
+                        RamanCalHandle2D.Y_MAX ->
+                            "Y-Max I=${RamanCalibration2DEngine.formatIntensityValue(calibration2D.iMax, calibration2D.isCustomCountsScale)}" to
+                                String.format(Locale.US, "x:%.3f y:%.3f", calibration2D.yMaxAnchorX, calibration2D.yMaxAnchorY)
+                        RamanCalHandle2D.SPLIT ->
+                            "Split ${calibration.midAnchor?.wavenumber?.roundToInt() ?: 1800} cm⁻¹" to
+                                String.format(Locale.US, "x:%.3f y:%.3f", calibration.midAnchor?.normalizedX ?: 0.5f, calibration.resolvedMidY())
                     }
+                    val editAction = if (activeHandle == RamanCalHandle2D.Y_MAX) onEditYMax else onEditWavenumber
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = (if (onEditWavenumber != null) {
-                            Modifier.clickable(onClick = onEditWavenumber)
+                        modifier = (if (editAction != null) {
+                            Modifier.clickable(onClick = editAction)
                         } else {
                             Modifier
                         }).padding(horizontal = 4.dp, vertical = 6.dp)
@@ -230,22 +253,24 @@ fun RamanCalibrationFineTuningBar(
                                     softWrap = false,
                                     modifier = Modifier.testTag("raman_calibration_value_display")
                                 )
-                                if (onEditWavenumber != null) {
+                                if (editAction != null) {
                                     Icon(
                                         imageVector = Icons.Default.Edit,
-                                        contentDescription = "Edit Wavenumber",
+                                        contentDescription = "Edit Anchor Value",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(12.dp)
                                     )
                                 }
                             }
                             Text(
-                                text = String.format(Locale.US, "pos: %.3f", normX),
+                                text = posText,
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 10.sp,
                                     fontFeatureSettings = "tnum"
                                 ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
@@ -258,14 +283,21 @@ fun RamanCalibrationFineTuningBar(
                             .padding(start = 6.dp)
                             .horizontalScroll(rememberScrollState())
                     ) {
-                        RamanNudgeStepButton(delta = -10, onNudge = onNudge)
-                        RamanNudgeStepButton(delta = -1, onNudge = onNudge)
-                        RamanNudgeStepButton(delta = 1, onNudge = onNudge)
-                        RamanNudgeStepButton(delta = 10, onNudge = onNudge)
+                        if (activeHandle == RamanCalHandle2D.Y_MAX && onNudge2D != null) {
+                            RamanNudgeStepButton(delta = -10, labelOverride = "↓10", onNudge = { onNudge2D(0, 10) })
+                            RamanNudgeStepButton(delta = -1, labelOverride = "↓1", onNudge = { onNudge2D(0, 1) })
+                            RamanNudgeStepButton(delta = 1, labelOverride = "↑1", onNudge = { onNudge2D(0, -1) })
+                            RamanNudgeStepButton(delta = 10, labelOverride = "↑10", onNudge = { onNudge2D(0, -10) })
+                        } else {
+                            RamanNudgeStepButton(delta = -10, onNudge = onNudge)
+                            RamanNudgeStepButton(delta = -1, onNudge = onNudge)
+                            RamanNudgeStepButton(delta = 1, onNudge = onNudge)
+                            RamanNudgeStepButton(delta = 10, onNudge = onNudge)
+                        }
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (selectedPin == CalibrationPinType.MID) {
+                        if (activeHandle == RamanCalHandle2D.SPLIT) {
                             IconButton(
                                 onClick = onDeleteSplitPin,
                                 modifier = Modifier.testTag("raman_delete_split_pin_button")
@@ -299,9 +331,10 @@ fun RamanCalibrationFineTuningBar(
 @Composable
 private fun RamanNudgeStepButton(
     delta: Int,
+    labelOverride: String? = null,
     onNudge: (delta: Int) -> Unit
 ) {
-    val label = if (delta > 0) "+$delta" else "$delta"
+    val label = labelOverride ?: if (delta > 0) "+$delta" else "$delta"
     Surface(
         onClick = { onNudge(delta) },
         shape = RoundedCornerShape(8.dp),

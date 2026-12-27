@@ -106,7 +106,7 @@ fun TafelTab(
 
     var inputMode by remember { mutableStateOf(TafelInputMode.TABLE_CSV) }
     var plotType by remember { mutableStateOf(TafelPlotType.TAFEL_E_VS_LOGJ) }
-    var toolMode by remember { mutableStateOf(TafelToolMode.PICK_POINTS) }
+    var toolMode by remember { mutableStateOf(TafelToolMode.TRACE) }
     var currentUnit by remember { mutableStateOf(TafelCurrentUnit.MA_CM2) }
     var eEqText by remember { mutableStateOf("0.00") }
 
@@ -114,6 +114,7 @@ fun TafelTab(
     var tafelBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var calibration by remember { mutableStateOf(TafelSampleGenerator.sampleCalibration()) }
     var pickedNormPts by remember { mutableStateOf<List<CvNormPoint>>(emptyList()) }
+    var undoStack by remember { mutableStateOf<List<List<CvNormPoint>>>(emptyList()) }
     val viewport = rememberCvViewportState()
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var isZoomLocked by remember { mutableStateOf(false) }
@@ -162,8 +163,16 @@ fun TafelTab(
 
     val analysis = remember(inputMode, plotType, pickedNormPts, calibration, tableRows, currentUnit, eEqV, ewVal, rhoVal) {
         val rawPairs: List<Pair<Double, Double>> = if (inputMode == TafelInputMode.DIGITIZE_IMAGE) {
-            pickedNormPts.mapNotNull { norm ->
-                val d = calibration.normToData(norm) ?: return@mapNotNull null
+            val sampled = if (pickedNormPts.size >= 3) {
+                VoltammetrySplineEngine.sampleMonotoneCurveData(
+                    nodes = pickedNormPts,
+                    calibration = calibration,
+                    targetSampleCount = 60
+                )
+            } else {
+                pickedNormPts.mapNotNull { calibration.normToData(it) }
+            }
+            sampled.map { d ->
                 if (plotType == TafelPlotType.TAFEL_E_VS_LOGJ) {
                     // x = log10(|j| mA/cm²), y = E or η (V)
                     val jMa = 10.0.pow(d.e)
@@ -283,10 +292,11 @@ fun TafelTab(
                                 onClick = {
                                     tafelBitmap = TafelSampleGenerator.generateSampleTafelBitmap()
                                     calibration = TafelSampleGenerator.sampleCalibration()
+                                    undoStack = (undoStack + listOf(pickedNormPts)).takeLast(20)
                                     pickedNormPts = TafelSampleGenerator.sampleNormPoints()
                                     plotType = TafelPlotType.TAFEL_E_VS_LOGJ
                                     eEqText = "0.00"
-                                    toolMode = TafelToolMode.PICK_POINTS
+                                    toolMode = TafelToolMode.ADJUST
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
@@ -305,10 +315,13 @@ fun TafelTab(
                                 Text("Import Image")
                             }
                             OutlinedButton(
-                                onClick = { pickedNormPts = emptyList() },
+                                onClick = {
+                                    if (pickedNormPts.isNotEmpty()) undoStack = (undoStack + listOf(pickedNormPts)).takeLast(20)
+                                    pickedNormPts = emptyList()
+                                },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {
-                                Text("Clear Pts")
+                                Text("Clear")
                             }
                             OutlinedButton(
                                 onClick = { calibration = TafelSampleGenerator.sampleCalibration() },
@@ -361,9 +374,14 @@ fun TafelTab(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            val badge = when (toolMode) {
+                                TafelToolMode.CALIBRATE -> "Calibrate"
+                                TafelToolMode.TRACE -> "Trace"
+                                TafelToolMode.ADJUST -> "Adjust · ${pickedNormPts.size} nodes"
+                            }
                             Surface(color = ScienceTeal.copy(alpha = 0.12f), shape = RoundedCornerShape(8.dp)) {
                                 Text(
-                                    text = "${toolMode.label} (${pickedNormPts.size} pts)",
+                                    text = badge,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = ScienceTeal,
@@ -372,10 +390,17 @@ fun TafelTab(
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(
-                                    onClick = { if (pickedNormPts.isNotEmpty()) pickedNormPts = pickedNormPts.dropLast(1) },
-                                    enabled = pickedNormPts.isNotEmpty()
+                                    onClick = {
+                                        if (undoStack.isNotEmpty()) {
+                                            pickedNormPts = undoStack.last()
+                                            undoStack = undoStack.dropLast(1)
+                                        } else if (pickedNormPts.isNotEmpty()) {
+                                            pickedNormPts = pickedNormPts.dropLast(1)
+                                        }
+                                    },
+                                    enabled = undoStack.isNotEmpty() || pickedNormPts.isNotEmpty()
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo point")
+                                    Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = "Undo curve edit")
                                 }
                                 IconButton(onClick = { viewport.zoomBy(1f / 1.35f, canvasSize) }) {
                                     Icon(Icons.Default.Remove, contentDescription = "Zoom out")
@@ -413,10 +438,41 @@ fun TafelTab(
                                     CvCalibrationCorner.Y_MAX -> calibration.copy(yMax = norm)
                                 }
                             },
-                            onAddPoint = { pickedNormPts = pickedNormPts + it },
+                            onBeginUndoSnapshot = {
+                                undoStack = (undoStack + listOf(pickedNormPts)).takeLast(20)
+                            },
+                            onCommitTraceStroke = { rawStroke ->
+                                val simplified = VoltammetrySplineEngine.simplifyMonotoneCurve(
+                                    rawPoints = rawStroke,
+                                    calibration = calibration,
+                                    targetMinNodes = 10,
+                                    targetMaxNodes = 22
+                                )
+                                if (simplified.size >= 2) {
+                                    undoStack = (undoStack + listOf(pickedNormPts)).takeLast(20)
+                                    pickedNormPts = simplified
+                                }
+                            },
                             onMovePoint = { idx, norm ->
                                 pickedNormPts = pickedNormPts.mapIndexed { i, p -> if (i == idx) norm else p }
+                            },
+                            onInsertPointOnCurve = { tapNorm ->
+                                val pt = VoltammetrySplineEngine.findOpenCurveInsertion(tapNorm, pickedNormPts)
+                                if (pt != null) {
+                                    undoStack = (undoStack + listOf(pickedNormPts)).takeLast(20)
+                                    pickedNormPts = (pickedNormPts + pt).sortedBy { it.u }
+                                    true
+                                } else false
                             }
+                        )
+                        Text(
+                            text = when (toolMode) {
+                                TafelToolMode.CALIBRATE -> "Drag Origin, X Max, and Y Max crosshairs onto the plot corners."
+                                TafelToolMode.TRACE -> "Drag smoothly along the linear Tafel region — auto-simplifies into clean spline nodes."
+                                TafelToolMode.ADJUST -> "Drag hollow nodes to bend the monotone spline, or tap a curve segment to insert a node."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }

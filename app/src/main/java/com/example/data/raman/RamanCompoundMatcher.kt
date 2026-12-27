@@ -68,7 +68,8 @@ data class RamanPeakComparisonRow(
     val refShift: Float,
     val refIntensity: Float,
     val userShift: Float?,
-    val deltaShift: Float?
+    val deltaShift: Float?,
+    val userIntensityPct: Float? = null
 ) {
     val isMatched: Boolean get() = userShift != null
     val isMajor: Boolean get() = refIntensity >= RamanCompoundMatcher.MAJOR_PEAK_INTENSITY_THRESHOLD
@@ -97,6 +98,7 @@ object RamanCompoundMatcher {
     const val MID_SHIFT_WEIGHT = 1.15
     const val HIGH_CH_WEIGHT = 1.0
     const val MAJOR_PEAK_INTENSITY_THRESHOLD = 30f
+    const val MAJOR_REF_INTENSITY_2D_THRESHOLD = 40f
     const val USER_COVERAGE_WEIGHT = 0.72
     const val REF_RECALL_WEIGHT = 0.28
     const val MAX_RESULTS = 40
@@ -470,21 +472,51 @@ object RamanCompoundMatcher {
         maxShift: Float = 3500f,
         domainFilter: RamanDomainFilter = RamanDomainFilter.ALL,
         regionMode: RamanRegionMode = RamanRegionMode.FULL_SPECTRUM,
-        maxResults: Int = MAX_RESULTS
+        maxResults: Int = MAX_RESULTS,
+        userPinIntensities: List<Float>? = null
     ): List<RamanMatchResult> {
         if (library.isEmpty() || userPinShifts.isEmpty()) return emptyList()
 
+        val useIntensities = userPinIntensities != null && userPinIntensities.size == userPinShifts.size
         val tol = toleranceCm.coerceAtLeast(1f)
-        val sigma = 0.55 * tol
+        val sigma = if (useIntensities) 0.45 * tol else 0.55 * tol
         val twoSigmaSq = 2.0 * sigma * sigma
         val lo = minOf(minShift, maxShift)
         val hi = maxOf(minShift, maxShift)
 
-        val activeUserPins = userPinShifts.filter { isInActiveRegion(it, regionMode) }
-        if (activeUserPins.isEmpty()) return emptyList()
+        val activeIndices = ArrayList<Int>(userPinShifts.size)
+        for (i in userPinShifts.indices) {
+            if (isInActiveRegion(userPinShifts[i], regionMode)) {
+                activeIndices.add(i)
+            }
+        }
+        if (activeIndices.isEmpty()) return emptyList()
+
+        val activeUserPins = activeIndices.map { userPinShifts[it] }
+
+        // Normalize active user intensities to I_max = 100% when 2D intensities are supplied.
+        val activeUserNormInt: FloatArray? = if (useIntensities) {
+            val raw = FloatArray(activeIndices.size) { i ->
+                val v = userPinIntensities!![activeIndices[i]]
+                if (v.isFinite()) v.coerceAtLeast(0f) else 0f
+            }
+            val maxU = raw.maxOrNull() ?: 0f
+            if (maxU > 1e-4f) {
+                FloatArray(raw.size) { i -> ((raw[i] / maxU) * 100f).coerceIn(0f, 100f) }
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        val scoringWith2D = activeUserNormInt != null
 
         val userWeights = DoubleArray(activeUserPins.size) { i ->
-            regionWeight(activeUserPins[i], regionMode)
+            if (scoringWith2D) {
+                0.25 + 0.75 * (activeUserNormInt!![i].toDouble() / 100.0)
+            } else {
+                regionWeight(activeUserPins[i], regionMode)
+            }
         }
         val totalUserWeight = userWeights.sum()
         if (totalUserWeight <= 0.0) return emptyList()
@@ -497,12 +529,32 @@ object RamanCompoundMatcher {
             if (allPeaks.isEmpty()) continue
 
             val activeRefIndices = ArrayList<Int>(allPeaks.size)
+            var maxRefInBounds = 0f
             for (r in allPeaks.indices) {
-                if (isInActiveRegion(allPeaks[r].shift, regionMode)) {
+                val p = allPeaks[r]
+                if (isInActiveRegion(p.shift, regionMode)) {
                     activeRefIndices.add(r)
+                    if (p.shift in lo..hi && p.intensity.isFinite() && p.intensity > maxRefInBounds) {
+                        maxRefInBounds = p.intensity
+                    }
                 }
             }
             if (activeRefIndices.isEmpty()) continue
+
+            // Normalize reference peaks inside [lo, hi] & active region to 100%.
+            val normRefInts = if (scoringWith2D) {
+                val denom = if (maxRefInBounds > 1e-4f) {
+                    maxRefInBounds
+                } else {
+                    activeRefIndices.maxOf { allPeaks[it].intensity }.coerceAtLeast(1e-4f)
+                }
+                FloatArray(activeRefIndices.size) { rPos ->
+                    val rawR = allPeaks[activeRefIndices[rPos]].intensity
+                    ((rawR.coerceAtLeast(0f) / denom) * 100f).coerceIn(0f, 100f)
+                }
+            } else {
+                null
+            }
 
             val pairs = ArrayList<CandidatePair>()
             for (u in activeUserPins.indices) {
@@ -519,7 +571,19 @@ object RamanCompoundMatcher {
             if (pairs.isEmpty()) continue
 
             if (pairs.size > 1) {
-                pairs.sortBy { it.delta }
+                if (scoringWith2D) {
+                    val uNorm = activeUserNormInt!!
+                    val rNorm = normRefInts!!
+                    pairs.sortWith(
+                        compareByDescending<CandidatePair> { p ->
+                            val pos = exp(-(p.delta.toDouble() * p.delta.toDouble()) / twoSigmaSq)
+                            val inten = 1.0 - 0.55 * (abs(uNorm[p.userIndex] - rNorm[p.refIndex]).toDouble() / 100.0)
+                            pos * inten
+                        }.thenBy { it.delta }
+                    )
+                } else {
+                    pairs.sortBy { it.delta }
+                }
             }
 
             val userMatched = BooleanArray(activeUserPins.size)
@@ -531,16 +595,31 @@ object RamanCompoundMatcher {
             var weightedUserScoreSum = 0.0
             var matchedCount = 0
             var sumAbsDelta = 0f
+            var cosDot = 0.0
+            var cosNormU = 0.0
+            var cosNormR = 0.0
 
             for (pair in pairs) {
                 if (userMatched[pair.userIndex] || refMatched[pair.refIndex]) continue
                 userMatched[pair.userIndex] = true
                 refMatched[pair.refIndex] = true
 
-                val closeness = exp(-(pair.delta.toDouble() * pair.delta.toDouble()) / twoSigmaSq)
-                weightedUserScoreSum += userWeights[pair.userIndex] * closeness
+                val posScore = exp(-(pair.delta.toDouble() * pair.delta.toDouble()) / twoSigmaSq)
+                val pairScore = if (scoringWith2D) {
+                    val uI = activeUserNormInt!![pair.userIndex].toDouble()
+                    val rI = normRefInts!![pair.refIndex].toDouble()
+                    val intScore = (1.0 - 0.55 * (abs(uI - rI) / 100.0)).coerceIn(0.0, 1.0)
+                    cosDot += uI * rI
+                    cosNormU += uI * uI
+                    cosNormR += rI * rI
+                    posScore * intScore
+                } else {
+                    posScore
+                }
+
+                weightedUserScoreSum += userWeights[pair.userIndex] * pairScore
                 matchedRefToUser[pair.refIndex] = pair.userIndex
-                matchedRefCloseness[pair.refIndex] = closeness
+                matchedRefCloseness[pair.refIndex] = pairScore
                 matchedRefDelta[pair.refIndex] = pair.signedDelta
                 matchedCount++
                 sumAbsDelta += pair.delta
@@ -552,11 +631,13 @@ object RamanCompoundMatcher {
 
             var majorRefWeightSum = 0.0
             var matchedMajorRefWeightSum = 0.0
+            val majorThreshold = if (scoringWith2D) MAJOR_REF_INTENSITY_2D_THRESHOLD else MAJOR_PEAK_INTENSITY_THRESHOLD
             for (rPos in activeRefIndices.indices) {
                 val refPeak = allPeaks[activeRefIndices[rPos]]
                 val inBounds = refPeak.shift in lo..hi
-                if (inBounds && refPeak.intensity >= MAJOR_PEAK_INTENSITY_THRESHOLD) {
-                    val w = refPeak.intensity.toDouble()
+                val effectiveInt = if (scoringWith2D) normRefInts!![rPos] else refPeak.intensity
+                if (inBounds && effectiveInt >= majorThreshold) {
+                    val w = effectiveInt.toDouble()
                     majorRefWeightSum += w
                     if (refMatched[rPos]) {
                         matchedMajorRefWeightSum += w * matchedRefCloseness[rPos]
@@ -570,7 +651,16 @@ object RamanCompoundMatcher {
                 userCoverage
             }
 
-            val rawScore = (USER_COVERAGE_WEIGHT * userCoverage + REF_RECALL_WEIGHT * refMajorRecall) * 100.0
+            val rawScore = if (scoringWith2D) {
+                val intensityCosineSim = if (cosNormU > 1e-8 && cosNormR > 1e-8) {
+                    (cosDot / (sqrt(cosNormU) * sqrt(cosNormR))).coerceIn(0.0, 1.0)
+                } else {
+                    0.0
+                }
+                (0.55 * userCoverage + 0.25 * refMajorRecall + 0.20 * intensityCosineSim) * 100.0
+            } else {
+                (USER_COVERAGE_WEIGHT * userCoverage + REF_RECALL_WEIGHT * refMajorRecall) * 100.0
+            }
             val scorePct = rawScore.roundToInt().coerceIn(0, 100)
             if (scorePct <= 0) continue
 
@@ -582,9 +672,10 @@ object RamanCompoundMatcher {
                 rows.add(
                     RamanPeakComparisonRow(
                         refShift = refPeak.shift,
-                        refIntensity = refPeak.intensity,
+                        refIntensity = if (scoringWith2D) normRefInts!![rPos] else refPeak.intensity,
                         userShift = if (uIdx >= 0) activeUserPins[uIdx] else null,
-                        deltaShift = if (uIdx >= 0) matchedRefDelta[rPos] else null
+                        deltaShift = if (uIdx >= 0) matchedRefDelta[rPos] else null,
+                        userIntensityPct = if (scoringWith2D && uIdx >= 0) activeUserNormInt!![uIdx] else null
                     )
                 )
             }

@@ -21,7 +21,7 @@ enum class CvScanType(val shortLabel: String) {
 
 enum class CvToolMode(val label: String) {
     CALIBRATE("Calibrate"),
-    TRACE_LOOP("Trace Loop"),
+    TRACE_LOOP("Trace"),
     ADJUST("Adjust"),
     PEAKS("Peaks (Epa/Epc)")
 }
@@ -300,8 +300,12 @@ object VoltammetryMathEngine {
 
         val revLabel = revStatus?.label
 
-        // Closed-loop integral (∮ I dE) in calibrated units & SI units
-        val traceData = profile.traceNodes.mapNotNull { cal.normToData(it.point) }
+        // Closed-loop integral (∮ I dE) from ~240 closed centripetal Catmull–Rom samples (exact vertices for 3–5 node boxes)
+        val traceData = VoltammetrySplineEngine.sampleClosedLoopDataPoints(
+            nodes = profile.traceNodes,
+            calibration = cal,
+            targetSampleCount = 240
+        )
         val loopAreaRaw = computeClosedLoopArea(traceData)
         val deltaVVolts = if (traceData.size >= 3) {
             val eVals = traceData.map { potentialToVolts(it.e, potUnit) }

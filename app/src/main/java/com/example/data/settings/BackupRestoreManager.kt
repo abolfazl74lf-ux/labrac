@@ -117,7 +117,6 @@ class BackupRestoreManager(private val context: Context) {
      */
     suspend fun exportBackupToUri(
         destinationUri: Uri,
-        includeApiKeys: Boolean,
         onStatusChange: (BackupRestoreStatus) -> Unit
     ) = withContext(Dispatchers.IO) {
         try {
@@ -125,7 +124,7 @@ class BackupRestoreManager(private val context: Context) {
             val roomExport = buildRoomDatabaseExport()
 
             onStatusChange(BackupRestoreStatus.InProgress("Exporting app preferences & calibrations...", 0.35f))
-            val prefsExport = buildPreferencesExport(includeApiKeys = includeApiKeys)
+            val prefsExport = buildPreferencesExport()
             val totalPrefKeys = (prefsExport.sharedPreferences?.values?.sumOf { it.size } ?: 0) +
                 (prefsExport.dataStorePreferences?.values?.sumOf { it.size } ?: 0)
 
@@ -161,7 +160,7 @@ class BackupRestoreManager(private val context: Context) {
                 appVersionName = BuildConfig.VERSION_NAME,
                 exportTimestamp = System.currentTimeMillis(),
                 exportDateIso = isoFormat.format(Date()),
-                includedApiKeys = includeApiKeys,
+                includedApiKeys = false,
                 deviceFilesDirPath = appContext.filesDir.absolutePath,
                 summary = summary
             )
@@ -349,9 +348,6 @@ class BackupRestoreManager(private val context: Context) {
 
             // Refresh live repositories so UI reflects restored state immediately
             ThemePreferencesRepository.getInstance(appContext).reloadFromPreferences()
-            runCatching {
-                com.example.data.ai.AiKeyVaultRepository.getInstance(appContext).reloadFromPreferences()
-            }
 
             val finalSummary = BackupSummary(
                 labNotesCount = restoredRoomCounts.labNotes,
@@ -648,7 +644,7 @@ class BackupRestoreManager(private val context: Context) {
     // Preferences & DataStore Export / Restore Helpers
     // =========================================================================
 
-    private suspend fun buildPreferencesExport(includeApiKeys: Boolean): AppPreferencesExportDto {
+    private suspend fun buildPreferencesExport(): AppPreferencesExportDto {
         val sharedPrefsMap = mutableMapOf<String, Map<String, PreferenceEntryDto>>()
 
         val sharedPrefsDir = File(appContext.applicationInfo.dataDir, "shared_prefs")
@@ -659,7 +655,8 @@ class BackupRestoreManager(private val context: Context) {
                 ?.forEach { file ->
                     val name = file.nameWithoutExtension
                     if (!name.startsWith("com.google.firebase.appcheck") &&
-                        !name.startsWith("WebViewChromiumPrefs")
+                        !name.startsWith("WebViewChromiumPrefs") &&
+                        !isLegacyAiPreferencesName(name)
                     ) {
                         add(name)
                     }
@@ -667,17 +664,14 @@ class BackupRestoreManager(private val context: Context) {
         }
 
         for (prefName in discoveredNames) {
+            if (isLegacyAiPreferencesName(prefName)) continue
             val sp = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE)
             val allEntries = sp.all
             if (allEntries.isEmpty()) continue
 
             val serializedEntries = mutableMapOf<String, PreferenceEntryDto>()
             for ((key, rawValue) in allEntries) {
-                if (rawValue == null) continue
-                // Filter out AI API Keys unless user explicitly opted in
-                if (!includeApiKeys && prefName == "labcalc_ai_vault" && key.startsWith("vault_key_")) {
-                    continue
-                }
+                if (rawValue == null || isLegacyAiKey(key)) continue
                 toPreferenceEntryDto(rawValue)?.let { serializedEntries[key] = it }
             }
             if (serializedEntries.isNotEmpty()) {
@@ -729,11 +723,15 @@ class BackupRestoreManager(private val context: Context) {
         var count = 0
 
         dto.sharedPreferences?.forEach { (prefName, entries) ->
-            if (prefName.startsWith("com.google.firebase.appcheck")) return@forEach
+            if (prefName.startsWith("com.google.firebase.appcheck") ||
+                isLegacyAiPreferencesName(prefName)
+            ) {
+                return@forEach
+            }
             val sp = appContext.getSharedPreferences(prefName, Context.MODE_PRIVATE)
             val editor = sp.edit()
             entries.forEach { (key, entryDto) ->
-                if (applyEntryToSharedPreferences(editor, key, entryDto)) {
+                if (!isLegacyAiKey(key) && applyEntryToSharedPreferences(editor, key, entryDto)) {
                     count++
                 }
             }
@@ -1012,10 +1010,17 @@ class BackupRestoreManager(private val context: Context) {
     companion object {
         const val CURRENT_BACKUP_SCHEMA_VERSION = 1
 
+        private fun isLegacyAiPreferencesName(prefName: String): Boolean {
+            return prefName == "labcalc_ai_vault"
+        }
+
+        private fun isLegacyAiKey(key: String): Boolean {
+            return key.startsWith("vault_key_")
+        }
+
         private val KNOWN_SHARED_PREFS_NAMES = listOf(
             ThemePreferencesRepository.SHARED_PREFS_NAME,
             TargetPhAdjusterViewModel.PREFS_NAME,
-            "labcalc_ai_vault",
             "lab_calc_sheets_prefs",
             "calibration_sessions_prefs",
             "ph_strip_profiles_prefs",

@@ -105,7 +105,9 @@ fun CvDigitizerTab(
     onUpdateAxisBound: (CvAxisBoundField, Double) -> Unit,
     onSelectCorner: (CvCalibrationCorner?) -> Unit,
     onUpdateCorner: (CvCalibrationCorner, CvNormPoint, Boolean) -> Unit,
-    onAddTraceVertex: (CvNormPoint) -> Unit,
+    onBeginTraceUndo: () -> Unit,
+    onCommitTraceStroke: (List<CvNormPoint>) -> Unit,
+    onInsertTraceNode: (Int, CvNormPoint) -> Boolean,
     onSelectNode: (String?) -> Unit,
     onMoveTraceNode: (String, CvNormPoint, Boolean) -> Unit,
     onUndoLastTraceNode: () -> Unit,
@@ -360,12 +362,18 @@ fun CvDigitizerTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val toolbarBadge = when (uiState.toolMode) {
+                            CvToolMode.CALIBRATE -> "Calibrate"
+                            CvToolMode.TRACE_LOOP -> "Trace"
+                            CvToolMode.ADJUST -> "Adjust · ${profile.traceNodes.size} nodes"
+                            CvToolMode.PEAKS -> "Peaks"
+                        }
                         Surface(
                             color = PrimaryPurple.copy(alpha = 0.12f),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = uiState.toolMode.label,
+                                text = toolbarBadge,
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.Bold,
                                 color = PrimaryPurple,
@@ -435,7 +443,9 @@ fun CvDigitizerTab(
                         onCanvasSizeChanged = { canvasSize = it },
                         onSelectCorner = onSelectCorner,
                         onUpdateCorner = onUpdateCorner,
-                        onAddTraceVertex = onAddTraceVertex,
+                        onBeginTraceUndo = onBeginTraceUndo,
+                        onCommitTraceStroke = onCommitTraceStroke,
+                        onInsertTraceNode = onInsertTraceNode,
                         onSelectNode = onSelectNode,
                         onMoveTraceNode = onMoveTraceNode,
                         onPlacePeakPin = onPlacePeakPin,
@@ -446,8 +456,8 @@ fun CvDigitizerTab(
                     Text(
                         text = when (uiState.toolMode) {
                             CvToolMode.CALIBRATE -> "Drag Origin, E Max, and I Max crosshairs onto the plot corners. Pinch to zoom up to 6×."
-                            CvToolMode.TRACE_LOOP -> "Tap along the CV forward and reverse curve to close the loop (${profile.traceNodes.size} vertices)."
-                            CvToolMode.ADJUST -> "Drag individual loop nodes to refine curve alignment. Use Undo to remove the last vertex."
+                            CvToolMode.TRACE_LOOP -> "Drag continuously around the closed CV loop — auto-closes and simplifies to 18–32 smooth nodes."
+                            CvToolMode.ADJUST -> "Drag hollow nodes to reshape the closed spline, or tap a segment to insert a node."
                             CvToolMode.PEAKS -> "Tap or drag ${uiState.activePeakKind.fullLabel} on the plot. Add BL-a / BL-c for baseline-corrected Ip."
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -913,9 +923,10 @@ private fun LoopAreaCapacitanceCard(
                     )
                     Text(
                         text = if (hasLoop) {
-                            "Shoelace polygon · ${profile.traceNodes.size} vertices · ΔV = ${metrics.deltaVVolts?.let { VoltammetryMathEngine.formatCompact(it, 2) } ?: "—"} V"
+                            val labelPrefix = if (profile.traceNodes.size >= 6) "Closed spline (240 pts)" else "Polygon"
+                            "$labelPrefix · ${profile.traceNodes.size} nodes · ΔV = ${metrics.deltaVVolts?.let { VoltammetryMathEngine.formatCompact(it, 2) } ?: "—"} V"
                         } else {
-                            "Trace ≥ 3 points or paste CSV to compute charge & Cs"
+                            "Trace closed CV loop or paste CSV to compute charge & Cs"
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

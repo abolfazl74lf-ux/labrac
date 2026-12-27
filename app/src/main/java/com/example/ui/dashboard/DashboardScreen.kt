@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.HourglassBottom
+import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.*
@@ -544,7 +545,8 @@ data class Category(
     val calculators: List<CalculatorItem>,
     val subtitle: String? = null,
     val badge: String? = null,
-    val gradientColors: List<Color>? = null
+    val gradientColors: List<Color>? = null,
+    val countLabel: String? = null
 )
 data class CalculatorItem(
     val name: String,
@@ -559,44 +561,15 @@ data class CalculatorItem(
 
 val categories = listOf(
     Category(
-        id = "ai_assistant",
-        name = "AI Assistant",
-        subtitle = "Next-Gen Voice & Prediction Tools",
-        badge = "AI Powered",
-        icon = Icons.Default.AutoAwesome,
+        id = "education",
+        name = "Education",
+        subtitle = "Lab Tutorials, Instrument & App Guides",
+        badge = "Video Guides",
+        icon = Icons.Outlined.PlayCircleOutline,
         color = Color(0xFFEDE7F6),
         gradientColors = listOf(Color(0xFF6366F1), Color(0xFF9333EA)),
-        calculators = listOf(
-            CalculatorItem(
-                name = "Voice Lab Copilot",
-                route = "voice-lab-copilot",
-                icon = Icons.Default.Mic,
-                subtitle = "Hands-free voice note logger & calculator controller",
-                badge = "Active",
-                id = "voice-lab-copilot",
-                status = "active"
-            ),
-            CalculatorItem(
-                name = "Reaction Path Predictor",
-                route = "reaction-ai-predictor",
-                icon = Icons.Default.Psychology,
-                subtitle = "Predict organic reaction pathways & retrosynthesis",
-                badge = "Coming Soon",
-                id = "reaction-ai-predictor",
-                isComingSoon = true,
-                status = "coming_soon"
-            ),
-            CalculatorItem(
-                name = "Spectra Auto-Interpreter (IR/NMR)",
-                route = "spectra-vision-analyzer",
-                icon = Icons.Default.Analytics,
-                subtitle = "Multimodal AI spectrum interpretation & peak assignment",
-                badge = "Vision AI",
-                id = "spectra-vision-analyzer",
-                isComingSoon = false,
-                status = "ready"
-            )
-        )
+        countLabel = "${com.example.ui.education.EducationCatalog.videos.size} Videos",
+        calculators = emptyList()
     ),
     Category(
         id = "solutions",
@@ -1288,7 +1261,13 @@ fun DashboardScreen(
                 items(categories) { category ->
                     CategoryCard(
                         category = category,
-                        onClick = { onNavigateToCategory(category.id) }
+                        onClick = {
+                            if (category.id == "education") {
+                                onNavigateToCalculator("education")
+                            } else {
+                                onNavigateToCategory(category.id)
+                            }
+                        }
                     )
                 }
             }
@@ -1499,10 +1478,11 @@ fun CategoryCard(category: Category, onClick: () -> Unit) {
                     )
                 }
                 Text(
-                    text = "${category.calculators.size} Tools",
+                    text = category.countLabel ?: "${category.calculators.size} Tools",
                     fontSize = 11.sp,
                     color = contentTextColor.copy(alpha = 0.75f),
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum")
                 )
             }
         }
@@ -1520,9 +1500,6 @@ fun CategoryListScreen(
     val category = categories.find {
         it.id.equals(categoryName, ignoreCase = true) ||
         it.name.equals(categoryName, ignoreCase = true) ||
-        (categoryName == "ai_assistant" && (it.id == "ai_assistant" || it.name == "AI Assistant")) ||
-        (categoryName == "ai-assistant" && (it.id == "ai_assistant" || it.name == "AI Assistant")) ||
-        (categoryName == "AI Assistant" && (it.id == "ai_assistant" || it.name == "AI Assistant")) ||
         (categoryName == "stoichiometry" && (it.id == "reactions" || it.name == "Reactions & Stoichiometry")) ||
         (categoryName == "Chemical Reactions" && (it.id == "reactions" || it.name == "Reactions & Stoichiometry")) ||
         (categoryName == "wellness" && (it.id == "wellness" || it.name == "Lab Wellness & Focus")) ||
@@ -1535,9 +1512,6 @@ fun CategoryListScreen(
     }
     val favorites by dashboardViewModel.favorites.collectAsStateWithLifecycle()
     val isWellnessCategory = category?.id == "wellness" || category?.name?.contains("Wellness", ignoreCase = true) == true
-    val isAiCategory = category?.id == "ai_assistant" || category?.name?.contains("AI Assistant", ignoreCase = true) == true
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val activeAiProvider by com.example.data.ai.AiKeyVaultRepository.getInstance(context).activeProvider.collectAsStateWithLifecycle()
     val activeTimelineSession by com.example.ui.wellness.timeline.LabTimelineSessionManager.activeSession.collectAsStateWithLifecycle()
     val activeTimelineSeconds by com.example.ui.wellness.timeline.LabTimelineSessionManager.elapsedSeconds.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -1599,37 +1573,6 @@ fun CategoryListScreen(
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
-                },
-                actions = {
-                    if (isAiCategory) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = Color(0xFF6366F1).copy(alpha = 0.12f),
-                            border = BorderStroke(1.dp, Color(0xFF6366F1).copy(alpha = 0.35f)),
-                            modifier = Modifier
-                                .padding(end = 8.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { onNavigate("ai_key_vault") }
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Key,
-                                    contentDescription = "API Keys",
-                                    tint = Color(0xFF6366F1),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "API Keys",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = Color(0xFF4F46E5)
-                                )
-                            }
-                        }
-                    }
                 }
             )
         },
@@ -1649,109 +1592,7 @@ fun CategoryListScreen(
                     ),
                 contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)
             ) {
-                if (isAiCategory) {
-                    item {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 6.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { onNavigate("ai_key_vault") },
-                            color = Color(0xFFF5F3FF),
-                            shape = RoundedCornerShape(14.dp),
-                            border = BorderStroke(1.dp, Color(0xFFDDD6FE)),
-                            tonalElevation = 1.dp
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(36.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color(0xFF6366F1)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            Icons.Default.Key,
-                                            contentDescription = "API Keys",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    Column {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text(
-                                                text = "API Key Vault",
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = Color(0xFF1E1B4B)
-                                            )
-                                            Spacer(Modifier.width(6.dp))
-                                            Surface(
-                                                shape = RoundedCornerShape(4.dp),
-                                                color = Color(0xFF10B981).copy(alpha = 0.15f)
-                                            ) {
-                                                val providerDisplayName = com.example.data.ai.AiProvidersRegistry.providers[activeAiProvider]?.name ?: activeAiProvider.name
-                                                Text(
-                                                    text = "Active: $providerDisplayName",
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                                    color = Color(0xFF047857),
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                )
-                                            }
-                                        }
-                                        Text(
-                                            text = "Configure Gemini, OpenAI, Claude, Grok, OpenRouter, Groq",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                            color = Color(0xFF6B7280),
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = Color(0xFF6366F1),
-                                    modifier = Modifier.clip(RoundedCornerShape(8.dp))
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = "Configure",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = Color.White
-                                        )
-                                        Icon(
-                                            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                            contentDescription = null,
-                                            tint = Color.White,
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                val displayCalculators = if (isAiCategory) {
-                    category.calculators.filter { it.route != "ai_key_vault" && it.id != "ai_key_vault" }
-                } else {
-                    category.calculators
-                }
-
-                items(displayCalculators) { calc ->
+                items(category.calculators) { calc ->
                     val isFavorite = favorites.contains(calc.route)
                     Row(
                         modifier = Modifier
@@ -1760,7 +1601,7 @@ fun CategoryListScreen(
                                 if (calc.isComingSoon) {
                                     scope.launch {
                                         snackbarHostState.showSnackbar(
-                                            "${calc.name} is coming soon in the next AI update!",
+                                            "${calc.name} is coming soon in a future update!",
                                             duration = SnackbarDuration.Short
                                         )
                                     }

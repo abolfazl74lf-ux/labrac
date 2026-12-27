@@ -15,13 +15,16 @@ import com.example.data.ir.FtirMatchSourceMode
 import com.example.data.ir.FtirParsedXySpectrum
 import com.example.data.ir.FtirReferenceCompound
 import com.example.data.ir.FtirRegionMode
+import com.example.data.ir.IrCalibration2D
 import com.example.data.ir.IrCalibrationAxis
 import com.example.data.ir.IrCalibrationEngine
+import com.example.data.ir.IrControlNode
 import com.example.data.ir.IrFunctionalGroup
 import com.example.data.ir.IrMarker
 import com.example.data.ir.IrPeakLookupRepository
 import com.example.data.ir.IrPeakMatch
 import com.example.data.ir.IrSampleSpectrumGenerator
+import com.example.data.ir.IrSplineEngine
 import com.example.data.ir.NormalizedPoint
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,6 +77,7 @@ class IrLookupViewModel @JvmOverloads constructor(
 
     // Per-marker Y positions and optional assignment notes (kept separate so shared IrMarker stays untouched)
     private val _markerYPositions = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val markerYPositions: StateFlow<Map<String, Float>> = _markerYPositions.asStateFlow()
     private val _markerNotes = MutableStateFlow<Map<String, String>>(emptyMap())
     val markerNotes: StateFlow<Map<String, String>> = _markerNotes.asStateFlow()
 
@@ -207,6 +211,10 @@ class IrLookupViewModel @JvmOverloads constructor(
     private data class MatchQueryInput(
         val sourceMode: FtirMatchSourceMode,
         val pinWavenumbers: List<Float>,
+        val pinIntensities: List<Float>,
+        val controlNodes: List<IrControlNode>,
+        val calibration: IrCalibrationAxis,
+        val calibration2D: IrCalibration2D,
         val parsedXy: FtirParsedXySpectrum?,
         val toleranceCm: Float,
         val minWn: Float,
@@ -220,14 +228,29 @@ class IrLookupViewModel @JvmOverloads constructor(
             val baseInputs = combine(
                 _digitizerUiState,
                 _calibration,
+                _markerYPositions,
                 _compoundRegionMode,
                 _loadedCompoundLibrary
-            ) { digitizer, cal, regionMode, lib ->
+            ) { digitizer, cal, yMap, regionMode, lib ->
                 val minWn = minOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
                 val maxWn = maxOf(cal.startAnchor.wavenumber, cal.endAnchor.wavenumber)
+                val cal2d = digitizer.calibration2D
+                val pinWns = digitizer.markers.map { it.wavenumber }
+                val pinInts = digitizer.markers.map { marker ->
+                    val tipY = yMap[marker.id] ?: cal.baselineYAt(marker.normalizedX)
+                    IrSplineEngine.calculateRelativeIntensity(
+                        point = NormalizedPoint(marker.normalizedX, tipY),
+                        axis = cal,
+                        cal2d = cal2d
+                    )
+                }
                 MatchQueryInput(
                     sourceMode = _matchSourceMode.value,
-                    pinWavenumbers = digitizer.markers.map { it.wavenumber },
+                    pinWavenumbers = pinWns,
+                    pinIntensities = pinInts,
+                    controlNodes = digitizer.controlNodes,
+                    calibration = cal,
+                    calibration2D = cal2d,
                     parsedXy = _parsedXySpectrum.value,
                     toleranceCm = digitizer.toleranceCm,
                     minWn = minWn,
@@ -246,6 +269,34 @@ class IrLookupViewModel @JvmOverloads constructor(
                 .distinctUntilChanged()
                 .collectLatest { input ->
                     when (input.sourceMode) {
+                        FtirMatchSourceMode.TRACED_CURVE_HQI -> {
+                            if (input.controlNodes.size < 6) {
+                                _compoundMatchResults.value = emptyList()
+                                _isMatchingCompounds.value = false
+                                return@collectLatest
+                            }
+                            _isMatchingCompounds.value = true
+                            delay(COMPOUND_MATCH_DEBOUNCE_MS)
+                            val results = withContext(Dispatchers.Default) {
+                                val sampled = IrSplineEngine.sampleCalibratedCurve(
+                                    nodes = input.controlNodes,
+                                    axis = input.calibration,
+                                    cal2d = input.calibration2D,
+                                    targetPointCount = 220
+                                )
+                                FtirCompoundMatcher.matchTracedCurve(
+                                    tracedPoints = sampled,
+                                    isTransmittance = input.calibration2D.isTransmittance,
+                                    yMaxVal = input.calibration2D.yMaxVal,
+                                    library = input.library.compounds,
+                                    regionMode = input.regionMode,
+                                    toleranceCm = maxOf(input.toleranceCm, 28f)
+                                )
+                            }
+                            _compoundMatchResults.value = results
+                            _isMatchingCompounds.value = false
+                        }
+
                         FtirMatchSourceMode.PHOTO_PINS -> {
                             if (input.pinWavenumbers.size < 2) {
                                 _compoundMatchResults.value = emptyList()
@@ -261,7 +312,8 @@ class IrLookupViewModel @JvmOverloads constructor(
                                     toleranceCm = input.toleranceCm,
                                     minWn = input.minWn,
                                     maxWn = input.maxWn,
-                                    regionMode = input.regionMode
+                                    regionMode = input.regionMode,
+                                    userPinIntensities = input.pinIntensities
                                 )
                             }
                             _compoundMatchResults.value = results
@@ -386,9 +438,11 @@ class IrLookupViewModel @JvmOverloads constructor(
         activeIsSampleChart = profile.isSampleChart
         activeImageFileName = profile.imageFileName
         val cal = profile.calibration.toAxis()
+        val cal2d = profile.calibration.toCalibration2D(profile.yAxisMode)
         val markers = profile.peaks.map { it.toMarker() }
         val yMap = profile.peaks.associate { it.id to it.normalizedY }
         val noteMap = profile.peaks.associate { it.id to it.assignmentNote }.filterValues { it.isNotBlank() }
+        val nodes = profile.controlNodes.map { it.toControlNode() }
 
         _spectrumBitmap.value = bitmap
         _calibration.value = cal
@@ -414,8 +468,19 @@ class IrLookupViewModel @JvmOverloads constructor(
             selectedCalibrationPin = null,
             hasUnanalyzedChanges = !autoAnalyze && markers.isNotEmpty(),
             isAnalyzing = false,
-            toleranceCm = profile.toleranceCm
+            toleranceCm = profile.toleranceCm,
+            controlNodes = nodes,
+            activeTraceStroke = emptyList(),
+            selectedNodeId = null,
+            calibration2D = cal2d
         )
+
+        // Auto-select best source mode: Traced Curve when >= 6 nodes exist, otherwise 2D Photo Pins
+        if (nodes.size >= 6) {
+            _matchSourceMode.value = FtirMatchSourceMode.TRACED_CURVE_HQI
+        } else if (_matchSourceMode.value == FtirMatchSourceMode.TRACED_CURVE_HQI) {
+            _matchSourceMode.value = FtirMatchSourceMode.PHOTO_PINS
+        }
     }
 
     private fun snapshotActiveProfile(): IrSpectrumProfile? {
@@ -423,18 +488,30 @@ class IrLookupViewModel @JvmOverloads constructor(
         val existing = _profiles.value.firstOrNull { it.id == id } ?: return null
         val yMap = _markerYPositions.value
         val noteMap = _markerNotes.value
-        val peakRecords = _digitizerUiState.value.markers.map { marker ->
+        val cal = _calibration.value
+        val state = _digitizerUiState.value
+        val cal2d = state.calibration2D
+        val peakRecords = state.markers.map { marker ->
+            val tipY = yMap[marker.id] ?: 0.5f
+            val relInt = IrSplineEngine.calculateRelativeIntensity(
+                point = NormalizedPoint(marker.normalizedX, tipY),
+                axis = cal,
+                cal2d = cal2d
+            )
             marker.toIrRecord(
-                normalizedY = yMap[marker.id] ?: 0.5f,
-                assignmentNote = noteMap[marker.id] ?: ""
+                normalizedY = tipY,
+                assignmentNote = noteMap[marker.id] ?: "",
+                relativeIntensity = relInt
             )
         }
         return existing.copy(
+            yAxisMode = cal2d.yAxisMode,
             imageFileName = activeImageFileName,
             isSampleChart = activeIsSampleChart,
-            calibration = _calibration.value.toIrRecord(),
+            calibration = cal.toIrRecord(cal2d),
             peaks = peakRecords,
-            toleranceCm = _digitizerUiState.value.toleranceCm,
+            controlNodes = state.controlNodes.map { it.toIrRecord() },
+            toleranceCm = state.toleranceCm,
             updatedAtMillis = System.currentTimeMillis()
         )
     }
@@ -741,10 +818,13 @@ class IrLookupViewModel @JvmOverloads constructor(
             ?: return
         val scoreLabel = if (matchHit != null) {
             val hqi = matchHit.hqiPct
-            if (hqi != null) {
-                String.format(Locale.US, "HQI %.1f%%", hqi)
-            } else {
-                "${matchHit.scorePct}%"
+            when {
+                hqi != null && matchHit.bestLagCm != null ->
+                    String.format(Locale.US, "%d%% (HQI %.0f%%)", matchHit.scorePct, hqi)
+                hqi != null ->
+                    String.format(Locale.US, "HQI %.1f%%", hqi)
+                else ->
+                    "${matchHit.scorePct}%"
             }
         } else {
             "Ref"
@@ -800,7 +880,7 @@ class IrLookupViewModel @JvmOverloads constructor(
                 appendLine("Spectrum: ${profile.title}")
             }
             appendLine("Mode: ${sourceMode.label}")
-            val regionDesc = if (sourceMode == FtirMatchSourceMode.RAW_XY_HQI) {
+            val regionDesc = if (sourceMode != FtirMatchSourceMode.PHOTO_PINS) {
                 when (regionMode) {
                     FtirRegionMode.FULL_FP_WEIGHTED -> "Full (500–3684 cm⁻¹)"
                     FtirRegionMode.FINGERPRINT_ONLY -> "Fingerprint (500–1508 cm⁻¹)"
@@ -813,7 +893,10 @@ class IrLookupViewModel @JvmOverloads constructor(
             appendLine("Search Window: ±${tol.roundToInt()} cm⁻¹")
             appendLine("Database: ${_compoundDbStatus.value}")
 
-            if (sourceMode == FtirMatchSourceMode.RAW_XY_HQI && xy != null) {
+            if (sourceMode == FtirMatchSourceMode.TRACED_CURVE_HQI) {
+                val nodes = _digitizerUiState.value.controlNodes.size
+                appendLine("Traced Curve Input: $nodes spline nodes (${_digitizerUiState.value.calibration2D.yAxisMode})")
+            } else if (sourceMode == FtirMatchSourceMode.RAW_XY_HQI && xy != null) {
                 val unitLabel = if (xy.detectedTransmittance) "Transmittance → Absorbance" else "Absorbance"
                 appendLine(
                     String.format(
@@ -839,9 +922,20 @@ class IrLookupViewModel @JvmOverloads constructor(
             } else {
                 appendLine("Top 5 Matched Compounds:")
                 results.take(5).forEachIndexed { idx, hit ->
-                    val scoreStr = hit.hqiPct?.let {
-                        String.format(Locale.US, "HQI %.1f%% (1st-deriv r)", it)
-                    } ?: "${hit.scorePct}% (${hit.matchedUserPeaks}/${hit.totalUserPeaks} pins · ${hit.matchedFingerprintCount} FP)"
+                    val scoreStr = when {
+                        hit.hqiPct != null && hit.bestLagCm != null ->
+                            String.format(
+                                Locale.US,
+                                "%d%% (HQI %.1f%% · lag %+d cm⁻¹)",
+                                hit.scorePct,
+                                hit.hqiPct,
+                                hit.bestLagCm
+                            )
+                        hit.hqiPct != null ->
+                            String.format(Locale.US, "HQI %.1f%% (1st-deriv r)", hit.hqiPct)
+                        else ->
+                            "${hit.scorePct}% (${hit.matchedUserPeaks}/${hit.totalUserPeaks} 2D pins · ${hit.matchedFingerprintCount} FP)"
+                    }
                     appendLine("  #${idx + 1} ${hit.compound.name} — $scoreStr")
                     appendLine("      ${hit.compound.category} · ${hit.compound.source}")
                 }
@@ -929,22 +1023,41 @@ class IrLookupViewModel @JvmOverloads constructor(
             calibration = cal
         )
         val initialMarkers = listOf(p1, p2, p3)
-        _markerYPositions.value = initialMarkers.associate { it.id to 0.50f }
+        // Approximate Acetophenone dip heights on generated chart (y=0.08 top/100%T, y=0.86 bottom/0%T)
+        val cal2d = IrCalibration2D.defaultForMode("%T", leftX = 0.08f, topY = 0.08f)
+        val yMap = mapOf(
+            p1.id to 0.77f, // Strong C=O dip
+            p2.id to 0.36f, // Ar-H stretch
+            p3.id to 0.33f  // Aliphatic CH3
+        )
+        val markersWithInt = initialMarkers.map { m ->
+            val relInt = IrSplineEngine.calculateRelativeIntensity(
+                point = NormalizedPoint(m.normalizedX, yMap[m.id] ?: 0.5f),
+                axis = cal,
+                cal2d = cal2d
+            )
+            m.copy(transmission = relInt)
+        }
+        _markerYPositions.value = yMap
         _markerNotes.value = emptyMap()
 
-        val initialMatches = repository.matchMarkers(initialMarkers, _digitizerUiState.value.toleranceCm)
+        val initialMatches = repository.matchMarkers(markersWithInt, _digitizerUiState.value.toleranceCm)
             .sortedByDescending { it.marker.wavenumber }
 
         _digitizerUiState.update { current ->
             current.copy(
-                markers = initialMarkers,
+                markers = markersWithInt,
                 peakMatches = initialMatches.map { m ->
                     m.copy(marker = m.marker.copy(isSelected = m.marker.id == p1.id))
                 },
                 selectedMarkerId = p1.id,
                 selectedPeakId = p1.id,
                 selectedCalibrationPin = null,
-                hasUnanalyzedChanges = false
+                hasUnanalyzedChanges = false,
+                controlNodes = emptyList(),
+                activeTraceStroke = emptyList(),
+                selectedNodeId = null,
+                calibration2D = cal2d
             )
         }
         persistActiveBitmapAsync(sample)
@@ -964,7 +1077,10 @@ class IrLookupViewModel @JvmOverloads constructor(
                 peakMatches = emptyList(),
                 selectedMarkerId = null,
                 selectedPeakId = null,
-                hasUnanalyzedChanges = false
+                hasUnanalyzedChanges = false,
+                controlNodes = emptyList(),
+                activeTraceStroke = emptyList(),
+                selectedNodeId = null
             )
         }
         store?.let { wsStore ->
@@ -1029,18 +1145,248 @@ class IrLookupViewModel @JvmOverloads constructor(
         if (markerFound) scheduleAutoSave()
     }
 
+    /**
+     * 2D peak pin drag updating BOTH wavenumber (X) and calibrated relative intensity (Y).
+     */
+    fun onMarkerDrag2D(markerId: String, newNormX: Float, newNormY: Float) {
+        val cal = _calibration.value
+        val cal2d = _digitizerUiState.value.calibration2D
+        val clampedX = newNormX.coerceIn(0f, 1f)
+        val clampedY = newNormY.coerceIn(0.02f, 0.97f)
+        val relInt = IrSplineEngine.calculateRelativeIntensity(
+            point = NormalizedPoint(clampedX, clampedY),
+            axis = cal,
+            cal2d = cal2d
+        )
+        _markerYPositions.update { it + (markerId to clampedY) }
+        var markerFound = false
+        _digitizerUiState.update { current ->
+            val updated = current.markers.map { marker ->
+                if (marker.id == markerId) {
+                    markerFound = true
+                    val wn = IrSplineEngine.calculateWavenumber2D(
+                        point = NormalizedPoint(clampedX, clampedY),
+                        axis = cal,
+                        cal2d = cal2d
+                    )
+                    marker.copy(
+                        normalizedX = clampedX,
+                        wavenumber = wn,
+                        transmission = relInt
+                    )
+                } else marker
+            }
+            if (markerFound) {
+                current.copy(markers = updated, hasUnanalyzedChanges = true)
+            } else current
+        }
+        if (markerFound) scheduleAutoSave()
+    }
+
     fun moveMarker(markerId: String, newNormalizedX: Float) {
         onMarkerDrag(markerId, newNormalizedX)
     }
 
+    // --- 2D Y-Axis Calibration, Freehand Trace & Spline Node Editing ---
+
+    fun setYAxisMode(mode: String) {
+        val normalized = if (mode == "Abs") "Abs" else "%T"
+        val cur = _digitizerUiState.value.calibration2D
+        if (cur.yAxisMode == normalized) return
+        val newCal2d = cur.copy(
+            yAxisMode = normalized,
+            yMin = 0f,
+            yMaxVal = if (normalized == "Abs") 2.0f else 100f
+        )
+        _digitizerUiState.update { it.copy(calibration2D = newCal2d) }
+        _activeProfileId.value?.let { activeId ->
+            _profiles.update { list ->
+                list.map { if (it.id == activeId) it.copy(yAxisMode = normalized) else it }
+            }
+        }
+        scheduleAutoSave()
+    }
+
+    fun updateCalibration2D(cal2d: IrCalibration2D) {
+        val safeYMax = if (cal2d.yMaxVal <= cal2d.yMin) cal2d.yMin + (if (cal2d.isTransmittance) 10f else 0.5f) else cal2d.yMaxVal
+        val cleaned = cal2d.copy(
+            yMaxVal = safeYMax,
+            yMaxAnchorX = cal2d.yMaxAnchorX.coerceIn(0.001f, 0.999f),
+            yMaxAnchorY = cal2d.yMaxAnchorY.coerceIn(0.01f, 0.95f)
+        )
+        _digitizerUiState.update { it.copy(calibration2D = cleaned) }
+        scheduleAutoSave()
+    }
+
+    fun startTraceStroke(point: NormalizedPoint) {
+        _digitizerUiState.update {
+            it.copy(
+                activeTraceStroke = listOf(point),
+                selectedNodeId = null
+            )
+        }
+    }
+
+    fun appendTraceStroke(point: NormalizedPoint) {
+        _digitizerUiState.update { current ->
+            val stroke = current.activeTraceStroke
+            if (stroke.isNotEmpty()) {
+                val last = stroke.last()
+                val dx = point.x - last.x
+                val dy = point.y - last.y
+                if (dx * dx + dy * dy < 0.000016f) return@update current
+            }
+            current.copy(activeTraceStroke = stroke + point)
+        }
+    }
+
+    fun cancelTraceStroke() {
+        _digitizerUiState.update { it.copy(activeTraceStroke = emptyList()) }
+    }
+
+    fun finishTraceStroke(): Int {
+        val current = _digitizerUiState.value
+        val stroke = current.activeTraceStroke
+        if (stroke.size < 3) {
+            _digitizerUiState.update { it.copy(activeTraceStroke = emptyList()) }
+            return 0
+        }
+        val nodes = IrSplineEngine.simplifyAndResampleTrace(
+            rawPoints = stroke,
+            axis = _calibration.value,
+            cal2d = current.calibration2D,
+            targetMinNodes = 25,
+            targetMaxNodes = 45
+        )
+        _digitizerUiState.update {
+            it.copy(
+                controlNodes = if (nodes.size >= 2) nodes else it.controlNodes,
+                activeTraceStroke = emptyList(),
+                selectedNodeId = null
+            )
+        }
+        if (nodes.size >= 6) {
+            _matchSourceMode.value = FtirMatchSourceMode.TRACED_CURVE_HQI
+        }
+        if (nodes.size >= 2) {
+            scheduleAutoSave()
+        }
+        return nodes.size
+    }
+
+    fun selectControlNode(nodeId: String?) {
+        _digitizerUiState.update { it.copy(selectedNodeId = nodeId) }
+    }
+
+    fun moveControlNode(nodeId: String, point: NormalizedPoint) {
+        val clamped = NormalizedPoint(point.x.coerceIn(0.005f, 0.995f), point.y.coerceIn(0.01f, 0.98f))
+        _digitizerUiState.update { current ->
+            val updated = current.controlNodes.map { node ->
+                if (node.id == nodeId) node.copy(x = clamped.x, y = clamped.y) else node
+            }.sortedBy { it.x }
+            current.copy(controlNodes = updated)
+        }
+        scheduleAutoSave()
+    }
+
+    fun insertNodeOnCurve(point: NormalizedPoint) {
+        val newNode = IrControlNode(
+            x = point.x.coerceIn(0.005f, 0.995f),
+            y = point.y.coerceIn(0.01f, 0.98f)
+        )
+        _digitizerUiState.update { current ->
+            current.copy(
+                controlNodes = (current.controlNodes + newNode).sortedBy { it.x },
+                selectedNodeId = newNode.id
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun deleteSelectedNode() {
+        val targetId = _digitizerUiState.value.selectedNodeId ?: return
+        _digitizerUiState.update { current ->
+            if (current.controlNodes.size <= 2) return@update current
+            current.copy(
+                controlNodes = current.controlNodes.filterNot { it.id == targetId },
+                selectedNodeId = null
+            )
+        }
+        scheduleAutoSave()
+    }
+
+    fun clearTracedCurve() {
+        _digitizerUiState.update {
+            it.copy(
+                controlNodes = emptyList(),
+                activeTraceStroke = emptyList(),
+                selectedNodeId = null
+            )
+        }
+        if (_matchSourceMode.value == FtirMatchSourceMode.TRACED_CURVE_HQI) {
+            _matchSourceMode.value = FtirMatchSourceMode.PHOTO_PINS
+        }
+        scheduleAutoSave()
+    }
+
+    /**
+     * Automatically populates Tab 1's 2D peak pins from the current traced spline curve.
+     */
+    fun autoExtractPeaksFromTrace(): Int {
+        val state = _digitizerUiState.value
+        if (state.controlNodes.size < 4) return 0
+        val cal = _calibration.value
+        val cal2d = state.calibration2D
+        val extracted = IrSplineEngine.autoExtractPeaksFromTrace(
+            nodes = state.controlNodes,
+            axis = cal,
+            cal2d = cal2d
+        )
+        if (extracted.isEmpty()) return 0
+
+        val newMarkers = extracted.mapIndexed { idx, pk ->
+            IrMarker(
+                normalizedX = pk.normX,
+                wavenumber = pk.wavenumber,
+                isSelected = idx == 0,
+                transmission = pk.relativeIntensity
+            )
+        }
+        val newYMap = newMarkers.zip(extracted).associate { (m, pk) -> m.id to pk.normY }
+        _markerYPositions.value = newYMap
+        _markerNotes.value = emptyMap()
+        val matches = repository.matchMarkers(newMarkers, state.toleranceCm)
+            .sortedByDescending { it.marker.wavenumber }
+        val firstId = newMarkers.firstOrNull()?.id
+        _digitizerUiState.update { current ->
+            current.copy(
+                markers = newMarkers,
+                peakMatches = matches.map { m -> m.copy(marker = m.marker.copy(isSelected = m.marker.id == firstId)) },
+                selectedMarkerId = firstId,
+                selectedPeakId = firstId,
+                selectedCalibrationPin = null,
+                hasUnanalyzedChanges = false
+            )
+        }
+        scheduleAutoSave()
+        return newMarkers.size
+    }
+
     fun addMarker(point: NormalizedPoint) {
         val cal = _calibration.value
+        val cal2d = _digitizerUiState.value.calibration2D
+        val clampedY = point.y.coerceIn(0.02f, 0.97f)
+        val relInt = IrSplineEngine.calculateRelativeIntensity(
+            point = NormalizedPoint(point.x, clampedY),
+            axis = cal,
+            cal2d = cal2d
+        )
         val newMarker = IrCalibrationEngine.createMarker(
             normalizedX = point.x,
             calibration = cal,
             isSelected = true
-        )
-        _markerYPositions.update { it + (newMarker.id to point.y.coerceIn(0f, 1f)) }
+        ).copy(transmission = relInt)
+        _markerYPositions.update { it + (newMarker.id to clampedY) }
         _digitizerUiState.update { current ->
             val updated = current.markers.map { it.copy(isSelected = false) } + newMarker
             current.copy(

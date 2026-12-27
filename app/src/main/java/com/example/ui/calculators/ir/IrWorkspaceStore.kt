@@ -4,7 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.example.data.ir.CalibrationAnchor
+import com.example.data.ir.IrCalibration2D
 import com.example.data.ir.IrCalibrationAxis
+import com.example.data.ir.IrControlNode
 import com.example.data.ir.IrMarker
 import com.google.gson.Gson
 import java.io.File
@@ -20,12 +22,22 @@ data class IrPeakRecord(
     val normalizedY: Float = 0.5f,
     val wavenumber: Float = 0f,
     val transmission: Float = 100f,
-    val assignmentNote: String = ""
+    val assignmentNote: String = "",
+    val relativeIntensity: Float? = null
+)
+
+/**
+ * Serializable control node along a user-traced FT-IR curve.
+ */
+data class IrNodeRecord(
+    val id: String = UUID.randomUUID().toString(),
+    val x: Float = 0f,
+    val y: Float = 0f
 )
 
 /**
  * Serializable record for the FT-IR calibration axis (Linear 2-Pt or Piecewise 3-Pt),
- * including optional independent 2D anchor Y coordinates for tilted screenshots/photos.
+ * including optional independent 2D anchor Y coordinates and Y-Max anchor for full 2D digitization.
  */
 data class IrCalibrationRecord(
     val startX: Float = 0.08f,
@@ -37,7 +49,11 @@ data class IrCalibrationRecord(
     val axisY: Float = 0.86f,
     val startY: Float? = null,
     val endY: Float? = null,
-    val midY: Float? = null
+    val midY: Float? = null,
+    val yMin: Float? = null,
+    val yMaxVal: Float? = null,
+    val yMaxAnchorX: Float? = null,
+    val yMaxAnchorY: Float? = null
 )
 
 /**
@@ -53,6 +69,7 @@ data class IrSpectrumProfile(
     val isSampleChart: Boolean = false,
     val calibration: IrCalibrationRecord = IrCalibrationRecord(),
     val peaks: List<IrPeakRecord> = emptyList(),
+    val controlNodes: List<IrNodeRecord> = emptyList(),
     val toleranceCm: Float = 25f,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis()
@@ -66,7 +83,7 @@ data class IrWorkspaceIndex(
     val profiles: List<IrSpectrumProfile> = emptyList()
 )
 
-fun IrCalibrationAxis.toIrRecord(): IrCalibrationRecord {
+fun IrCalibrationAxis.toIrRecord(cal2d: IrCalibration2D? = null): IrCalibrationRecord {
     val sy = resolvedStartY()
     val ey = resolvedEndY()
     val my = if (midAnchor != null) resolvedMidY() else null
@@ -80,7 +97,30 @@ fun IrCalibrationAxis.toIrRecord(): IrCalibrationRecord {
         axisY = ((sy + ey) / 2f).coerceIn(0.03f, 0.97f),
         startY = sy,
         endY = ey,
-        midY = my
+        midY = my,
+        yMin = cal2d?.yMin,
+        yMaxVal = cal2d?.yMaxVal,
+        yMaxAnchorX = cal2d?.yMaxAnchorX,
+        yMaxAnchorY = cal2d?.yMaxAnchorY
+    )
+}
+
+fun IrCalibrationRecord.toCalibration2D(yAxisMode: String): IrCalibration2D {
+    val defaults = IrCalibration2D.defaultForMode(
+        mode = yAxisMode,
+        leftX = startX.coerceIn(0.001f, 0.98f),
+        topY = 0.08f
+    )
+    val safeYMin = yMin?.takeIf { it.isFinite() } ?: defaults.yMin
+    val safeYMax = yMaxVal?.takeIf { it.isFinite() && it > safeYMin } ?: defaults.yMaxVal
+    val safeAnchorX = yMaxAnchorX?.takeIf { it.isFinite() }?.coerceIn(0.001f, 0.999f) ?: defaults.yMaxAnchorX
+    val safeAnchorY = yMaxAnchorY?.takeIf { it.isFinite() }?.coerceIn(0.01f, 0.95f) ?: defaults.yMaxAnchorY
+    return IrCalibration2D(
+        yMin = safeYMin,
+        yMaxVal = safeYMax,
+        yMaxAnchorX = safeAnchorX,
+        yMaxAnchorY = safeAnchorY,
+        yAxisMode = if (yAxisMode == "Abs") "Abs" else "%T"
     )
 }
 
@@ -129,7 +169,8 @@ fun IrCalibrationRecord.toAxis(): IrCalibrationAxis {
 
 fun IrMarker.toIrRecord(
     normalizedY: Float = 0.5f,
-    assignmentNote: String = ""
+    assignmentNote: String = "",
+    relativeIntensity: Float? = null
 ): IrPeakRecord =
     IrPeakRecord(
         id = id,
@@ -137,7 +178,8 @@ fun IrMarker.toIrRecord(
         normalizedY = normalizedY.coerceIn(0f, 1f),
         wavenumber = wavenumber,
         transmission = transmission,
-        assignmentNote = assignmentNote
+        assignmentNote = assignmentNote,
+        relativeIntensity = relativeIntensity?.takeIf { it.isFinite() }?.coerceIn(0f, 100f)
     )
 
 fun IrPeakRecord.toMarker(): IrMarker =
@@ -148,6 +190,18 @@ fun IrPeakRecord.toMarker(): IrMarker =
         isSelected = false,
         transmission = transmission
     )
+
+fun IrControlNode.toIrRecord(): IrNodeRecord = IrNodeRecord(
+    id = id,
+    x = x.coerceIn(0f, 1f),
+    y = y.coerceIn(0f, 1f)
+)
+
+fun IrNodeRecord.toControlNode(): IrControlNode = IrControlNode(
+    id = id.ifBlank { UUID.randomUUID().toString() },
+    x = x.coerceIn(0f, 1f),
+    y = y.coerceIn(0f, 1f)
+)
 
 /**
  * Isolated local persistence layer for FT-IR spectra under `filesDir/ftir_spectra`.
@@ -315,7 +369,16 @@ class IrWorkspaceStore(
                 id = if (peak.id.isNullOrBlank()) UUID.randomUUID().toString() else peak.id,
                 normalizedX = peak.normalizedX.coerceIn(0f, 1f),
                 normalizedY = peak.normalizedY.coerceIn(0f, 1f),
-                assignmentNote = peak.assignmentNote ?: ""
+                assignmentNote = peak.assignmentNote ?: "",
+                relativeIntensity = peak.relativeIntensity?.takeIf { it.isFinite() }?.coerceIn(0f, 100f)
+            )
+        }
+        val safeNodes = (raw.controlNodes ?: emptyList()).mapNotNull { node ->
+            if (!node.x.isFinite() || !node.y.isFinite()) null
+            else node.copy(
+                id = if (node.id.isNullOrBlank()) UUID.randomUUID().toString() else node.id,
+                x = node.x.coerceIn(0f, 1f),
+                y = node.y.coerceIn(0f, 1f)
             )
         }
         val safeTol = if (raw.toleranceCm <= 0f || raw.toleranceCm.isNaN()) 25f else raw.toleranceCm.coerceIn(5f, 100f)
@@ -330,6 +393,7 @@ class IrWorkspaceStore(
             notes = safeNotes,
             calibration = safeCal,
             peaks = safePeaks,
+            controlNodes = safeNodes,
             toleranceCm = safeTol,
             createdAtMillis = safeCreated,
             updatedAtMillis = safeUpdated

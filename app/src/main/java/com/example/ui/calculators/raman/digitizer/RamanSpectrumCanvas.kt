@@ -47,9 +47,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.ir.CalibrationPinType
 import com.example.data.ir.IrCalibrationAxis
-import com.example.data.ir.IrCalibrationEngine
 import com.example.data.ir.IrMarker
 import com.example.data.ir.NormalizedPoint
+import com.example.data.raman.RamanCalHandle2D
+import com.example.data.raman.RamanCalibration2D
+import com.example.data.raman.RamanCalibration2DEngine
 import com.example.data.raman.RamanRefPeak
 import com.example.ui.calculators.raman.RamanCanvasMode
 import kotlin.math.abs
@@ -74,6 +76,8 @@ data class RamanCanvasOverlay(
 
 private val CrosshairOrange = Color(0xFFFF9800)
 private val CrosshairOrangeDark = Color(0xFFE65100)
+private val CrosshairTeal = Color(0xFF00897B)
+private val CrosshairTealDark = Color(0xFF004D40)
 private val SplitPurple = Color(0xFF7B1FA2)
 private val SplitPurpleDark = Color(0xFF4A148C)
 private val PeakPurple = Color(0xFF6750A4)
@@ -85,23 +89,25 @@ private enum class RamanDragTarget {
     CAL_START,
     CAL_MID,
     CAL_END,
+    CAL_Y_MAX,
     PEAK_PIN,
     PEAK_BG_OR_TAP
 }
 
-private data class StaggeredRamanPeakLayout(
+private data class ApexRamanPeakLayout(
     val marker: IrMarker,
-    val stemX: Float,
-    val baselineY: Float,
+    val apexPos: Offset,
+    val baselinePos: Offset,
+    val normX: Float,
+    val normY: Float,
     val label: String,
     val pillRect: Rect,
     val isSelected: Boolean,
-    val row: Int
+    val relIntensityPct: Float
 )
 
 /**
- * Shared zoom/pan state matching UV-Vis Band Gap, 13C-NMR, and ¹H-NMR Analyzer so the sleek
- * toolbar strip outside the canvas frame controls `-`, `1×`, and `+` in sync with pinch gestures.
+ * Shared zoom/pan state matching XRD Phase Analyzer and UV-Vis Analyzer.
  */
 @Stable
 class RamanViewportState {
@@ -132,15 +138,13 @@ class RamanViewportState {
 fun rememberRamanViewportState(): RamanViewportState = remember { RamanViewportState() }
 
 /**
- * Precision interactive Raman Spectrum Canvas matching UV-Vis Band Gap, 13C-NMR, and ¹H-NMR:
- * - Free 2D (X & Y) draggable orange calibration crosshairs (plus optional purple 3-pt split anchor)
- *   with tilt-aware connecting baseline and vertical wavenumber gridlines extending upward.
- * - Seamless 2-finger pinch-to-zoom (1×–6×, centroid-anchored) & pan across all modes.
- * - Mode-separated 1-finger touch: `CALIBRATE` moves crosshairs cleanly without adding peaks;
- *   `PEAKS` adds/drags peak pins without moving crosshairs.
- * - Inverse-scale hairline rendering so zooming 4×–6× keeps everything razor-sharp.
- * - Circular 96.dp Magnifier Loupe (2.5× extra zoom + central crosshair) opposite the finger while dragging.
- * - Vertical staggering / collision avoidance for dark wavenumber pills clamped inside bounds.
+ * Precision 2D interactive Raman Spectrum Canvas matching XRD Phase Analyzer:
+ * - 3 freely draggable 2D crosshairs (`Origin (Left, I Min)`, `X-Max (Right, I Min)`,
+ *   `Y-Max (Left, I Max)`) plus optional purple 3-pt `Split` anchor with full 2D affine grid.
+ * - Peak pins placed directly on peak apex tips `(u, v)` with thin vertical dashed stems down
+ *   to the calibrated baseline and non-overlapping shift pills (`1002 cm⁻¹` / `1002 cm⁻¹ · 100%`).
+ * - Free 2D X+Y drag for every peak pin with circular 96.dp magnifier loupe focusing on the tip.
+ * - Calibrated 2D reference stick overlays scaled 1-to-1 between `I Min` and `I Max`.
  */
 @Composable
 fun RamanSpectrumCanvas(
@@ -160,7 +164,14 @@ fun RamanSpectrumCanvas(
     isZoomPanLocked: Boolean = false,
     viewportState: RamanViewportState = rememberRamanViewportState(),
     onEditCalibrationPin: ((CalibrationPinType) -> Unit)? = null,
-    overlayEntries: List<RamanCanvasOverlay> = emptyList()
+    overlayEntries: List<RamanCanvasOverlay> = emptyList(),
+    calibration2D: RamanCalibration2D = RamanCalibration2D(),
+    onCalibration2DChanged: ((RamanCalibration2D) -> Unit)? = null,
+    markerNormY: Map<String, Float> = emptyMap(),
+    pinRelIntensities: Map<String, Float> = emptyMap(),
+    onMarkerMoved2D: ((markerId: String, newNormX: Float, newNormY: Float) -> Unit)? = null,
+    selectedCalHandle2D: RamanCalHandle2D? = null,
+    onCalHandle2DSelected: ((RamanCalHandle2D?) -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val basePinHitRadiusPx = with(density) { 26.dp.toPx() }
@@ -168,7 +179,7 @@ fun RamanSpectrumCanvas(
     val minHitRadiusPx = with(density) { 16.dp.toPx() }
     val tapSlopPx = with(density) { 9.dp.toPx() }
 
-    var activelyDraggingPin by remember { mutableStateOf<CalibrationPinType?>(null) }
+    var activelyDraggingHandle by remember { mutableStateOf<RamanCalHandle2D?>(null) }
     var activelyDraggingMarkerId by remember { mutableStateOf<String?>(null) }
     var activeFingerPosPx by remember { mutableStateOf<Offset?>(null) }
 
@@ -176,20 +187,26 @@ fun RamanSpectrumCanvas(
     val imageBitmap = remember(safeBitmap) { safeBitmap?.asImageBitmap() }
 
     val currentCalibration by rememberUpdatedState(calibration)
+    val currentCalibration2D by rememberUpdatedState(calibration2D)
     val currentMarkers by rememberUpdatedState(markers)
+    val currentMarkerNormY by rememberUpdatedState(markerNormY)
+    val currentPinRelInts by rememberUpdatedState(pinRelIntensities)
     val currentSelectedPeakId by rememberUpdatedState(selectedPeakId)
     val currentMode by rememberUpdatedState(mode)
     val currentLocked by rememberUpdatedState(isZoomPanLocked)
     val currentOnCalibrationChanged by rememberUpdatedState(onCalibrationChanged)
+    val currentOnCalibration2DChanged by rememberUpdatedState(onCalibration2DChanged)
     val currentOnMarkerAdded by rememberUpdatedState(onMarkerAdded)
     val currentOnMarkerMoved by rememberUpdatedState(onMarkerMoved)
+    val currentOnMarkerMoved2D by rememberUpdatedState(onMarkerMoved2D)
     val currentOnMarkerSelected by rememberUpdatedState(onMarkerSelected)
     val currentOnCalibrationPinSelected by rememberUpdatedState(onCalibrationPinSelected)
+    val currentOnCalHandle2DSelected by rememberUpdatedState(onCalHandle2DSelected)
 
     val calLabelPaint = remember(density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE
-            textSize = with(density) { 10.sp.toPx() }
+            textSize = with(density) { 9.5.sp.toPx() }
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
@@ -197,7 +214,7 @@ fun RamanSpectrumCanvas(
     val peakTextPaint = remember(density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.WHITE
-            textSize = with(density) { 9.5.sp.toPx() }
+            textSize = with(density) { 9.sp.toPx() }
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
@@ -205,7 +222,7 @@ fun RamanSpectrumCanvas(
     val peakSelectedTextPaint = remember(density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.rgb(255, 224, 130)
-            textSize = with(density) { 9.5.sp.toPx() }
+            textSize = with(density) { 9.2.sp.toPx() }
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
@@ -243,6 +260,12 @@ fun RamanSpectrumCanvas(
             style = Paint.Style.FILL
         }
     }
+    val calPillTealPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(235, 0, 121, 107)
+            style = Paint.Style.FILL
+        }
+    }
     val calPillPurplePaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.argb(235, 123, 31, 162)
@@ -255,6 +278,12 @@ fun RamanSpectrumCanvas(
             style = Paint.Style.FILL
         }
     }
+    val calPillTealSelectedPaint = remember {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(245, 0, 77, 64)
+            style = Paint.Style.FILL
+        }
+    }
     val gridTickPaint = remember(density) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = android.graphics.Color.argb(195, 191, 54, 12)
@@ -262,6 +291,21 @@ fun RamanSpectrumCanvas(
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             textAlign = Paint.Align.CENTER
         }
+    }
+    val yTickPaint = remember(density) {
+        Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.argb(205, 0, 105, 92)
+            textSize = with(density) { 8.2.sp.toPx() }
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.RIGHT
+        }
+    }
+
+    val activeSelectedHandle = selectedCalHandle2D ?: when (selectedCalibrationPin) {
+        CalibrationPinType.START -> RamanCalHandle2D.ORIGIN
+        CalibrationPinType.END -> RamanCalHandle2D.X_MAX
+        CalibrationPinType.MID -> RamanCalHandle2D.SPLIT
+        null -> null
     }
 
     BoxWithConstraints(
@@ -340,71 +384,92 @@ fun RamanSpectrumCanvas(
             return NormalizedPoint(u, v)
         }
 
-        val pillPadH = with(density) { 5.5.dp.toPx() }
-        val pillPadV = with(density) { 2.5.dp.toPx() }
-        val pillRowGap = with(density) { 4.dp.toPx() }
-        val pillTopStart = with(density) { 8.dp.toPx() }
+        val pillPadH = with(density) { 5.dp.toPx() }
+        val pillPadV = with(density) { 2.2.dp.toPx() }
         val pillEdgeMargin = with(density) { 4.dp.toPx() }
-        val pillMinHorizGap = with(density) { 5.dp.toPx() }
+        val pillApexGap = with(density) { 8.dp.toPx() }
 
-        fun computePeakLayouts(
+        fun computeApexLayouts(
             markerList: List<IrMarker>,
+            yMap: Map<String, Float>,
+            relMap: Map<String, Float>,
             cal: IrCalibrationAxis,
+            cal2d: RamanCalibration2D,
             selPeakId: String?,
             toScreen: (Float, Float) -> Offset
-        ): List<StaggeredRamanPeakLayout> {
+        ): List<ApexRamanPeakLayout> {
             if (markerList.isEmpty()) return emptyList()
             val fm = peakTextPaint.fontMetrics
             val pillH = (fm.descent - fm.ascent) + pillPadV * 2f
-            val maxRows = 4
-            val rowRightEnds = FloatArray(maxRows) { Float.NEGATIVE_INFINITY }
+            val placedRects = ArrayList<Rect>(markerList.size)
 
+            // Sort tallest (selected last or highest first for non-overlapping placement)
             return markerList
                 .sortedBy { it.normalizedX }
                 .map { marker ->
                     val isSel = marker.id == selPeakId || marker.isSelected
-                    val label = "${marker.wavenumber.roundToInt()} cm⁻¹"
+                    val ny = (yMap[marker.id] ?: cal.axisY).coerceIn(0f, 1f)
+                    val relPct = relMap[marker.id] ?: marker.transmission.coerceIn(0f, 100f)
+                    val apexPt = toScreen(marker.normalizedX, ny)
+                    val (uPlot, _) = RamanCalibration2DEngine.normToPlot(marker.normalizedX, ny, cal, cal2d)
+                    val (baseNx, baseNy) = RamanCalibration2DEngine.plotToNorm(uPlot, 0f, cal, cal2d)
+                    val basePt = toScreen(baseNx, baseNy)
+
+                    val label = if (isSel) {
+                        "${marker.wavenumber.roundToInt()} cm⁻¹ · ${relPct.roundToInt()}%"
+                    } else {
+                        "${marker.wavenumber.roundToInt()} cm⁻¹"
+                    }
                     val paint = if (isSel) peakSelectedTextPaint else peakTextPaint
                     val tw = paint.measureText(label)
                     val pillW = tw + pillPadH * 2f
-                    val baseYNorm = cal.baselineYAt(marker.normalizedX)
-                    val baseScreen = toScreen(marker.normalizedX, baseYNorm)
-                    val stemX = baseScreen.x
 
-                    val pillLeft = (stemX - pillW / 2f).coerceIn(
+                    val pillLeft = (apexPt.x - pillW / 2f).coerceIn(
                         pillEdgeMargin,
                         (canvasW - pillW - pillEdgeMargin).coerceAtLeast(pillEdgeMargin)
                     )
 
-                    // Greedy lane allocation across up to 4 staggered rows so close wavenumber pills never collide
-                    var chosenRow = 0
-                    for (r in 0 until maxRows) {
-                        if (pillLeft > rowRightEnds[r] + pillMinHorizGap) {
-                            chosenRow = r
-                            break
+                    // Place pill cleanly above the peak apex, stepping upward slightly if colliding
+                    var chosenTop = (apexPt.y - pillApexGap - pillH)
+                        .coerceIn(pillEdgeMargin, (canvasH - pillH - pillEdgeMargin).coerceAtLeast(pillEdgeMargin))
+                    var rect = Rect(pillLeft, chosenTop, pillLeft + pillW, chosenTop + pillH)
+                    val pillStepGap = with(density) { 3.dp.toPx() }
+                    var attempts = 0
+                    while (attempts < 4 && placedRects.any { it.overlaps(rect) }) {
+                        val liftedTop = chosenTop - (pillH + pillStepGap)
+                        if (liftedTop >= pillEdgeMargin) {
+                            chosenTop = liftedTop
+                        } else {
+                            chosenTop = (apexPt.y + pillApexGap + (attempts * (pillH + pillStepGap)))
+                                .coerceIn(pillEdgeMargin, (canvasH - pillH - pillEdgeMargin).coerceAtLeast(pillEdgeMargin))
                         }
-                        if (r == maxRows - 1) {
-                            chosenRow = rowRightEnds.indices.minByOrNull { rowRightEnds[it] } ?: 0
-                        }
+                        rect = Rect(pillLeft, chosenTop, pillLeft + pillW, chosenTop + pillH)
+                        attempts++
                     }
-                    rowRightEnds[chosenRow] = max(rowRightEnds[chosenRow], pillLeft + pillW)
+                    placedRects.add(rect)
 
-                    val pillTop = pillTopStart + chosenRow * (pillH + pillRowGap)
-                    StaggeredRamanPeakLayout(
+                    ApexRamanPeakLayout(
                         marker = marker,
-                        stemX = stemX,
-                        baselineY = baseScreen.y,
+                        apexPos = apexPt,
+                        baselinePos = basePt,
+                        normX = marker.normalizedX,
+                        normY = ny,
                         label = label,
-                        pillRect = Rect(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH),
+                        pillRect = rect,
                         isSelected = isSel,
-                        row = chosenRow
+                        relIntensityPct = relPct
                     )
                 }
         }
 
-        val drawPeakLayouts = computePeakLayouts(markers, calibration, selectedPeakId) { u, v ->
-            normToScreen(u, v)
-        }
+        val drawPeakLayouts = computeApexLayouts(
+            markers,
+            markerNormY,
+            pinRelIntensities,
+            calibration,
+            calibration2D,
+            selectedPeakId
+        ) { u, v -> normToScreen(u, v) }
 
         Canvas(
             modifier = Modifier
@@ -415,14 +480,17 @@ fun RamanSpectrumCanvas(
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val modeNow = currentMode
                         val cal = currentCalibration
+                        val cal2d = currentCalibration2D
                         val markersNow = currentMarkers
+                        val yMapNow = currentMarkerNormY
+                        val relMapNow = currentPinRelInts
                         val zNow = viewportState.zoomScale
 
                         val pinHitPx = (basePinHitRadiusPx / zNow.coerceAtLeast(1f)).coerceAtLeast(minHitRadiusPx)
                         val peakHitPx = (basePeakHitRadiusPx / zNow.coerceAtLeast(1f)).coerceAtLeast(minHitRadiusPx)
 
                         var dragTarget = RamanDragTarget.NONE
-                        var draggingPinType: CalibrationPinType? = null
+                        var draggingHandle: RamanCalHandle2D? = null
                         var draggingMarkerId: String? = null
                         var dragOffsetPx = Offset.Zero
                         var isMultiTouch = false
@@ -433,78 +501,99 @@ fun RamanSpectrumCanvas(
                             RamanCanvasMode.CALIBRATE -> {
                                 val startPx = normToScreenLive(cal.startAnchor.normalizedX, cal.resolvedStartY())
                                 val endPx = normToScreenLive(cal.endAnchor.normalizedX, cal.resolvedEndY())
+                                val yMaxPx = normToScreenLive(cal2d.yMaxAnchorX, cal2d.yMaxAnchorY)
                                 val midAnchor = cal.midAnchor
                                 val midPx = midAnchor?.let { normToScreenLive(it.normalizedX, cal.resolvedMidY()) }
 
                                 val dStart = (startPx - startPos).getDistance()
                                 val dEnd = (endPx - startPos).getDistance()
+                                val dYMax = (yMaxPx - startPos).getDistance()
                                 val dMid = midPx?.let { (it - startPos).getDistance() } ?: Float.MAX_VALUE
-                                val nearestDist = min(dStart, min(dEnd, dMid))
+                                val nearestDist = min(min(dStart, dEnd), min(dYMax, dMid))
 
                                 if (nearestDist <= pinHitPx) {
                                     activeFingerPosPx = startPos
                                     when (nearestDist) {
                                         dStart -> {
-                                            draggingPinType = CalibrationPinType.START
+                                            draggingHandle = RamanCalHandle2D.ORIGIN
                                             dragOffsetPx = startPx - startPos
                                             dragTarget = RamanDragTarget.CAL_START
                                         }
                                         dEnd -> {
-                                            draggingPinType = CalibrationPinType.END
+                                            draggingHandle = RamanCalHandle2D.X_MAX
                                             dragOffsetPx = endPx - startPos
                                             dragTarget = RamanDragTarget.CAL_END
                                         }
+                                        dYMax -> {
+                                            draggingHandle = RamanCalHandle2D.Y_MAX
+                                            dragOffsetPx = yMaxPx - startPos
+                                            dragTarget = RamanDragTarget.CAL_Y_MAX
+                                        }
                                         else -> {
-                                            draggingPinType = CalibrationPinType.MID
+                                            draggingHandle = RamanCalHandle2D.SPLIT
                                             dragOffsetPx = (midPx ?: startPos) - startPos
                                             dragTarget = RamanDragTarget.CAL_MID
                                         }
                                     }
-                                    activelyDraggingPin = draggingPinType
-                                    currentOnCalibrationPinSelected?.invoke(draggingPinType)
+                                    activelyDraggingHandle = draggingHandle
+                                    currentOnCalHandle2DSelected?.invoke(draggingHandle)
+                                    val mappedPin = when (draggingHandle) {
+                                        RamanCalHandle2D.ORIGIN -> CalibrationPinType.START
+                                        RamanCalHandle2D.X_MAX -> CalibrationPinType.END
+                                        RamanCalHandle2D.SPLIT -> CalibrationPinType.MID
+                                        RamanCalHandle2D.Y_MAX, null -> null
+                                    }
+                                    currentOnCalibrationPinSelected?.invoke(mappedPin)
                                 } else if (!currentLocked && zNow > 1.02f) {
                                     dragTarget = RamanDragTarget.PAN_CANVAS
                                 }
                             }
 
                             RamanCanvasMode.PEAKS -> {
-                                val liveLayouts = computePeakLayouts(
+                                val liveLayouts = computeApexLayouts(
                                     markersNow,
+                                    yMapNow,
+                                    relMapNow,
                                     cal,
+                                    cal2d,
                                     currentSelectedPeakId
                                 ) { u, v -> normToScreenLive(u, v) }
 
-                                // Hit test staggered pills first, then handle / vertical dashed stem
-                                val hitByPill = liveLayouts.asReversed().firstOrNull { layout ->
-                                    layout.pillRect.inflate(6.dp.toPx()).contains(startPos)
-                                }
-                                val hitByStem = if (hitByPill == null) {
-                                    liveLayouts.minByOrNull { layout ->
-                                        val handleY = (layout.pillRect.bottom + 8.dp.toPx()).coerceAtMost(layout.baselineY)
-                                        val dHandle = (Offset(layout.stemX, handleY) - startPos).getDistance()
-                                        val dStem = if (startPos.y in layout.pillRect.bottom..(layout.baselineY + peakHitPx * 0.5f)) {
-                                            abs(startPos.x - layout.stemX)
-                                        } else {
-                                            Float.MAX_VALUE
-                                        }
-                                        min(dHandle, dStem)
-                                    }?.takeIf { layout ->
-                                        val handleY = (layout.pillRect.bottom + 8.dp.toPx()).coerceAtMost(layout.baselineY)
-                                        val dHandle = (Offset(layout.stemX, handleY) - startPos).getDistance()
-                                        val dStem = if (startPos.y in layout.pillRect.bottom..(layout.baselineY + peakHitPx * 0.5f)) {
-                                            abs(startPos.x - layout.stemX)
-                                        } else {
-                                            Float.MAX_VALUE
-                                        }
-                                        min(dHandle, dStem) <= peakHitPx
+                                // Hit test apex dots first (highest precision), then label pills, then vertical stems
+                                val hitByApex = liveLayouts.minByOrNull { (it.apexPos - startPos).getDistance() }
+                                    ?.takeIf { (it.apexPos - startPos).getDistance() <= peakHitPx }
+
+                                val hitByPill = if (hitByApex == null) {
+                                    liveLayouts.asReversed().firstOrNull { layout ->
+                                        layout.pillRect.inflate(6.dp.toPx()).contains(startPos)
                                     }
                                 } else null
 
-                                val hitLayout = hitByPill ?: hitByStem
+                                val hitByStem = if (hitByApex == null && hitByPill == null) {
+                                    liveLayouts.minByOrNull { layout ->
+                                        val topY = min(layout.apexPos.y, layout.baselinePos.y)
+                                        val botY = max(layout.apexPos.y, layout.baselinePos.y)
+                                        if (startPos.y in (topY - 6.dp.toPx())..(botY + 8.dp.toPx())) {
+                                            abs(startPos.x - layout.apexPos.x)
+                                        } else {
+                                            Float.MAX_VALUE
+                                        }
+                                    }?.takeIf { layout ->
+                                        val topY = min(layout.apexPos.y, layout.baselinePos.y)
+                                        val botY = max(layout.apexPos.y, layout.baselinePos.y)
+                                        if (startPos.y in (topY - 6.dp.toPx())..(botY + 8.dp.toPx())) {
+                                            abs(startPos.x - layout.apexPos.x) <= peakHitPx * 0.75f
+                                        } else {
+                                            false
+                                        }
+                                    }
+                                } else null
+
+                                val hitLayout = hitByApex ?: hitByPill ?: hitByStem
                                 if (hitLayout != null) {
                                     dragTarget = RamanDragTarget.PEAK_PIN
                                     draggingMarkerId = hitLayout.marker.id
-                                    dragOffsetPx = Offset(hitLayout.stemX - startPos.x, 0f)
+                                    dragOffsetPx = hitLayout.apexPos - startPos
                                     activelyDraggingMarkerId = hitLayout.marker.id
                                     activeFingerPosPx = startPos
                                     currentOnMarkerSelected(hitLayout.marker.id)
@@ -519,11 +608,10 @@ fun RamanSpectrumCanvas(
                             val pressed = event.changes.filter { it.pressed }
 
                             if (pressed.size >= 2) {
-                                // Simultaneous 2-finger pinch-to-zoom (1×–6×) & pan ALWAYS active across all modes
-                                activelyDraggingPin = null
+                                activelyDraggingHandle = null
                                 activelyDraggingMarkerId = null
                                 activeFingerPosPx = null
-                                draggingPinType = null
+                                draggingHandle = null
                                 draggingMarkerId = null
                                 isMultiTouch = true
                                 dragTarget = RamanDragTarget.NONE
@@ -598,11 +686,27 @@ fun RamanSpectrumCanvas(
                                         change.consume()
                                     }
 
+                                    RamanDragTarget.CAL_Y_MAX -> {
+                                        activeFingerPosPx = change.position
+                                        val norm = screenToNorm(change.position + dragOffsetPx)
+                                        val updated2d = currentCalibration2D.copy(
+                                            yMaxAnchorX = norm.x.coerceIn(0.001f, 0.999f),
+                                            yMaxAnchorY = norm.y.coerceIn(0.02f, 0.97f)
+                                        )
+                                        currentOnCalibration2DChanged?.invoke(updated2d)
+                                        change.consume()
+                                    }
+
                                     RamanDragTarget.PEAK_PIN -> {
                                         activeFingerPosPx = change.position
                                         draggingMarkerId?.let { mid ->
                                             val norm = screenToNorm(change.position + dragOffsetPx)
-                                            currentOnMarkerMoved(mid, norm.x.coerceIn(0f, 1f))
+                                            val cb2d = currentOnMarkerMoved2D
+                                            if (cb2d != null) {
+                                                cb2d(mid, norm.x.coerceIn(0f, 1f), norm.y.coerceIn(0f, 1f))
+                                            } else {
+                                                currentOnMarkerMoved(mid, norm.x.coerceIn(0f, 1f))
+                                            }
                                         }
                                         change.consume()
                                     }
@@ -633,26 +737,26 @@ fun RamanSpectrumCanvas(
                                 }
                                 RamanDragTarget.CAL_START,
                                 RamanDragTarget.CAL_MID,
-                                RamanDragTarget.CAL_END -> {
-                                    currentOnCalibrationPinSelected?.invoke(draggingPinType)
+                                RamanDragTarget.CAL_END,
+                                RamanDragTarget.CAL_Y_MAX -> {
+                                    currentOnCalHandle2DSelected?.invoke(draggingHandle)
                                 }
                                 else -> Unit
                             }
                         }
 
-                        activelyDraggingPin = null
+                        activelyDraggingHandle = null
                         activelyDraggingMarkerId = null
                         activeFingerPosPx = null
                     }
                 }
         ) {
-            // Inverse-scale hairline factor so zooming 4×–6× keeps every line & crosshair razor-sharp
             val invZoom = 1f / zoomScale.coerceAtLeast(1f)
-            val axisStrokePx = (2.2.dp.toPx() * invZoom).coerceAtLeast(0.95.dp.toPx())
+            val axisStrokePx = (2.1.dp.toPx() * invZoom).coerceAtLeast(0.95.dp.toPx())
             val gridStrokePx = (0.95.dp.toPx() * invZoom).coerceAtLeast(0.45.dp.toPx())
-            val peakLineStrokePx = (1.35.dp.toPx() * invZoom).coerceAtLeast(0.65.dp.toPx())
-            val peakSelectedLinePx = (1.9.dp.toPx() * invZoom).coerceAtLeast(0.9.dp.toPx())
-            val baselineDotRadiusPx = (3.4.dp.toPx() * invZoom).coerceAtLeast(1.5.dp.toPx())
+            val peakLineStrokePx = (1.25.dp.toPx() * invZoom).coerceAtLeast(0.6.dp.toPx())
+            val peakSelectedLinePx = (1.85.dp.toPx() * invZoom).coerceAtLeast(0.85.dp.toPx())
+            val baselineDotRadiusPx = (2.6.dp.toPx() * invZoom).coerceAtLeast(1.3.dp.toPx())
 
             // 1. Aspect-fitted spectrum bitmap (or clean white canvas with subtle placeholder grid)
             val topLeft = normToScreen(0f, 0f)
@@ -686,19 +790,49 @@ fun RamanSpectrumCanvas(
                 )
             }
 
-            // 2. Calibrated 2D Baseline (follows tilted start -> [mid ->] end) & vertical cm⁻¹ gridlines
+            // 2. Calibrated 2D Affine Grid (X-axis Origin -> X-Max, Y-axis Origin -> Y-Max)
             val startYNorm = calibration.resolvedStartY()
             val endYNorm = calibration.resolvedEndY()
             val startPx = normToScreen(calibration.startAnchor.normalizedX, startYNorm)
             val endPx = normToScreen(calibration.endAnchor.normalizedX, endYNorm)
+            val yMaxPx = normToScreen(calibration2D.yMaxAnchorX, calibration2D.yMaxAnchorY)
+            val (topRightNx, topRightNy) = RamanCalibration2DEngine.plotToNorm(1f, 1f, calibration, calibration2D)
+            val topRightPx = normToScreen(topRightNx, topRightNy)
             val midAnchor = calibration.midAnchor
             val midPx = midAnchor?.let { normToScreen(it.normalizedX, calibration.resolvedMidY()) }
 
             val isCalibrate = mode == RamanCanvasMode.CALIBRATE
             val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
-            val gridAlpha = if (isCalibrate) 0.30f else 0.11f
+            val gridAlpha = if (isCalibrate) 0.28f else 0.10f
 
-            // Subtle vertical wavenumber gridlines extending upward from the actual baseline
+            // Horizontal intensity gridlines (0%, 25%, 50%, 75%, 100%) following the tilted 2D frame
+            val yDivs = 4
+            for (step in 1..yDivs) {
+                val v = step / yDivs.toFloat()
+                val (lx, ly) = RamanCalibration2DEngine.plotToNorm(0f, v, calibration, calibration2D)
+                val (rx, ry) = RamanCalibration2DEngine.plotToNorm(1f, v, calibration, calibration2D)
+                val lPt = normToScreen(lx, ly)
+                val rPt = normToScreen(rx, ry)
+                drawLine(
+                    color = CrosshairTeal.copy(alpha = if (step == yDivs && isCalibrate) 0.45f else gridAlpha),
+                    start = lPt,
+                    end = rPt,
+                    strokeWidth = gridStrokePx,
+                    pathEffect = if (isCalibrate) dashEffect else dashEffect
+                )
+                if (isCalibrate && step in 1 until yDivs) {
+                    val yVal = calibration2D.iMin + v * calibration2D.intensitySpan
+                    val lbl = RamanCalibration2DEngine.formatIntensityValue(yVal, calibration2D.isCustomCountsScale)
+                    drawContext.canvas.nativeCanvas.drawText(
+                        lbl,
+                        (lPt.x - 6.dp.toPx()).coerceAtLeast(22.dp.toPx()),
+                        lPt.y + 3.dp.toPx(),
+                        yTickPaint
+                    )
+                }
+            }
+
+            // Vertical wavenumber gridlines projected cleanly along the 2D affine Y vector
             val minWn = min(calibration.startAnchor.wavenumber, calibration.endAnchor.wavenumber)
             val maxWn = max(calibration.startAnchor.wavenumber, calibration.endAnchor.wavenumber)
             val wnSpan = (maxWn - minWn).coerceAtLeast(50f)
@@ -710,14 +844,16 @@ fun RamanSpectrumCanvas(
             }
             val firstTick = ceil(minWn / gridStep) * gridStep
             val lastTick = floor(maxWn / gridStep) * gridStep
-            val gridTopY = max(topLeft.y, 0f)
             var tickWn = firstTick
             while (tickWn <= lastTick + 0.1f) {
-                val u = IrCalibrationEngine.calculateNormalizedX(tickWn, calibration)
-                val basePt = normToScreen(u, calibration.baselineYAt(u))
+                val u = RamanCalibration2DEngine.shiftToPlotU(tickWn, calibration, calibration2D)
+                val (bx, by) = RamanCalibration2DEngine.plotToNorm(u, 0f, calibration, calibration2D)
+                val (tx, ty) = RamanCalibration2DEngine.plotToNorm(u, 1f, calibration, calibration2D)
+                val basePt = normToScreen(bx, by)
+                val topPt = normToScreen(tx, ty)
                 drawLine(
                     color = CrosshairOrange.copy(alpha = gridAlpha),
-                    start = Offset(basePt.x, gridTopY),
+                    start = topPt,
                     end = basePt,
                     strokeWidth = gridStrokePx,
                     pathEffect = if (isCalibrate) null else dashEffect
@@ -746,28 +882,36 @@ fun RamanSpectrumCanvas(
                 tickWn += gridStep
             }
 
-            // Crisp connecting orange (and optional split purple) baseline following actual 2D anchor Y
-            val baselineAlpha = if (isCalibrate) 0.95f else 0.45f
-            val baselineStroke = if (isCalibrate) axisStrokePx else gridStrokePx * 1.3f
-            val baselineEffect = if (isCalibrate) null else dashEffect
-            if (midPx != null) {
-                drawLine(Color.White.copy(alpha = baselineAlpha * 0.7f), startPx, midPx, baselineStroke * 1.9f, StrokeCap.Round)
-                drawLine(CrosshairOrange.copy(alpha = baselineAlpha), startPx, midPx, baselineStroke, StrokeCap.Round, baselineEffect)
-                drawLine(Color.White.copy(alpha = baselineAlpha * 0.7f), midPx, endPx, baselineStroke * 1.9f, StrokeCap.Round)
-                drawLine(SplitPurple.copy(alpha = baselineAlpha), midPx, endPx, baselineStroke, StrokeCap.Round, baselineEffect)
-            } else {
-                drawLine(Color.White.copy(alpha = baselineAlpha * 0.7f), startPx, endPx, baselineStroke * 1.9f, StrokeCap.Round)
-                drawLine(CrosshairOrange.copy(alpha = baselineAlpha), startPx, endPx, baselineStroke, StrokeCap.Round, baselineEffect)
+            // Crisp connecting Y-axis (Origin -> Y-Max) in teal
+            val yAxisAlpha = if (isCalibrate) 0.92f else 0.38f
+            val axisEffect = if (isCalibrate) null else dashEffect
+            val axisStroke = if (isCalibrate) axisStrokePx else gridStrokePx * 1.25f
+            drawLine(Color.White.copy(alpha = yAxisAlpha * 0.65f), startPx, yMaxPx, axisStroke * 1.85f, StrokeCap.Round)
+            drawLine(CrosshairTeal.copy(alpha = yAxisAlpha), startPx, yMaxPx, axisStroke, StrokeCap.Round, axisEffect)
+            if (isCalibrate) {
+                // Subtle frame completion along the top & right edges
+                drawLine(CrosshairTeal.copy(alpha = 0.35f), yMaxPx, topRightPx, gridStrokePx, StrokeCap.Round, dashEffect)
+                drawLine(CrosshairOrange.copy(alpha = 0.35f), endPx, topRightPx, gridStrokePx, StrokeCap.Round, dashEffect)
             }
 
-            // 2b. Live Upward Reference Stick Overlays (extending upward from the bottom tilted baseline)
+            // Crisp connecting X-axis baseline (Origin -> [Split ->] X-Max) in orange
+            val baselineAlpha = if (isCalibrate) 0.95f else 0.45f
+            if (midPx != null) {
+                drawLine(Color.White.copy(alpha = baselineAlpha * 0.7f), startPx, midPx, axisStroke * 1.9f, StrokeCap.Round)
+                drawLine(CrosshairOrange.copy(alpha = baselineAlpha), startPx, midPx, axisStroke, StrokeCap.Round, axisEffect)
+                drawLine(Color.White.copy(alpha = baselineAlpha * 0.7f), midPx, endPx, axisStroke * 1.9f, StrokeCap.Round)
+                drawLine(SplitPurple.copy(alpha = baselineAlpha), midPx, endPx, axisStroke, StrokeCap.Round, axisEffect)
+            } else {
+                drawLine(Color.White.copy(alpha = baselineAlpha * 0.7f), startPx, endPx, axisStroke * 1.9f, StrokeCap.Round)
+                drawLine(CrosshairOrange.copy(alpha = baselineAlpha), startPx, endPx, axisStroke, StrokeCap.Round, axisEffect)
+            }
+
+            // 2b. Calibrated 2D Reference Stick Overlays (projected 1-to-1 between I Min & I Max)
             if (overlayEntries.isNotEmpty()) {
-                val stickAlpha = if (isCalibrate) 0.34f else 0.80f
+                val stickAlpha = if (isCalibrate) 0.34f else 0.82f
                 val stickStrokeW = (2.1.dp.toPx() * invZoom).coerceIn(1.3.dp.toPx(), 2.8.dp.toPx())
                 val haloStrokeW = stickStrokeW + 1.4.dp.toPx()
                 val tipDotRadius = (2.8.dp.toPx() * invZoom).coerceIn(1.8.dp.toPx(), 3.6.dp.toPx())
-                val maxUserPillBottom = drawPeakLayouts.maxOfOrNull { it.pillRect.bottom } ?: (topLeft.y + 24.dp.toPx())
-                val labelCeilingY = max(maxUserPillBottom + 6.dp.toPx(), 38.dp.toPx()).coerceAtMost(size.height * 0.45f)
                 val placedLabelRects = ArrayList<Rect>()
 
                 overlayEntries.forEachIndexed { overlayIdx, overlay ->
@@ -780,6 +924,7 @@ fun RamanSpectrumCanvas(
                     }
                     if (inBoundsPeaks.isEmpty()) return@forEachIndexed
 
+                    val maxRefInt = inBoundsPeaks.maxOf { it.intensity }.coerceAtLeast(1e-3f)
                     val topFiveShifts = inBoundsPeaks
                         .sortedByDescending { it.intensity }
                         .take(5)
@@ -795,45 +940,43 @@ fun RamanSpectrumCanvas(
                     val stickFm = stickLabelPaint.fontMetrics
 
                     inBoundsPeaks.forEach { refPeak ->
-                        val u = IrCalibrationEngine.calculateNormalizedX(refPeak.shift, calibration)
-                        val basePt = normToScreen(u, calibration.baselineYAt(u))
-                        val x = basePt.x + xShiftPx
-                        if (x < -12f || x > size.width + 12f) return@forEach
+                        val u = RamanCalibration2DEngine.shiftToPlotU(refPeak.shift, calibration, calibration2D)
+                        val v = (refPeak.intensity / maxRefInt).coerceIn(0.04f, 1f)
+                        val (bnx, bny) = RamanCalibration2DEngine.plotToNorm(u, 0f, calibration, calibration2D)
+                        val (tnx, tny) = RamanCalibration2DEngine.plotToNorm(u, v, calibration, calibration2D)
+                        val basePt = normToScreen(bnx, bny)
+                        val topPt = normToScreen(tnx, tny)
+                        val xB = basePt.x + xShiftPx
+                        val xT = topPt.x + xShiftPx
+                        if (xB < -12f && xT < -12f) return@forEach
+                        if (xB > size.width + 12f && xT > size.width + 12f) return@forEach
 
-                        val topBound = max(topLeft.y + 12.dp.toPx(), 12.dp.toPx())
-                        val plotAvailH = (basePt.y - topBound).coerceAtLeast(36.dp.toPx())
-                        val normInt = (refPeak.intensity / 100f).coerceIn(0.08f, 1f)
-                        val stickHeight = (plotAvailH * 0.75f) * normInt
-                        val stickTopY = (basePt.y - stickHeight).coerceAtLeast(labelCeilingY + 14.dp.toPx())
-
-                        // Subtle white halo for instant contrast over spectrum curves
                         drawLine(
                             color = Color.White.copy(alpha = 0.72f * stickAlpha),
-                            start = Offset(x, basePt.y),
-                            end = Offset(x, stickTopY),
+                            start = Offset(xB, basePt.y),
+                            end = Offset(xT, topPt.y),
                             strokeWidth = haloStrokeW,
                             cap = StrokeCap.Round
                         )
                         drawLine(
                             color = overlay.color.copy(alpha = stickAlpha),
-                            start = Offset(x, basePt.y),
-                            end = Offset(x, stickTopY),
+                            start = Offset(xB, basePt.y),
+                            end = Offset(xT, topPt.y),
                             strokeWidth = stickStrokeW,
                             cap = StrokeCap.Round
                         )
                         drawCircle(
                             color = Color.White.copy(alpha = 0.90f * stickAlpha),
                             radius = tipDotRadius + 0.9.dp.toPx(),
-                            center = Offset(x, stickTopY)
+                            center = Offset(xT, topPt.y)
                         )
                         drawCircle(
                             color = overlay.color.copy(alpha = (stickAlpha + 0.14f).coerceAtMost(1f)),
                             radius = tipDotRadius,
-                            center = Offset(x, stickTopY)
+                            center = Offset(xT, topPt.y)
                         )
 
-                        // Draw subtle shift labels for the top 5 strongest bars without colliding with user pins
-                        if (!isCalibrate && refPeak.shift in topFiveShifts && x in 18f..(size.width - 18f)) {
+                        if (!isCalibrate && refPeak.shift in topFiveShifts && xT in 18f..(size.width - 18f)) {
                             val labelText = refPeak.shift.roundToInt().toString()
                             val tw = stickLabelPaint.measureText(labelText)
                             val padH = 3.5.dp.toPx()
@@ -843,12 +986,14 @@ fun RamanSpectrumCanvas(
 
                             var placed: Rect? = null
                             for (step in 0..3) {
-                                val candidateTop = (stickTopY - boxH - 4.dp.toPx() - step * (boxH + 3.dp.toPx()))
-                                    .coerceIn(labelCeilingY, (basePt.y - boxH - 6.dp.toPx()).coerceAtLeast(labelCeilingY))
-                                val candidateLeft = (x - boxW / 2f)
+                                val candidateTop = (topPt.y - boxH - 4.dp.toPx() - step * (boxH + 3.dp.toPx()))
+                                    .coerceIn(4.dp.toPx(), (basePt.y - boxH - 6.dp.toPx()).coerceAtLeast(4.dp.toPx()))
+                                val candidateLeft = (xT - boxW / 2f)
                                     .coerceIn(4.dp.toPx(), (size.width - boxW - 4.dp.toPx()).coerceAtLeast(4.dp.toPx()))
                                 val rect = Rect(candidateLeft, candidateTop, candidateLeft + boxW, candidateTop + boxH)
-                                if (placedLabelRects.none { it.overlaps(rect) }) {
+                                if (placedLabelRects.none { it.overlaps(rect) } &&
+                                    drawPeakLayouts.none { it.pillRect.overlaps(rect) }
+                                ) {
                                     placed = rect
                                     break
                                 }
@@ -877,70 +1022,84 @@ fun RamanSpectrumCanvas(
                 }
             }
 
-            // 3. Peak Markers with Staggered Non-Overlapping Dark Pills & Inverse-Scale Hairlines
+            // 3. 2D Peak-Tip Apex Pins with thin vertical dashed stems to the calibrated baseline
             val peakAlpha = if (isCalibrate) 0.42f else 1.0f
-            val peakDash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+            val peakDash = PathEffect.dashPathEffect(floatArrayOf(7f, 5f), 0f)
             val fm = peakTextPaint.fontMetrics
 
             val orderedLayouts = drawPeakLayouts.sortedBy { it.isSelected }
             orderedLayouts.forEach { layout ->
                 val activeColor = if (layout.isSelected) SelectedAmber else PeakPurple
-                val stemColor = activeColor.copy(alpha = (if (layout.isSelected) 0.95f else 0.78f) * peakAlpha)
-                val pillCenterX = layout.pillRect.center.x
+                val stemColor = activeColor.copy(alpha = (if (layout.isSelected) 0.92f else 0.72f) * peakAlpha)
 
-                // Vertical dashed line down to exact tilted baseline intersection
+                // Thin vertical dashed stem from peak apex down to baseline intersection
                 drawLine(
                     color = Color.White.copy(alpha = 0.65f * peakAlpha),
-                    start = Offset(layout.stemX, layout.pillRect.bottom),
-                    end = Offset(layout.stemX, layout.baselineY),
-                    strokeWidth = (if (layout.isSelected) peakSelectedLinePx else peakLineStrokePx) * 1.8f
+                    start = layout.apexPos,
+                    end = layout.baselinePos,
+                    strokeWidth = (if (layout.isSelected) peakSelectedLinePx else peakLineStrokePx) * 1.75f
                 )
                 drawLine(
                     color = stemColor,
-                    start = Offset(layout.stemX, layout.pillRect.bottom),
-                    end = Offset(layout.stemX, layout.baselineY),
+                    start = layout.apexPos,
+                    end = layout.baselinePos,
                     strokeWidth = if (layout.isSelected) peakSelectedLinePx else peakLineStrokePx,
                     pathEffect = peakDash
                 )
 
-                // Angled connector if pill was horizontally clamped away from stemX
-                if (abs(pillCenterX - layout.stemX) > 2.dp.toPx()) {
+                // Small baseline anchor dot
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.9f * peakAlpha),
+                    radius = baselineDotRadiusPx + 0.7.dp.toPx(),
+                    center = layout.baselinePos
+                )
+                drawCircle(
+                    color = activeColor.copy(alpha = 0.8f * peakAlpha),
+                    radius = baselineDotRadiusPx,
+                    center = layout.baselinePos
+                )
+
+                // Subtle connector if pill was shifted away horizontally or vertically from the apex dot
+                val pillAnchor = Offset(
+                    x = layout.pillRect.center.x,
+                    y = if (layout.pillRect.bottom <= layout.apexPos.y) layout.pillRect.bottom else layout.pillRect.top
+                )
+                if ((pillAnchor - layout.apexPos).getDistance() > 9.dp.toPx()) {
                     drawLine(
-                        color = activeColor.copy(alpha = 0.85f * peakAlpha),
-                        start = Offset(pillCenterX, layout.pillRect.bottom),
-                        end = Offset(layout.stemX, layout.pillRect.bottom + 5.dp.toPx()),
-                        strokeWidth = 1.1.dp.toPx()
+                        color = activeColor.copy(alpha = 0.6f * peakAlpha),
+                        start = pillAnchor,
+                        end = layout.apexPos,
+                        strokeWidth = 1.dp.toPx() * invZoom
                     )
                 }
 
-                // Exact baseline intersection dot (inverse-scaled hairline precision)
+                // Crisp draggable dot sitting DIRECTLY on the peak apex
+                val apexRadius = ((if (layout.isSelected) 5.8.dp else 4.6.dp).toPx() * invZoom).coerceAtLeast(2.6.dp.toPx())
+                if (layout.isSelected && !isCalibrate) {
+                    drawCircle(
+                        color = SelectedAmber.copy(alpha = 0.28f),
+                        radius = apexRadius + (5.dp.toPx() * invZoom).coerceAtLeast(2.8.dp.toPx()),
+                        center = layout.apexPos
+                    )
+                }
                 drawCircle(
-                    color = Color.White.copy(alpha = 0.95f * peakAlpha),
-                    radius = baselineDotRadiusPx + 0.9.dp.toPx(),
-                    center = Offset(layout.stemX, layout.baselineY)
+                    color = Color.White.copy(alpha = peakAlpha),
+                    radius = apexRadius + (1.4.dp.toPx() * invZoom).coerceAtLeast(0.8.dp.toPx()),
+                    center = layout.apexPos
                 )
                 drawCircle(
                     color = activeColor.copy(alpha = peakAlpha),
-                    radius = baselineDotRadiusPx,
-                    center = Offset(layout.stemX, layout.baselineY)
+                    radius = apexRadius,
+                    center = layout.apexPos
+                )
+                // Inner pinpoint dot for dead-center tip alignment
+                drawCircle(
+                    color = Color.White.copy(alpha = 0.9f * peakAlpha),
+                    radius = (1.3.dp.toPx() * invZoom).coerceAtLeast(0.65.dp.toPx()),
+                    center = layout.apexPos
                 )
 
-                // Small inverse-scaled circular handle dot on the stem right below the pill
-                if (!isCalibrate) {
-                    val handleRadius = ((if (layout.isSelected) 5.5.dp else 4.2.dp).toPx() * invZoom).coerceAtLeast(2.4.dp.toPx())
-                    val handleCenter = Offset(layout.stemX, (layout.pillRect.bottom + handleRadius * 0.55f).coerceAtMost(layout.baselineY))
-                    if (layout.isSelected) {
-                        drawCircle(
-                            color = SelectedAmber.copy(alpha = 0.25f),
-                            radius = handleRadius + (4.5.dp.toPx() * invZoom).coerceAtLeast(2.5.dp.toPx()),
-                            center = handleCenter
-                        )
-                    }
-                    drawCircle(color = Color.White, radius = handleRadius + 1.dp.toPx(), center = handleCenter)
-                    drawCircle(color = activeColor, radius = handleRadius, center = handleCenter)
-                }
-
-                // Staggered dark wavenumber pill (screen-space crisp typography, clamped inside bounds)
+                // Compact shift pill (selected pill also shows live I/I₀ %)
                 drawRoundRect(
                     color = Color(0xEB0F172A).copy(alpha = peakAlpha),
                     topLeft = layout.pillRect.topLeft,
@@ -966,26 +1125,45 @@ fun RamanSpectrumCanvas(
                 paint.alpha = prevAlpha
             }
 
-            // 4. Free 2D Draggable Orange Calibration Crosshairs (UV-Vis style, inverse-scaled)
+            // 4. 3-Point Free 2D Calibration Crosshairs (`Origin`, `X-Max`, `Y-Max` + optional `Split`)
             if (isCalibrate) {
-                val startLabel = "${calibration.startAnchor.wavenumber.roundToInt()} cm⁻¹"
-                val endLabel = "${calibration.endAnchor.wavenumber.roundToInt()} cm⁻¹"
+                val startShiftLbl = "${calibration.startAnchor.wavenumber.roundToInt()} cm⁻¹"
+                val endShiftLbl = "${calibration.endAnchor.wavenumber.roundToInt()} cm⁻¹"
+                val iMinLbl = RamanCalibration2DEngine.formatIntensityValue(calibration2D.iMin, calibration2D.isCustomCountsScale)
+                val iMaxLbl = RamanCalibration2DEngine.formatIntensityValue(calibration2D.iMax, calibration2D.isCustomCountsScale)
+
                 val placeStartAbove = startPx.y > size.height * 0.78f
                 val placeEndAbove = endPx.y > size.height * 0.78f
+                val placeYMaxAbove = yMaxPx.y > size.height * 0.30f
 
                 drawRamanCrosshairPin2D(
                     center = startPx,
-                    label = "Left $startLabel",
+                    label = "Origin ($startShiftLbl, $iMinLbl)",
                     baseColor = CrosshairOrange,
                     selectedColor = CrosshairOrangeDark,
-                    isSelected = selectedCalibrationPin == CalibrationPinType.START,
+                    isSelected = activeSelectedHandle == RamanCalHandle2D.ORIGIN,
                     invZoom = invZoom,
                     labelAbove = placeStartAbove,
                     alignRight = false,
                     canvasW = size.width,
                     canvasH = size.height,
                     textPaint = calLabelPaint,
-                    pillPaint = if (selectedCalibrationPin == CalibrationPinType.START) calPillSelectedPaint else calPillOrangePaint
+                    pillPaint = if (activeSelectedHandle == RamanCalHandle2D.ORIGIN) calPillSelectedPaint else calPillOrangePaint
+                )
+
+                drawRamanCrosshairPin2D(
+                    center = yMaxPx,
+                    label = "Y-Max ($startShiftLbl, $iMaxLbl)",
+                    baseColor = CrosshairTeal,
+                    selectedColor = CrosshairTealDark,
+                    isSelected = activeSelectedHandle == RamanCalHandle2D.Y_MAX,
+                    invZoom = invZoom,
+                    labelAbove = !placeYMaxAbove,
+                    alignRight = false,
+                    canvasW = size.width,
+                    canvasH = size.height,
+                    textPaint = calLabelPaint,
+                    pillPaint = if (activeSelectedHandle == RamanCalHandle2D.Y_MAX) calPillTealSelectedPaint else calPillTealPaint
                 )
 
                 if (midAnchor != null && midPx != null) {
@@ -995,7 +1173,7 @@ fun RamanSpectrumCanvas(
                         label = midLabel,
                         baseColor = SplitPurple,
                         selectedColor = SplitPurpleDark,
-                        isSelected = selectedCalibrationPin == CalibrationPinType.MID,
+                        isSelected = activeSelectedHandle == RamanCalHandle2D.SPLIT,
                         invZoom = invZoom,
                         labelAbove = midPx.y > size.height * 0.55f,
                         alignRight = false,
@@ -1003,71 +1181,71 @@ fun RamanSpectrumCanvas(
                         canvasW = size.width,
                         canvasH = size.height,
                         textPaint = calLabelPaint,
-                        pillPaint = if (selectedCalibrationPin == CalibrationPinType.MID) calPillSelectedPaint else calPillPurplePaint
+                        pillPaint = if (activeSelectedHandle == RamanCalHandle2D.SPLIT) calPillSelectedPaint else calPillPurplePaint
                     )
                 }
 
                 drawRamanCrosshairPin2D(
                     center = endPx,
-                    label = "Right $endLabel",
+                    label = "X-Max ($endShiftLbl, $iMinLbl)",
                     baseColor = CrosshairOrange,
                     selectedColor = CrosshairOrangeDark,
-                    isSelected = selectedCalibrationPin == CalibrationPinType.END,
+                    isSelected = activeSelectedHandle == RamanCalHandle2D.X_MAX,
                     invZoom = invZoom,
                     labelAbove = placeEndAbove,
                     alignRight = true,
                     canvasW = size.width,
                     canvasH = size.height,
                     textPaint = calLabelPaint,
-                    pillPaint = if (selectedCalibrationPin == CalibrationPinType.END) calPillSelectedPaint else calPillOrangePaint
+                    pillPaint = if (activeSelectedHandle == RamanCalHandle2D.X_MAX) calPillSelectedPaint else calPillOrangePaint
                 )
             }
 
-            // 5. Precision circular Magnifier Loupe (~96.dp, 2.5× extra zoom) while dragging any pin/peak
-            val draggingPinNow = activelyDraggingPin
+            // 5. Circular 96.dp Magnifier Loupe (2.5× extra zoom) focused directly on crosshair or peak tip
+            val draggingHandleNow = activelyDraggingHandle
             val draggingMarkerNow = activelyDraggingMarkerId?.let { id -> markers.firstOrNull { it.id == id } }
-            if (draggingPinNow != null || draggingMarkerNow != null) {
+            if (draggingHandleNow != null || draggingMarkerNow != null) {
                 val targetNorm: NormalizedPoint
                 val loupeAccent: Color
                 val readout: String
                 val isPinDrag: Boolean
 
-                if (draggingPinNow != null) {
+                if (draggingHandleNow != null) {
                     isPinDrag = true
-                    when (draggingPinNow) {
-                        CalibrationPinType.START -> {
+                    when (draggingHandleNow) {
+                        RamanCalHandle2D.ORIGIN -> {
                             targetNorm = NormalizedPoint(calibration.startAnchor.normalizedX, startYNorm)
                             loupeAccent = CrosshairOrangeDark
-                            readout = "${calibration.startAnchor.wavenumber.roundToInt()} cm⁻¹ · Left"
+                            readout = "Origin · ${calibration.startAnchor.wavenumber.roundToInt()} cm⁻¹"
                         }
-                        CalibrationPinType.END -> {
+                        RamanCalHandle2D.X_MAX -> {
                             targetNorm = NormalizedPoint(calibration.endAnchor.normalizedX, endYNorm)
                             loupeAccent = CrosshairOrangeDark
-                            readout = "${calibration.endAnchor.wavenumber.roundToInt()} cm⁻¹ · Right"
+                            readout = "X-Max · ${calibration.endAnchor.wavenumber.roundToInt()} cm⁻¹"
                         }
-                        CalibrationPinType.MID -> {
+                        RamanCalHandle2D.Y_MAX -> {
+                            targetNorm = NormalizedPoint(calibration2D.yMaxAnchorX, calibration2D.yMaxAnchorY)
+                            loupeAccent = CrosshairTealDark
+                            readout = "Y-Max · ${RamanCalibration2DEngine.formatIntensityValue(calibration2D.iMax, calibration2D.isCustomCountsScale)}"
+                        }
+                        RamanCalHandle2D.SPLIT -> {
                             val mid = calibration.midAnchor
                             targetNorm = NormalizedPoint(
                                 mid?.normalizedX ?: 0.5f,
                                 calibration.resolvedMidY()
                             )
                             loupeAccent = SplitPurpleDark
-                            readout = "${(mid?.wavenumber ?: 1800f).roundToInt()} cm⁻¹ · Split"
+                            readout = "Split · ${(mid?.wavenumber ?: 1800f).roundToInt()} cm⁻¹"
                         }
                     }
                 } else {
                     isPinDrag = false
                     val mk = draggingMarkerNow!!
-                    val baseY = calibration.baselineYAt(mk.normalizedX)
-                    val fingerNormY = activeFingerPosPx?.let { screenToNorm(it).y } ?: baseY
-                    val focusY = if (fingerNormY in 0.08f..0.95f) {
-                        (fingerNormY * 0.65f + baseY * 0.35f).coerceIn(0.10f, 0.94f)
-                    } else {
-                        baseY
-                    }
-                    targetNorm = NormalizedPoint(mk.normalizedX, focusY)
+                    val ny = (markerNormY[mk.id] ?: calibration.axisY).coerceIn(0f, 1f)
+                    val relPct = (pinRelIntensities[mk.id] ?: mk.transmission).roundToInt().coerceIn(0, 100)
+                    targetNorm = NormalizedPoint(mk.normalizedX, ny)
                     loupeAccent = PeakPurple
-                    readout = "${mk.wavenumber.roundToInt()} cm⁻¹"
+                    readout = "${mk.wavenumber.roundToInt()} cm⁻¹ · $relPct%"
                 }
 
                 val fingerX = activeFingerPosPx?.x ?: normToScreen(targetNorm.x, targetNorm.y).x
@@ -1081,6 +1259,7 @@ fun RamanSpectrumCanvas(
                     baseHeight = baseHeight,
                     currentZoom = zoomScale,
                     calibration = calibration,
+                    calibration2D = calibration2D,
                     isCalibrationDrag = isPinDrag,
                     accentColor = loupeAccent,
                     readoutText = readout,
@@ -1193,6 +1372,7 @@ private fun DrawScope.drawRamanMagnifierLoupe(
     baseHeight: Float,
     currentZoom: Float,
     calibration: IrCalibrationAxis,
+    calibration2D: RamanCalibration2D,
     isCalibrationDrag: Boolean,
     accentColor: Color,
     readoutText: String,
@@ -1237,9 +1417,11 @@ private fun DrawScope.drawRamanMagnifierLoupe(
             )
         }
 
-        // Magnified calibration baseline preview
+        // Magnified calibration axes preview
         val sPt = normToLoupe(calibration.startAnchor.normalizedX, calibration.resolvedStartY())
         val ePt = normToLoupe(calibration.endAnchor.normalizedX, calibration.resolvedEndY())
+        val yPt = normToLoupe(calibration2D.yMaxAnchorX, calibration2D.yMaxAnchorY)
+        drawLine(CrosshairTeal.copy(alpha = if (isCalibrationDrag) 0.9f else 0.45f), sPt, yPt, 1.5.dp.toPx())
         val mid = calibration.midAnchor
         if (mid != null) {
             val mPt = normToLoupe(mid.normalizedX, calibration.resolvedMidY())
@@ -1249,13 +1431,12 @@ private fun DrawScope.drawRamanMagnifierLoupe(
             drawLine(CrosshairOrange.copy(alpha = if (isCalibrationDrag) 0.92f else 0.55f), sPt, ePt, 1.6.dp.toPx())
         }
 
-        // Vertical dashed peak reference line inside loupe during peak drag
         if (!isCalibrationDrag) {
             drawLine(
-                color = accentColor.copy(alpha = 0.85f),
-                start = Offset(loupeCenter.x, loupeCenter.y - loupeRadius),
+                color = accentColor.copy(alpha = 0.72f),
+                start = Offset(loupeCenter.x, loupeCenter.y),
                 end = Offset(loupeCenter.x, loupeCenter.y + loupeRadius),
-                strokeWidth = 1.3.dp.toPx(),
+                strokeWidth = 1.2.dp.toPx(),
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f), 0f)
             )
         }

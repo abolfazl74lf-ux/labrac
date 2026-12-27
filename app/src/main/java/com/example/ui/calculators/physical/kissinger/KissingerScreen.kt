@@ -143,13 +143,13 @@ fun KissingerScreen(
                 title = {
                     Column {
                         Text(
-                            text = "Thermal Kinetics (TGA / DSC)",
+                            text = "Thermal Kinetics",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Kissinger, TGA Digitizer, OFW & KAS",
+                            text = "Kissinger, TGA Digitizer & OFW/KAS",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

@@ -35,6 +35,15 @@ class VoltammetryViewModel(application: Application) : AndroidViewModel(applicat
     private val _uiState = MutableStateFlow(VoltammetryUiState())
     val uiState: StateFlow<VoltammetryUiState> = _uiState.asStateFlow()
 
+    private val traceUndoStacks = mutableMapOf<String, ArrayDeque<List<CvTraceNode>>>()
+    private val maxUndoDepth = 25
+
+    private fun pushTraceUndoSnapshot(profileId: String, nodes: List<CvTraceNode>) {
+        val stack = traceUndoStacks.getOrPut(profileId) { ArrayDeque() }
+        stack.addLast(nodes)
+        while (stack.size > maxUndoDepth) stack.removeFirst()
+    }
+
     init {
         val loaded = storage.loadProfiles()
         _uiState.value = VoltammetryUiState(profiles = loaded)
@@ -378,7 +387,56 @@ class VoltammetryViewModel(application: Application) : AndroidViewModel(applicat
         }
     }
 
+    fun beginTraceUndoSnapshot() {
+        val profile = _uiState.value.activeProfile ?: return
+        pushTraceUndoSnapshot(profile.id, profile.traceNodes)
+    }
+
+    fun commitFreehandTraceLoop(rawPoints: List<CvNormPoint>) {
+        val profile = _uiState.value.activeProfile ?: return
+        val simplified = VoltammetrySplineEngine.simplifyClosedLoop(
+            rawPoints = rawPoints,
+            calibration = profile.calibration,
+            targetMinNodes = 18,
+            targetMaxNodes = 32
+        )
+        if (simplified.size < 3) {
+            _uiState.update { it.copy(statusMessage = "Trace around the closed CV loop inside the calibrated axes") }
+            return
+        }
+        pushTraceUndoSnapshot(profile.id, profile.traceNodes)
+        val newNodes = simplified.map { CvTraceNode(point = it) }
+        mutateActiveProfile { p ->
+            p.copy(
+                traceNodes = newNodes,
+                updatedAtMillis = System.currentTimeMillis()
+            )
+        }
+        _uiState.update {
+            it.copy(
+                selectedNodeId = null,
+                statusMessage = "Traced smooth closed loop (${newNodes.size} nodes)"
+            )
+        }
+    }
+
+    fun insertTraceNodeOnLoop(insertIndex: Int, point: CvNormPoint): Boolean {
+        val profile = _uiState.value.activeProfile ?: return false
+        val clamped = CvNormPoint(point.u.coerceIn(0f, 1f), point.v.coerceIn(0f, 1f))
+        val safeIdx = insertIndex.coerceIn(0, profile.traceNodes.size)
+        pushTraceUndoSnapshot(profile.id, profile.traceNodes)
+        val created = CvTraceNode(point = clamped)
+        val updated = profile.traceNodes.toMutableList().apply { add(safeIdx, created) }
+        mutateActiveProfile { p ->
+            p.copy(traceNodes = updated, updatedAtMillis = System.currentTimeMillis())
+        }
+        _uiState.update { it.copy(selectedNodeId = created.id) }
+        return true
+    }
+
     fun addTraceVertex(point: CvNormPoint) {
+        val profile = _uiState.value.activeProfile ?: return
+        pushTraceUndoSnapshot(profile.id, profile.traceNodes)
         val clamped = CvNormPoint(point.u.coerceIn(0f, 1f), point.v.coerceIn(0f, 1f))
         val newNode = CvTraceNode(point = clamped)
         mutateActiveProfile { p ->
@@ -401,12 +459,25 @@ class VoltammetryViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun undoLastTraceNode() {
-        mutateActiveProfile { p ->
-            if (p.traceNodes.isEmpty()) p
-            else p.copy(
-                traceNodes = p.traceNodes.dropLast(1),
-                updatedAtMillis = System.currentTimeMillis()
-            )
+        val profile = _uiState.value.activeProfile ?: return
+        val stack = traceUndoStacks[profile.id]
+        if (stack != null && stack.isNotEmpty()) {
+            val previous = stack.removeLast()
+            mutateActiveProfile { p ->
+                p.copy(
+                    traceNodes = previous,
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            }
+            _uiState.update { it.copy(selectedNodeId = null) }
+        } else {
+            mutateActiveProfile { p ->
+                if (p.traceNodes.isEmpty()) p
+                else p.copy(
+                    traceNodes = p.traceNodes.dropLast(1),
+                    updatedAtMillis = System.currentTimeMillis()
+                )
+            }
         }
     }
 
@@ -439,6 +510,10 @@ class VoltammetryViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun clearTrace() {
+        val profile = _uiState.value.activeProfile
+        if (profile != null && profile.traceNodes.isNotEmpty()) {
+            pushTraceUndoSnapshot(profile.id, profile.traceNodes)
+        }
         mutateActiveProfile { p ->
             p.copy(traceNodes = emptyList(), updatedAtMillis = System.currentTimeMillis())
         }

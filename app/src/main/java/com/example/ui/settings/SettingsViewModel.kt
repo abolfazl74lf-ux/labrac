@@ -24,9 +24,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
     val selectedPalette: StateFlow<AppScientificPalette> = themeRepository.selectedPalette
     val enableSurfaceTexture: StateFlow<Boolean> = themeRepository.enableSurfaceTexture
 
-    private val _includeApiKeys = MutableStateFlow(false)
-    val includeApiKeys: StateFlow<Boolean> = _includeApiKeys.asStateFlow()
-
     private val _localDataOverview = MutableStateFlow(LocalDataOverview())
     val localDataOverview: StateFlow<LocalDataOverview> = _localDataOverview.asStateFlow()
 
@@ -52,10 +49,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         themeRepository.setEnableSurfaceTexture(enabled)
     }
 
-    fun setIncludeApiKeys(include: Boolean) {
-        _includeApiKeys.value = include
-    }
-
     fun refreshLocalDataOverview() {
         viewModelScope.launch {
             _localDataOverview.value = backupManager.getLocalDataOverview()
@@ -70,7 +63,6 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             backupManager.exportBackupToUri(
                 destinationUri = destinationUri,
-                includeApiKeys = _includeApiKeys.value,
                 onStatusChange = { status ->
                     _backupRestoreStatus.value = status
                 }

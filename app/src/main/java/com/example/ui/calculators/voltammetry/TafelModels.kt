@@ -24,7 +24,8 @@ enum class TafelPlotType(val label: String) {
 
 enum class TafelToolMode(val label: String) {
     CALIBRATE("Calibrate"),
-    PICK_POINTS("Pick Points")
+    TRACE("Trace"),
+    ADJUST("Adjust")
 }
 
 enum class TafelCurrentUnit(val label: String) {

@@ -113,6 +113,10 @@ import com.example.data.ir.CalibrationPinType
 import com.example.data.ir.FtIrPeak
 import com.example.data.ir.IrCalibrationAxis
 import com.example.data.ir.NormalizedPoint
+import com.example.data.raman.RamanCalHandle2D
+import com.example.data.raman.RamanCalibration2D
+import com.example.data.raman.RamanCalibration2DEngine
+import com.example.data.raman.RamanPeakSortMode
 import com.example.ui.calculators.raman.digitizer.RAMAN_MAX_ZOOM
 import com.example.ui.calculators.raman.digitizer.RAMAN_MIN_ZOOM
 import com.example.ui.calculators.raman.digitizer.RamanCalibrationFineTuningBar
@@ -160,6 +164,7 @@ fun RamanAnalyzerScreen(
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val spectrumBitmap by viewModel.spectrumBitmap.collectAsStateWithLifecycle()
     val calibration by viewModel.calibration.collectAsStateWithLifecycle()
+    val calibration2D by viewModel.calibration2D.collectAsStateWithLifecycle()
     val digitizerUiState by viewModel.digitizerUiState.collectAsStateWithLifecycle()
     val markerNotes by viewModel.markerNotes.collectAsStateWithLifecycle()
 
@@ -421,6 +426,7 @@ fun RamanAnalyzerScreen(
                     },
                     spectrumBitmap = spectrumBitmap,
                     calibration = calibration,
+                    calibration2D = calibration2D,
                     digitizerUiState = digitizerUiState,
                     markerNotes = markerNotes,
                     onUpdateMarkerNote = { id, note -> viewModel.updateMarkerNote(id, note) },
@@ -454,15 +460,22 @@ fun RamanAnalyzerScreen(
                     onClearPins = { viewModel.clearAllMarkers() },
                     onToleranceChange = { viewModel.setTolerance(it) },
                     onCalibrationChanged = { viewModel.updateCalibration(it) },
+                    onCalibration2DChanged = { viewModel.updateCalibration2D(it) },
+                    onYBoundsChanged = { iMin, iMax -> viewModel.updateYBounds(iMin, iMax) },
+                    onToggleAutoNormalize = { viewModel.toggleAutoNormalize() },
+                    onPeakSortModeChange = { viewModel.setPeakSortMode(it) },
                     onMarkerAdded = { viewModel.addMarker(it) },
                     onMarkerMoved = { id, x -> viewModel.onMarkerDrag(id, x) },
+                    onMarkerMoved2D = { id, x, y -> viewModel.onMarkerDrag2D(id, x, y) },
                     onMarkerSelected = { viewModel.selectMarker(it) },
                     onClearSelection = { viewModel.selectMarker(null) },
                     onMarkerDeleted = { viewModel.deleteMarker(it) },
                     onNudgeMarker = { id, delta -> viewModel.nudgeMarkerWavenumber(id, delta) },
                     onAnalyzeSpectrum = { viewModel.analyzeIdentifiedPeaks() },
                     onSelectCalibrationPin = { viewModel.selectCalibrationPin(it) },
+                    onSelectCalHandle2D = { viewModel.selectCalHandle2D(it) },
                     onNudgeCalibrationPin = { pin, step -> viewModel.nudgeCalibrationPin(pin, step) },
+                    onNudgeCalHandle2D = { handle, dx, dy -> viewModel.nudgeCalibrationHandle2D(handle, dx, dy) },
                     onSearchInLibrary = { wn -> viewModel.searchInLibrary(wn) },
                     overlayCompounds = overlayCompounds,
                     onToggleOverlayVisibility = { viewModel.toggleOverlayVisibility(it) },
@@ -482,6 +495,9 @@ fun RamanAnalyzerScreen(
                 )
                 else -> RamanCompoundMatchTab(
                     pinnedShifts = digitizerUiState.markers.map { it.wavenumber },
+                    pinnedIntensities = digitizerUiState.markers.map { m ->
+                        digitizerUiState.pinRelIntensities[m.id] ?: m.transmission
+                    },
                     toleranceCm = digitizerUiState.toleranceCm,
                     sourceMode = matchSourceMode,
                     rawXyInputText = rawXyInputText,
@@ -545,7 +561,15 @@ fun RamanDigitizerTabContent(
     onSearchInLibrary: (Float) -> Unit,
     overlayCompounds: List<RamanOverlayEntry> = emptyList(),
     onToggleOverlayVisibility: (String) -> Unit = {},
-    onRemoveOverlay: (String) -> Unit = {}
+    onRemoveOverlay: (String) -> Unit = {},
+    calibration2D: RamanCalibration2D = RamanCalibration2D(),
+    onCalibration2DChanged: (RamanCalibration2D) -> Unit = {},
+    onYBoundsChanged: (Float, Float) -> Unit = { _, _ -> },
+    onToggleAutoNormalize: () -> Unit = {},
+    onPeakSortModeChange: (RamanPeakSortMode) -> Unit = {},
+    onMarkerMoved2D: (String, Float, Float) -> Unit = { _, _, _ -> },
+    onSelectCalHandle2D: (RamanCalHandle2D?) -> Unit = {},
+    onNudgeCalHandle2D: (RamanCalHandle2D, Int, Int) -> Unit = { _, _, _ -> }
 ) {
     val markers = digitizerUiState.markers
     val matches = digitizerUiState.peakMatches
@@ -563,6 +587,7 @@ fun RamanDigitizerTabContent(
     }
 
     var editingPinType by remember { mutableStateOf<CalibrationPinType?>(null) }
+    var editingYBoundIsMax by remember { mutableStateOf<Boolean?>(null) }
     var noteEditingMarker by remember { mutableStateOf<Pair<String, Float>?>(null) }
     val viewportState = rememberRamanViewportState()
 
@@ -689,9 +714,9 @@ fun RamanDigitizerTabContent(
                 ) {
                     Text(
                         text = if (canvasMode == RamanCanvasMode.CALIBRATE) {
-                            "Drag the 2D orange crosshairs freely in X and Y onto your spectrum's Raman Shift (cm⁻¹) axis line. Pinch with 2 fingers to zoom up to 6×."
+                            "Drag Origin, X-Max (orange), and Y-Max (teal) crosshairs onto your spectrum's axes. Pinch with 2 fingers to zoom up to 6×."
                         } else {
-                            "Tap canvas to add a peak pin, or drag any peak pill/stem. Pinch with 2 fingers to zoom up to 6×."
+                            "Tap a peak apex to pin its (cm⁻¹, I/I₀%), or drag any pin dot freely in 2D. Pinch with 2 fingers to zoom up to 6×."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -931,6 +956,65 @@ fun RamanDigitizerTabContent(
                                 )
                             },
                             modifier = Modifier.testTag("raman_right_anchor_chip")
+                        )
+                    }
+
+                    // 2D Y-Axis Intensity Bounds Pills (`I Min` & `I Max`, matching XRD Phase Analyzer)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val iMinLabel = RamanCalibration2DEngine.formatIntensityValue(calibration2D.iMin, true)
+                        val iMaxLabel = RamanCalibration2DEngine.formatIntensityValue(calibration2D.iMax, true)
+                        InputChip(
+                            selected = editingYBoundIsMax == false,
+                            onClick = {
+                                onClearSelection()
+                                onSelectCalHandle2D(RamanCalHandle2D.ORIGIN)
+                                editingYBoundIsMax = false
+                            },
+                            label = {
+                                Text(
+                                    text = "I Min: $iMinLabel",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = "Edit I Min",
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("raman_i_min_chip")
+                        )
+                        InputChip(
+                            selected = digitizerUiState.selectedCalHandle2D == RamanCalHandle2D.Y_MAX || editingYBoundIsMax == true,
+                            onClick = {
+                                onClearSelection()
+                                onSelectCalHandle2D(RamanCalHandle2D.Y_MAX)
+                                editingYBoundIsMax = true
+                            },
+                            label = {
+                                Text(
+                                    text = "I Max: $iMaxLabel",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            trailingIcon = {
+                                Icon(
+                                    Icons.Default.Edit,
+                                    contentDescription = "Edit I Max",
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            },
+                            modifier = Modifier.testTag("raman_i_max_chip")
                         )
                     }
 
@@ -1201,7 +1285,17 @@ fun RamanDigitizerTabContent(
                                 onSelectCalibrationPin(pin)
                                 editingPinType = pin
                             },
-                            overlayEntries = visibleCanvasOverlays
+                            overlayEntries = visibleCanvasOverlays,
+                            calibration2D = calibration2D,
+                            onCalibration2DChanged = onCalibration2DChanged,
+                            markerNormY = digitizerUiState.markerNormY,
+                            pinRelIntensities = digitizerUiState.pinRelIntensities,
+                            onMarkerMoved2D = onMarkerMoved2D,
+                            selectedCalHandle2D = digitizerUiState.selectedCalHandle2D,
+                            onCalHandle2DSelected = { handle ->
+                                onClearSelection()
+                                onSelectCalHandle2D(handle)
+                            }
                         )
 
                         if (spectrumBitmap == null) {
@@ -1244,23 +1338,36 @@ fun RamanDigitizerTabContent(
 
         // 2.5 Fine-Tuning Nudge Controller (Proportional typography, no commas)
         item {
-            if (digitizerUiState.selectedCalibrationPin != null) {
+            val activeCalHandle = digitizerUiState.selectedCalHandle2D
+            if (activeCalHandle != null || digitizerUiState.selectedCalibrationPin != null) {
                 RamanCalibrationFineTuningBar(
                     selectedPin = digitizerUiState.selectedCalibrationPin,
+                    selectedHandle2D = activeCalHandle,
                     calibration = calibration,
+                    calibration2D = calibration2D,
                     onNudge = { delta ->
-                        digitizerUiState.selectedCalibrationPin?.let { pin ->
-                            onNudgeCalibrationPin(pin, delta)
+                        if (activeCalHandle != null) {
+                            onNudgeCalHandle2D(activeCalHandle, delta, 0)
+                        } else {
+                            digitizerUiState.selectedCalibrationPin?.let { pin ->
+                                onNudgeCalibrationPin(pin, delta)
+                            }
                         }
+                    },
+                    onNudge2D = { dx, dy ->
+                        activeCalHandle?.let { onNudgeCalHandle2D(it, dx, dy) }
                     },
                     onDeleteSplitPin = {
                         onTogglePiecewise()
-                        onSelectCalibrationPin(null)
+                        onSelectCalHandle2D(null)
                     },
                     onEditWavenumber = {
                         editingPinType = digitizerUiState.selectedCalibrationPin
                     },
-                    onClose = { onSelectCalibrationPin(null) }
+                    onEditYMax = {
+                        editingYBoundIsMax = true
+                    },
+                    onClose = { onSelectCalHandle2D(null) }
                 )
             } else {
                 val activeSelectedId = digitizerUiState.selectedPeakId ?: digitizerUiState.selectedMarkerId
@@ -1268,8 +1375,12 @@ fun RamanDigitizerTabContent(
                 val selectedPeak = selectedMarker?.let {
                     FtIrPeak(id = it.id, wavenumber = it.wavenumber, transmission = it.transmission)
                 }
+                val selectedRelPct = selectedMarker?.let {
+                    digitizerUiState.pinRelIntensities[it.id] ?: it.transmission
+                }
                 RamanPeakFineTuningBar(
                     selectedPeak = selectedPeak,
+                    relIntensityPct = selectedRelPct,
                     onNudge = { delta ->
                         selectedPeak?.let { onNudgeMarker(it.id, delta.toFloat()) }
                     },
@@ -1277,6 +1388,24 @@ fun RamanDigitizerTabContent(
                         selectedPeak?.let { onMarkerDeleted(it.id) }
                     },
                     onClose = onClearSelection
+                )
+            }
+        }
+
+        // 2.75 Live Extracted Peaks Summary Card (Shift cm⁻¹ + I/I₀ %, sort toggle, Auto-Normalize I/I₀)
+        if (markers.isNotEmpty()) {
+            item {
+                RamanExtractedPeaksSummaryCard(
+                    markers = markers,
+                    pinRelIntensities = digitizerUiState.pinRelIntensities,
+                    pinRawIntensities = digitizerUiState.pinIntensities,
+                    calibration2D = calibration2D,
+                    sortMode = digitizerUiState.peakSortMode,
+                    selectedMarkerId = digitizerUiState.selectedPeakId ?: digitizerUiState.selectedMarkerId,
+                    onSortModeChange = onPeakSortModeChange,
+                    onToggleAutoNormalize = onToggleAutoNormalize,
+                    onSelectMarker = onMarkerSelected,
+                    onDeleteMarker = onMarkerDeleted
                 )
             }
         }
@@ -1444,6 +1573,25 @@ fun RamanDigitizerTabContent(
         )
     }
 
+    // Edit Y-Axis Intensity Bound (`I Min` or `I Max`) Dialog
+    val editingYMax = editingYBoundIsMax
+    if (editingYMax != null) {
+        EditRamanYBoundDialog(
+            isMax = editingYMax,
+            currentValue = if (editingYMax) calibration2D.iMax else calibration2D.iMin,
+            otherBound = if (editingYMax) calibration2D.iMin else calibration2D.iMax,
+            onConfirm = { newVal ->
+                if (editingYMax) {
+                    onYBoundsChanged(calibration2D.iMin, newVal)
+                } else {
+                    onYBoundsChanged(newVal, calibration2D.iMax)
+                }
+                editingYBoundIsMax = null
+            },
+            onDismiss = { editingYBoundIsMax = null }
+        )
+    }
+
     // Optional Peak Band Assignment Note Dialog
     val noteTarget = noteEditingMarker
     if (noteTarget != null) {
@@ -1539,13 +1687,31 @@ fun RamanPeakMatchCard(
                         color = PrimaryPurple,
                         maxLines = 1
                     )
-                    Spacer(Modifier.width(8.dp))
+                    Spacer(Modifier.width(6.dp))
+                    val relPct = match.relIntensity.roundToInt().coerceIn(0, 100)
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = PrimaryPurple.copy(alpha = 0.12f)
+                    ) {
+                        Text(
+                            text = "I/I₀ $relPct%",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                            color = PrimaryPurple,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                    Spacer(Modifier.width(6.dp))
                     Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHighest
                     ) {
                         Text(
-                            text = if (match.matchedPeaks.isEmpty()) "Unassigned" else "${match.matchedPeaks.size} candidates",
+                            text = if (match.matchedPeaks.isEmpty()) "Unassigned" else "${match.matchedPeaks.size} match",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                             color = if (match.matchedPeaks.isEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1948,6 +2114,311 @@ private fun EditRamanCalibrationDialog(
                 },
                 enabled = isValid,
                 modifier = Modifier.testTag("save_raman_calibration_button")
+            ) {
+                Text("Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+@Composable
+private fun RamanExtractedPeaksSummaryCard(
+    markers: List<com.example.data.ir.IrMarker>,
+    pinRelIntensities: Map<String, Float>,
+    pinRawIntensities: Map<String, Float>,
+    calibration2D: RamanCalibration2D,
+    sortMode: RamanPeakSortMode,
+    selectedMarkerId: String?,
+    onSortModeChange: (RamanPeakSortMode) -> Unit,
+    onToggleAutoNormalize: () -> Unit,
+    onSelectMarker: (String) -> Unit,
+    onDeleteMarker: (String) -> Unit
+) {
+    val sortedMarkers = remember(markers, pinRelIntensities, sortMode) {
+        when (sortMode) {
+            RamanPeakSortMode.SHIFT_ASC -> markers.sortedBy { it.wavenumber }
+            RamanPeakSortMode.INTENSITY_DESC -> markers.sortedByDescending { m ->
+                pinRelIntensities[m.id] ?: m.transmission
+            }
+        }
+    }
+
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("raman_extracted_peaks_summary_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Extracted Peaks (${markers.size})",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = PrimaryPurple
+                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    RamanPeakSortMode.entries.forEach { mode ->
+                        FilterChip(
+                            selected = sortMode == mode,
+                            onClick = { onSortModeChange(mode) },
+                            label = {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            modifier = Modifier.testTag("raman_sort_${mode.name.lowercase()}")
+                        )
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = calibration2D.autoNormalize,
+                    onClick = onToggleAutoNormalize,
+                    label = {
+                        Text(
+                            text = if (calibration2D.autoNormalize) "Auto-Normalize I/I₀: ON" else "Auto-Normalize I/I₀: OFF",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    },
+                    modifier = Modifier.testTag("raman_auto_normalize_chip")
+                )
+                if (calibration2D.isCustomCountsScale) {
+                    Text(
+                        text = "${RamanCalibration2DEngine.formatIntensityValue(calibration2D.iMin, true)}–${RamanCalibration2DEngine.formatIntensityValue(calibration2D.iMax, true)} cts",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "#",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(26.dp)
+                )
+                Text(
+                    text = "Shift (cm⁻¹)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Text(
+                    text = "I/I₀ (%)",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.width(64.dp)
+                )
+                if (calibration2D.isCustomCountsScale) {
+                    Text(
+                        text = "Raw",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.width(54.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(36.dp))
+            }
+
+            sortedMarkers.forEachIndexed { idx, marker ->
+                val isSelected = marker.id == selectedMarkerId
+                val relPct = (pinRelIntensities[marker.id] ?: marker.transmission).roundToInt().coerceIn(0, 100)
+                val rawVal = pinRawIntensities[marker.id] ?: relPct.toFloat()
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = if (isSelected) PrimaryPurple.copy(alpha = 0.10f) else Color.Transparent,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectMarker(marker.id) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 6.dp, end = 0.dp, top = 2.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${idx + 1}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = if (isSelected) PrimaryPurple else MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                            modifier = Modifier.width(26.dp)
+                        )
+                        Text(
+                            text = "${marker.wavenumber.roundToInt()}",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = if (isSelected) PrimaryPurple else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = "$relPct%",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = if (relPct >= 90) Color(0xFF0F766E) else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.width(64.dp)
+                        )
+                        if (calibration2D.isCustomCountsScale) {
+                            Text(
+                                text = RamanCalibration2DEngine.formatIntensityValue(rawVal, true),
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                modifier = Modifier.width(54.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { onDeleteMarker(marker.id) },
+                            modifier = Modifier.testTag("raman_summary_delete_${marker.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete peak pin",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun EditRamanYBoundDialog(
+    isMax: Boolean,
+    currentValue: Float,
+    otherBound: Float,
+    onConfirm: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var textValue by remember(currentValue) {
+        mutableStateOf(
+            if (currentValue == currentValue.roundToInt().toFloat()) {
+                currentValue.roundToInt().toString()
+            } else {
+                currentValue.toString()
+            }
+        )
+    }
+    val parsedValue = textValue.toFloatOrNull()
+    val isValid = parsedValue != null &&
+        parsedValue.isFinite() &&
+        kotlin.math.abs(parsedValue - otherBound) > 1e-3f
+
+    val title = if (isMax) "Edit Y-Axis Top (I Max)" else "Edit Y-Axis Baseline (I Min)"
+    val presets = if (isMax) listOf(100, 1000, 5000, 10000) else listOf(0, 10, 100, 500)
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Set the calibrated intensity value (relative % or raw detector counts) corresponding to this horizontal grid boundary:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedTextField(
+                    value = textValue,
+                    onValueChange = { raw ->
+                        textValue = raw.filter { ch -> ch.isDigit() || ch == '.' || ch == '-' }
+                    },
+                    label = { Text(if (isMax) "I Max Value" else "I Min Value") },
+                    singleLine = true,
+                    isError = !isValid && textValue.isNotEmpty(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("raman_y_bound_input")
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    presets.forEach { preset ->
+                        AssistChip(
+                            onClick = { textValue = preset.toString() },
+                            label = {
+                                Text(
+                                    text = "$preset",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { parsedValue?.let { onConfirm(it) } },
+                enabled = isValid,
+                modifier = Modifier.testTag("save_raman_y_bound_button")
             ) {
                 Text("Apply")
             }

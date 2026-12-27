@@ -19,6 +19,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -33,6 +34,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -56,6 +59,8 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 private val TafelTeal = Color(0xFF0D9488)
+private val TafelTealBright = Color(0xFF14B8A6)
+private val TafelSelectedAccent = Color(0xFFD81B60)
 private val TafelOrigin = Color(0xFF0F766E)
 private val TafelXMax = Color(0xFF2563EB)
 private val TafelYMax = Color(0xFF7C3AED)
@@ -78,23 +83,40 @@ fun TafelImageDigitizerCanvas(
     isZoomPanLocked: Boolean,
     onCanvasSizeChanged: (IntSize) -> Unit,
     onUpdateCorner: (CvCalibrationCorner, CvNormPoint) -> Unit,
-    onAddPoint: (CvNormPoint) -> Unit,
+    onBeginUndoSnapshot: () -> Unit,
+    onCommitTraceStroke: (List<CvNormPoint>) -> Unit,
     onMovePoint: (Int, CvNormPoint) -> Unit,
+    onInsertPointOnCurve: (CvNormPoint) -> Boolean,
     modifier: Modifier = Modifier
 ) {
     val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
     val density = LocalDensity.current
-    val hitRadiusPx = with(density) { 22.dp.toPx() }
-    val dragSlopPx = with(density) { 6.dp.toPx() }
+    val hitRadiusPx = with(density) { 24.dp.toPx() }
+    val minHitRadiusPx = with(density) { 15.dp.toPx() }
+    val dragSlopPx = with(density) { 7.dp.toPx() }
     val loupeDiameterPx = with(density) { 96.dp.toPx() }
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var activeDrag by remember { mutableStateOf<TafelDragState?>(null) }
+    var selectedIdx by remember { mutableIntStateOf(-1) }
+    var draggingIdx by remember { mutableIntStateOf(-1) }
+    var liveStroke by remember { mutableStateOf<List<CvNormPoint>>(emptyList()) }
 
     val latestCal by rememberUpdatedState(calibration)
     val latestPts by rememberUpdatedState(pickedPoints)
     val latestMode by rememberUpdatedState(toolMode)
     val latestLocked by rememberUpdatedState(isZoomPanLocked)
+    val latestOnBeginUndo by rememberUpdatedState(onBeginUndoSnapshot)
+    val latestOnCommitStroke by rememberUpdatedState(onCommitTraceStroke)
+    val latestOnInsert by rememberUpdatedState(onInsertPointOnCurve)
+
+    val splineNorm = remember(pickedPoints) {
+        if (pickedPoints.size >= 3) {
+            VoltammetrySplineEngine.evaluateMonotoneCubicSpline(pickedPoints, samplesPerSegment = 18)
+        } else {
+            pickedPoints.sortedBy { it.u }
+        }
+    }
 
     fun computePlotRect(size: IntSize): Rect {
         val w = size.width.toFloat().coerceAtLeast(1f)
@@ -141,35 +163,50 @@ fun TafelImageDigitizerCanvas(
                     val startView = down.position
                     val rect = computePlotRect(canvasSize)
                     val startContent = viewport.viewToContent(startView, canvasSize)
-                    val hitR = hitRadiusPx / viewport.scale
+                    val zNow = viewport.scale.coerceAtLeast(1f)
+                    val hitR = (hitRadiusPx / zNow).coerceAtLeast(minHitRadiusPx / zNow)
                     val mode = latestMode
 
                     var hitCorner: CvCalibrationCorner? = null
                     var hitPtIdx = -1
                     var grabOffset = Offset.Zero
+                    var isTracing = false
+                    var adjustBgOrTap = false
 
-                    if (mode == TafelToolMode.CALIBRATE) {
-                        val corners = listOf(
-                            CvCalibrationCorner.ORIGIN to latestCal.origin,
-                            CvCalibrationCorner.X_MAX to latestCal.xMax,
-                            CvCalibrationCorner.Y_MAX to latestCal.yMax
-                        )
-                        val best = corners.map { (c, norm) ->
-                            val pos = normToContent(norm, rect)
-                            Triple(c, pos, hypot(startContent.x - pos.x, startContent.y - pos.y))
-                        }.minByOrNull { it.third }
-                        if (best != null && best.third <= hitR) {
-                            hitCorner = best.first
-                            grabOffset = best.second - startContent
+                    when (mode) {
+                        TafelToolMode.CALIBRATE -> {
+                            val corners = listOf(
+                                CvCalibrationCorner.ORIGIN to latestCal.origin,
+                                CvCalibrationCorner.X_MAX to latestCal.xMax,
+                                CvCalibrationCorner.Y_MAX to latestCal.yMax
+                            )
+                            val best = corners.map { (c, norm) ->
+                                val pos = normToContent(norm, rect)
+                                Triple(c, pos, hypot(startContent.x - pos.x, startContent.y - pos.y))
+                            }.minByOrNull { it.third }
+                            if (best != null && best.third <= hitR) {
+                                hitCorner = best.first
+                                grabOffset = best.second - startContent
+                            }
                         }
-                    } else {
-                        val best = latestPts.mapIndexed { idx, norm ->
-                            val pos = normToContent(norm, rect)
-                            Triple(idx, pos, hypot(startContent.x - pos.x, startContent.y - pos.y))
-                        }.minByOrNull { it.third }
-                        if (best != null && best.third <= hitR) {
-                            hitPtIdx = best.first
-                            grabOffset = best.second - startContent
+                        TafelToolMode.TRACE -> {
+                            isTracing = true
+                            liveStroke = listOf(contentToNorm(startContent, rect))
+                        }
+                        TafelToolMode.ADJUST -> {
+                            val best = latestPts.mapIndexed { idx, norm ->
+                                val pos = normToContent(norm, rect)
+                                Triple(idx, pos, hypot(startContent.x - pos.x, startContent.y - pos.y))
+                            }.minByOrNull { it.third }
+                            if (best != null && best.third <= hitR) {
+                                hitPtIdx = best.first
+                                selectedIdx = hitPtIdx
+                                draggingIdx = hitPtIdx
+                                grabOffset = best.second - startContent
+                                latestOnBeginUndo()
+                            } else {
+                                adjustBgOrTap = true
+                            }
                         }
                     }
 
@@ -181,8 +218,15 @@ fun TafelImageDigitizerCanvas(
                         if (pressed.isEmpty()) break
 
                         if (pressed.size >= 2) {
+                            if (isTracing) {
+                                isTracing = false
+                                liveStroke = emptyList()
+                            }
                             multiTouch = true
                             activeDrag = null
+                            draggingIdx = -1
+                            hitCorner = null
+                            hitPtIdx = -1
                             if (!latestLocked) {
                                 val z = event.calculateZoom()
                                 val pan = event.calculatePan()
@@ -198,7 +242,14 @@ fun TafelImageDigitizerCanvas(
                         if (hypot(ch.position.x - startView.x, ch.position.y - startView.y) > dragSlopPx) {
                             moved = true
                         }
-                        if (!multiTouch && (hitCorner != null || hitPtIdx >= 0)) {
+                        if (isTracing) {
+                            val norm = contentToNorm(viewport.viewToContent(ch.position, canvasSize), rect)
+                            val prev = liveStroke.lastOrNull()
+                            if (prev == null || hypot(norm.u - prev.u, norm.v - prev.v) >= 0.003f) {
+                                liveStroke = liveStroke + norm
+                            }
+                            ch.consume()
+                        } else if (!multiTouch && (hitCorner != null || hitPtIdx >= 0)) {
                             val norm = contentToNorm(viewport.viewToContent(ch.position, canvasSize) + grabOffset, rect)
                             if (hitCorner != null) {
                                 onUpdateCorner(hitCorner, norm)
@@ -210,7 +261,7 @@ fun TafelImageDigitizerCanvas(
                                 activeDrag = TafelDragState(hitCorner.label, norm, cColor, ch.position)
                             } else {
                                 onMovePoint(hitPtIdx, norm)
-                                activeDrag = TafelDragState("P${hitPtIdx + 1}", norm, TafelTeal, ch.position)
+                                activeDrag = TafelDragState("Node", norm, TafelSelectedAccent, ch.position)
                             }
                             ch.consume()
                         } else if (!multiTouch && !latestLocked && viewport.scale > 1.001f && moved) {
@@ -219,9 +270,18 @@ fun TafelImageDigitizerCanvas(
                         }
                     }
 
+                    val finishedStroke = liveStroke
+                    liveStroke = emptyList()
                     activeDrag = null
-                    if (!multiTouch && !moved && hitPtIdx < 0 && mode == TafelToolMode.PICK_POINTS) {
-                        onAddPoint(contentToNorm(startContent, rect))
+                    draggingIdx = -1
+
+                    if (!multiTouch) {
+                        if (isTracing && finishedStroke.size >= 2) {
+                            latestOnCommitStroke(finishedStroke)
+                        } else if (!moved && adjustBgOrTap) {
+                            val inserted = latestOnInsert(contentToNorm(startContent, rect))
+                            if (!inserted) selectedIdx = -1
+                        }
                     }
                 }
             }
@@ -236,7 +296,18 @@ fun TafelImageDigitizerCanvas(
                 scale(scaleX = viewport.scale, scaleY = viewport.scale, pivot = Offset.Zero)
                 translate(left = -cx, top = -cy)
             }) {
-                drawTafelScene(imageBitmap, rect, calibration, pickedPoints, toolMode, 1f / viewport.scale.coerceAtLeast(1f))
+                drawTafelScene(
+                    imageBitmap = imageBitmap,
+                    plotRect = rect,
+                    calibration = calibration,
+                    splineNorm = splineNorm,
+                    nodes = pickedPoints,
+                    liveStroke = liveStroke,
+                    toolMode = toolMode,
+                    selectedIdx = selectedIdx,
+                    draggingIdx = draggingIdx,
+                    invScale = 1f / viewport.scale.coerceAtLeast(1f)
+                )
             }
 
             activeDrag?.let { drag ->
@@ -245,7 +316,7 @@ fun TafelImageDigitizerCanvas(
                 val placeLeft = drag.pointerViewPos.x > size.width * 0.5f
                 val lc = Offset(if (placeLeft) margin + radius else size.width - margin - radius, margin + radius)
                 val target = normToContent(drag.normPoint, rect)
-                val lZoom = 2.5f
+                val lZoom = (viewport.scale * 2.5f).coerceAtLeast(2.5f)
                 drawCircle(Color.Black.copy(alpha = 0.2f), radius + 3.dp.toPx(), lc + Offset(0f, 2.dp.toPx()))
                 drawCircle(Color.White, radius, lc)
                 val clip = Path().apply { addOval(Rect(lc.x - radius, lc.y - radius, lc.x + radius, lc.y + radius)) }
@@ -255,7 +326,18 @@ fun TafelImageDigitizerCanvas(
                         scale(scaleX = lZoom, scaleY = lZoom, pivot = Offset.Zero)
                         translate(left = -target.x, top = -target.y)
                     }) {
-                        drawTafelScene(imageBitmap, rect, calibration, pickedPoints, toolMode, 1f / lZoom)
+                        drawTafelScene(
+                            imageBitmap = imageBitmap,
+                            plotRect = rect,
+                            calibration = calibration,
+                            splineNorm = splineNorm,
+                            nodes = pickedPoints,
+                            liveStroke = emptyList(),
+                            toolMode = toolMode,
+                            selectedIdx = selectedIdx,
+                            draggingIdx = -1,
+                            invScale = 1f / lZoom
+                        )
                     }
                     val ch = 11.dp.toPx()
                     drawLine(drag.accent, Offset(lc.x - ch, lc.y), Offset(lc.x + ch, lc.y), 1.6.dp.toPx())
@@ -287,7 +369,7 @@ fun TafelImageDigitizerCanvas(
             }
         }
 
-        if (imageBitmap == null && pickedPoints.isEmpty()) {
+        if (imageBitmap == null && pickedPoints.isEmpty() && liveStroke.isEmpty()) {
             Surface(
                 color = Color.White.copy(alpha = 0.92f),
                 shape = RoundedCornerShape(12.dp),
@@ -306,8 +388,12 @@ private fun DrawScope.drawTafelScene(
     imageBitmap: androidx.compose.ui.graphics.ImageBitmap?,
     plotRect: Rect,
     calibration: CvCalibration2D,
-    pickedPoints: List<CvNormPoint>,
+    splineNorm: List<CvNormPoint>,
+    nodes: List<CvNormPoint>,
+    liveStroke: List<CvNormPoint>,
     toolMode: TafelToolMode,
+    selectedIdx: Int,
+    draggingIdx: Int,
     invScale: Float
 ) {
     drawRect(Color.White, plotRect.topLeft, Size(plotRect.width, plotRect.height))
@@ -332,18 +418,61 @@ private fun DrawScope.drawTafelScene(
         drawLine(c, o + vy * f, o + vy * f + vx, strokeWidth = (if (border) 1.6f else 1f) * invScale, pathEffect = if (border) null else dashed)
     }
 
-    // Draw line connecting picked points in Tafel region
-    if (pickedPoints.size >= 2) {
-        val sorted = pickedPoints.map { pt(it) }.sortedBy { it.x }
-        for (i in 0 until sorted.lastIndex) {
-            drawLine(TafelTeal.copy(alpha = 0.8f), sorted[i], sorted[i + 1], strokeWidth = 2.2f * invScale)
+    // Smooth Fritsch–Carlson monotone cubic spline (zero overshoot)
+    if (splineNorm.size >= 2) {
+        val curveAlpha = when (toolMode) {
+            TafelToolMode.ADJUST -> 0.96f
+            TafelToolMode.TRACE -> if (liveStroke.isNotEmpty()) 0.25f else 0.92f
+            TafelToolMode.CALIBRATE -> 0.45f
         }
+        val path = Path().apply {
+            splineNorm.forEachIndexed { idx, p ->
+                val s = pt(p)
+                if (idx == 0) moveTo(s.x, s.y) else lineTo(s.x, s.y)
+            }
+        }
+        val strokePx = (2.6.dp.toPx() * invScale).coerceAtLeast(1.0.dp.toPx())
+        drawPath(path, Color.White.copy(alpha = 0.85f * curveAlpha), style = Stroke(strokePx * 1.9f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(path, TafelTeal.copy(alpha = curveAlpha), style = Stroke(strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round))
     }
 
-    pickedPoints.forEach { norm ->
-        val c = pt(norm)
-        drawCircle(Color.White, 7.5f * invScale, c)
-        drawCircle(TafelTeal, 5.2f * invScale, c)
+    // Live freehand trace preview (NO node dots while tracing!)
+    if (liveStroke.size >= 2) {
+        val livePath = Path().apply {
+            liveStroke.forEachIndexed { idx, p ->
+                val s = pt(p)
+                if (idx == 0) moveTo(s.x, s.y) else lineTo(s.x, s.y)
+            }
+        }
+        drawPath(livePath, Color.White.copy(alpha = 0.88f), style = Stroke((5.8.dp.toPx() * invScale).coerceAtLeast(2.2.dp.toPx()), cap = StrokeCap.Round, join = StrokeJoin.Round))
+        drawPath(livePath, TafelTealBright, style = Stroke((3.2.dp.toPx() * invScale).coerceAtLeast(1.2.dp.toPx()), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    }
+
+    // Crisp hollow circular node handles ONLY in Adjust mode
+    if (toolMode == TafelToolMode.ADJUST && nodes.isNotEmpty()) {
+        val nodeR = (5.8.dp.toPx() * invScale).coerceAtLeast(2.4.dp.toPx())
+        val selNodeR = (7.2.dp.toPx() * invScale).coerceAtLeast(3.0.dp.toPx())
+        val strokeW = (2.0.dp.toPx() * invScale).coerceAtLeast(0.85.dp.toPx())
+        val selStrokeW = (2.5.dp.toPx() * invScale).coerceAtLeast(1.0.dp.toPx())
+
+        nodes.forEachIndexed { idx, norm ->
+            val c = pt(norm)
+            val isSel = idx == selectedIdx
+            if (idx == draggingIdx) {
+                val dash = PathEffect.dashPathEffect(floatArrayOf(6f * invScale, 6f * invScale))
+                drawLine(TafelSelectedAccent.copy(alpha = 0.6f), Offset(plotRect.left, c.y), Offset(plotRect.right, c.y), 0.9.dp.toPx() * invScale, pathEffect = dash)
+                drawLine(TafelSelectedAccent.copy(alpha = 0.6f), Offset(c.x, plotRect.top), Offset(c.x, plotRect.bottom), 0.9.dp.toPx() * invScale, pathEffect = dash)
+            }
+            if (isSel) {
+                drawCircle(TafelSelectedAccent.copy(alpha = 0.22f), (13.dp.toPx() * invScale).coerceAtLeast(6.dp.toPx()), c)
+            }
+            val r = if (isSel) selNodeR else nodeR
+            drawCircle(Color.White.copy(alpha = 0.94f), r, c)
+            drawCircle(if (isSel) TafelSelectedAccent else TafelTeal, r, c, style = Stroke(if (isSel) selStrokeW else strokeW))
+            if (isSel) {
+                drawCircle(TafelSelectedAccent, (2.2.dp.toPx() * invScale).coerceAtLeast(1.dp.toPx()), c)
+            }
+        }
     }
 
     val isCal = toolMode == TafelToolMode.CALIBRATE

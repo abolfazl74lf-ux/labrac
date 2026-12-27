@@ -34,6 +34,7 @@ data class TgaDtgUiState(
     val selectedCorner: TgaDtgCalCorner? = TgaDtgCalCorner.ORIGIN,
     val calibration: TgaDtgCalibration2D = TgaDtgEngine.defaultCalibration(),
     val points: List<TgaDtgPoint> = emptyList(),
+    val activeTraceStroke: List<TgaDtgNormPoint> = emptyList(),
     val selectedPointId: String? = null,
     val steps: List<TgaDegradationStep> = emptyList(),
     val annotations: String = "",
@@ -162,6 +163,7 @@ class TgaDtgViewModel : ViewModel() {
                 sourceMode = ws?.resolveSourceMode() ?: profile.resolveSourceMode(),
                 calibration = ws?.calibration ?: TgaDtgEngine.defaultCalibration(yUnit = resolvedYUnit, initialMassMg = resolvedM0),
                 points = ws?.points ?: emptyList(),
+                activeTraceStroke = emptyList(),
                 selectedPointId = null,
                 steps = ws?.steps ?: emptyList(),
                 annotations = ws?.annotations ?: "",
@@ -248,6 +250,7 @@ class TgaDtgViewModel : ViewModel() {
                 activeMode = TgaDtgDigitizerMode.CALIBRATE,
                 calibration = cal,
                 points = emptyList(),
+                activeTraceStroke = emptyList(),
                 selectedPointId = null,
                 steps = emptyList(),
                 annotations = notes.trim(),
@@ -550,22 +553,143 @@ class TgaDtgViewModel : ViewModel() {
         pushUndo()
     }
 
-    fun addTracePointAtNorm(norm: TgaDtgNormPoint) {
+    fun startFreehandTrace(norm: TgaDtgNormPoint) {
+        _uiState.update {
+            it.copy(
+                activeTraceStroke = listOf(norm),
+                selectedPointId = null
+            )
+        }
+    }
+
+    fun appendFreehandTrace(norm: TgaDtgNormPoint) {
+        _uiState.update { current ->
+            val last = current.activeTraceStroke.lastOrNull()
+            if (last != null) {
+                val du = norm.u - last.u
+                val dv = norm.v - last.v
+                if (du * du + dv * dv < 0.00001f) return@update current
+            }
+            current.copy(activeTraceStroke = current.activeTraceStroke + norm)
+        }
+    }
+
+    fun cancelFreehandTrace() {
+        _uiState.update { current ->
+            if (current.activeTraceStroke.isEmpty()) current
+            else current.copy(activeTraceStroke = emptyList())
+        }
+    }
+
+    fun finishFreehandTrace() {
         val st = _uiState.value
-        val data = st.calibration.normToData(norm.u, norm.v) ?: return
-        val m0 = st.initialMassMg.coerceAtLeast(0.0001)
-        val weightPct = when (st.yUnit) {
-            TgaDtgYUnit.WEIGHT_PCT -> data.second
-            TgaDtgYUnit.MASS_MG -> (data.second / m0) * 100.0
-        }.coerceIn(0.0, 130.0)
+        val stroke = st.activeTraceStroke
+        if (stroke.size < 2) {
+            _uiState.update { it.copy(activeTraceStroke = emptyList()) }
+            return
+        }
+
+        val simplifiedNorms = TgaSplineEngine.simplifyAndResampleTrace(
+            rawPoints = stroke,
+            calibration = st.calibration,
+            targetMinNodes = 12,
+            targetMaxNodes = 28
+        )
+
+        if (simplifiedNorms.size < 2) {
+            _uiState.update {
+                it.copy(
+                    activeTraceStroke = emptyList(),
+                    statusMessage = "Trace a wider curve across the calibrated temperature axis."
+                )
+            }
+            return
+        }
+
+        val newPoints = TgaSplineEngine.nodesToCalibratedPoints(
+            nodes = simplifiedNorms,
+            calibration = st.calibration,
+            yUnit = st.yUnit,
+            initialMassMg = st.initialMassMg
+        )
+
+        if (newPoints.size < 2) {
+            _uiState.update {
+                it.copy(
+                    activeTraceStroke = emptyList(),
+                    statusMessage = "Could not map trace to calibrated bounds. Check calibration pins."
+                )
+            }
+            return
+        }
 
         pushUndo()
-        val newPt = TgaDtgPoint(
-            temperatureC = data.first,
-            weightPct = weightPct,
-            normU = norm.u,
-            normV = norm.v
+        _uiState.update {
+            it.copy(
+                points = newPoints,
+                activeTraceStroke = emptyList(),
+                selectedPointId = null,
+                activeMode = TgaDtgDigitizerMode.ADJUST,
+                hasManualSteps = false,
+                statusMessage = "${newPoints.size} control nodes generated. Drag any node to refine, or tap the curve to insert."
+            )
+        }
+        recomputeAnalysis(autoDetectSteps = true, persistAfter = true)
+    }
+
+    fun insertNodeOnCurve(tapNorm: TgaDtgNormPoint): Boolean {
+        val st = _uiState.value
+        val currentNodes = st.points.mapNotNull { pt ->
+            val u = pt.normU
+            val v = pt.normV
+            if (st.sourceMode == TgaDtgSourceMode.PHOTO && u != null && v != null) {
+                TgaDtgNormPoint(u, v)
+            } else {
+                st.calibration.dataToNorm(pt.temperatureC, pt.displayY(st.yUnit, st.initialMassMg))
+            }
+        }
+        val insertion = TgaSplineEngine.findCurveInsertionPoint(tapNorm, currentNodes) ?: return false
+
+        // Avoid inserting directly on top of an existing node
+        val tooClose = currentNodes.any { node ->
+            val du = node.u - insertion.u
+            val dv = node.v - insertion.v
+            du * du + dv * dv < 0.00025f
+        }
+        if (tooClose) return false
+
+        val insertedList = TgaSplineEngine.nodesToCalibratedPoints(
+            nodes = listOf(insertion),
+            calibration = st.calibration,
+            yUnit = st.yUnit,
+            initialMassMg = st.initialMassMg
         )
+        val newPt = insertedList.firstOrNull() ?: return false
+
+        pushUndo()
+        val updated = (st.points + newPt).sortedBy { it.temperatureC }
+        _uiState.update {
+            it.copy(
+                points = updated,
+                selectedPointId = newPt.id,
+                statusMessage = "Inserted node #${updated.indexOfFirst { p -> p.id == newPt.id } + 1} (${updated.size} nodes)"
+            )
+        }
+        recomputeAnalysis(autoDetectSteps = !_uiState.value.hasManualSteps)
+        scheduleSave()
+        return true
+    }
+
+    fun addTracePointAtNorm(norm: TgaDtgNormPoint) {
+        val st = _uiState.value
+        val newPt = TgaSplineEngine.nodesToCalibratedPoints(
+            nodes = listOf(norm),
+            calibration = st.calibration,
+            yUnit = st.yUnit,
+            initialMassMg = st.initialMassMg
+        ).firstOrNull() ?: return
+
+        pushUndo()
         val nextPoints = (st.points + newPt).sortedBy { it.temperatureC }
         _uiState.update {
             it.copy(
@@ -579,24 +703,41 @@ class TgaDtgViewModel : ViewModel() {
 
     fun movePointToNorm(pointId: String, norm: TgaDtgNormPoint) {
         val st = _uiState.value
-        val data = st.calibration.normToData(norm.u, norm.v) ?: return
-        val m0 = st.initialMassMg.coerceAtLeast(0.0001)
-        val weightPct = when (st.yUnit) {
-            TgaDtgYUnit.WEIGHT_PCT -> data.second
-            TgaDtgYUnit.MASS_MG -> (data.second / m0) * 100.0
-        }.coerceIn(0.0, 130.0)
+        val sorted = st.points.sortedBy { it.temperatureC }
+        val idx = sorted.indexOfFirst { it.id == pointId }
+        if (idx == -1) return
 
-        val updated = st.points.map { pt ->
-            if (pt.id == pointId) {
-                pt.copy(
-                    temperatureC = data.first,
-                    weightPct = weightPct,
-                    normU = norm.u,
-                    normV = norm.v
-                )
-            } else pt
-        }.sortedBy { it.temperatureC }
-        _uiState.update { it.copy(points = updated, selectedPointId = pointId) }
+        // Keep horizontal drag monotonic between neighboring nodes so the spline never folds over
+        val minGapU = 0.004f
+        fun normOf(pt: TgaDtgPoint): TgaDtgNormPoint? =
+            if (st.sourceMode == TgaDtgSourceMode.PHOTO && pt.normU != null && pt.normV != null) {
+                TgaDtgNormPoint(pt.normU, pt.normV)
+            } else {
+                st.calibration.dataToNorm(pt.temperatureC, pt.displayY(st.yUnit, st.initialMassMg))
+            }
+
+        val leftU = if (idx > 0) (normOf(sorted[idx - 1])?.u ?: 0f) + minGapU else 0f
+        val rightU = if (idx < sorted.lastIndex) (normOf(sorted[idx + 1])?.u ?: 1f) - minGapU else 1f
+        val clampedNorm = TgaDtgNormPoint(
+            u = norm.u.coerceIn(leftU.coerceAtMost(rightU), rightU.coerceAtLeast(leftU)).coerceIn(0f, 1f),
+            v = norm.v.coerceIn(0f, 1f)
+        )
+
+        val mapped = TgaSplineEngine.nodesToCalibratedPoints(
+            nodes = listOf(clampedNorm),
+            calibration = st.calibration,
+            yUnit = st.yUnit,
+            initialMassMg = st.initialMassMg
+        ).firstOrNull() ?: return
+
+        val updated = sorted.toMutableList()
+        updated[idx] = updated[idx].copy(
+            temperatureC = mapped.temperatureC,
+            weightPct = mapped.weightPct,
+            normU = mapped.normU,
+            normV = mapped.normV
+        )
+        _uiState.update { it.copy(points = updated.sortedBy { p -> p.temperatureC }, selectedPointId = pointId) }
         recomputeAnalysis(autoDetectSteps = !_uiState.value.hasManualSteps)
         scheduleSave()
     }
@@ -644,6 +785,7 @@ class TgaDtgViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 points = emptyList(),
+                activeTraceStroke = emptyList(),
                 selectedPointId = null,
                 steps = emptyList(),
                 hasManualSteps = false,
@@ -691,6 +833,8 @@ class TgaDtgViewModel : ViewModel() {
         _uiState.update {
             it.copy(
                 points = snap.points,
+                activeTraceStroke = emptyList(),
+                selectedPointId = it.selectedPointId?.takeIf { sel -> snap.points.any { p -> p.id == sel } },
                 calibration = snap.calibration,
                 canUndo = undoStack.isNotEmpty()
             )

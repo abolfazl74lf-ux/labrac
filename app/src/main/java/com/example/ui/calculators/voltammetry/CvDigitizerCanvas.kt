@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -36,6 +35,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -143,6 +144,8 @@ private val ColorOrigin = Color(0xFF0F766E)
 private val ColorXMax = Color(0xFF2563EB)
 private val ColorYMax = Color(0xFF7C3AED)
 private val ColorTrace = Color(0xFF4F46E5)
+private val ColorTraceBright = Color(0xFF6366F1)
+private val ColorSelectedNode = Color(0xFFD81B60)
 private val ColorEpa = Color(0xFFEA580C)
 private val ColorEpc = Color(0xFF0284C7)
 private val ColorBlA = Color(0xFF64748B)
@@ -169,7 +172,9 @@ fun CvDigitizerCanvas(
     onCanvasSizeChanged: (IntSize) -> Unit,
     onSelectCorner: (CvCalibrationCorner?) -> Unit,
     onUpdateCorner: (CvCalibrationCorner, CvNormPoint, Boolean) -> Unit,
-    onAddTraceVertex: (CvNormPoint) -> Unit,
+    onBeginTraceUndo: () -> Unit,
+    onCommitTraceStroke: (List<CvNormPoint>) -> Unit,
+    onInsertTraceNode: (Int, CvNormPoint) -> Boolean,
     onSelectNode: (String?) -> Unit,
     onMoveTraceNode: (String, CvNormPoint, Boolean) -> Unit,
     onPlacePeakPin: (CvPeakKind, CvNormPoint) -> Unit,
@@ -179,17 +184,35 @@ fun CvDigitizerCanvas(
 ) {
     val imageBitmap = remember(bitmap) { bitmap?.asImageBitmap() }
     val density = LocalDensity.current
-    val hitRadiusPx = with(density) { 22.dp.toPx() }
-    val dragSlopPx = with(density) { 6.dp.toPx() }
+    val hitRadiusPx = with(density) { 24.dp.toPx() }
+    val minHitRadiusPx = with(density) { 15.dp.toPx() }
+    val dragSlopPx = with(density) { 7.dp.toPx() }
     val loupeSizePx = with(density) { 96.dp.toPx() }
 
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var activeDrag by remember { mutableStateOf<CvActiveDrag?>(null) }
+    var draggingNodeId by remember { mutableStateOf<String?>(null) }
+    var liveTraceStroke by remember { mutableStateOf<List<CvNormPoint>>(emptyList()) }
 
     val latestProfile by rememberUpdatedState(profile)
     val latestMode by rememberUpdatedState(toolMode)
     val latestPeakKind by rememberUpdatedState(activePeakKind)
     val latestLocked by rememberUpdatedState(isZoomPanLocked)
+    val latestOnBeginTraceUndo by rememberUpdatedState(onBeginTraceUndo)
+    val latestOnCommitTraceStroke by rememberUpdatedState(onCommitTraceStroke)
+    val latestOnInsertTraceNode by rememberUpdatedState(onInsertTraceNode)
+
+    // Precompute closed centripetal Catmull–Rom spline (α = 0.5) for smooth organic CV loops
+    val closedSplineNorm = remember(profile.traceNodes) {
+        if (profile.traceNodes.size >= 3) {
+            VoltammetrySplineEngine.evaluateClosedCatmullRom(
+                nodes = profile.traceNodes.map { it.point },
+                totalTargetSamples = 240
+            )
+        } else {
+            profile.traceNodes.map { it.point }
+        }
+    }
 
     fun computePlotRect(size: IntSize): Rect {
         val w = size.width.toFloat().coerceAtLeast(1f)
@@ -237,15 +260,17 @@ fun CvDigitizerCanvas(
                     val startView = firstDown.position
                     val rect = computePlotRect(canvasSize)
                     val startContent = viewport.viewToContent(startView, canvasSize)
-                    val hitRadiusContent = hitRadiusPx / viewport.scale
+                    val zNow = viewport.scale.coerceAtLeast(1f)
+                    val hitRadiusContent = (hitRadiusPx / zNow).coerceAtLeast(minHitRadiusPx / zNow)
                     val p = latestProfile
                     val mode = latestMode
 
-                    // Hit-test active interactive element in content space
                     var hitCorner: CvCalibrationCorner? = null
                     var hitNodeId: String? = null
                     var hitPeakId: String? = null
                     var grabOffsetContent = Offset.Zero
+                    var isTracing = false
+                    var adjustBgOrTap = false
 
                     when (mode) {
                         CvToolMode.CALIBRATE -> {
@@ -266,6 +291,11 @@ fun CvDigitizerCanvas(
                                 onSelectCorner(hitCorner)
                             }
                         }
+                        CvToolMode.TRACE_LOOP -> {
+                            // 1-finger drag continuously traces the closed CV loop
+                            isTracing = true
+                            liveTraceStroke = listOf(contentToNorm(startContent, rect))
+                        }
                         CvToolMode.ADJUST -> {
                             val best = p.traceNodes
                                 .map { node ->
@@ -275,8 +305,12 @@ fun CvDigitizerCanvas(
                                 .minByOrNull { it.third }
                             if (best != null && best.third <= hitRadiusContent) {
                                 hitNodeId = best.first
+                                draggingNodeId = hitNodeId
                                 grabOffsetContent = best.second - startContent
+                                latestOnBeginTraceUndo()
                                 onSelectNode(hitNodeId)
+                            } else {
+                                adjustBgOrTap = true
                             }
                         }
                         CvToolMode.PEAKS -> {
@@ -292,7 +326,6 @@ fun CvDigitizerCanvas(
                                 onSelectPeak(hitPeakId)
                             }
                         }
-                        CvToolMode.TRACE_LOOP -> Unit
                     }
 
                     var isMultiTouch = false
@@ -305,8 +338,16 @@ fun CvDigitizerCanvas(
                         if (pressed.isEmpty()) break
 
                         if (pressed.size >= 2) {
+                            if (isTracing) {
+                                isTracing = false
+                                liveTraceStroke = emptyList()
+                            }
                             isMultiTouch = true
                             activeDrag = null
+                            draggingNodeId = null
+                            hitCorner = null
+                            hitNodeId = null
+                            hitPeakId = null
                             if (!latestLocked) {
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
@@ -326,8 +367,14 @@ fun CvDigitizerCanvas(
                         val distFromStart = hypot(change.position.x - startView.x, change.position.y - startView.y)
                         if (distFromStart > dragSlopPx) movedBeyondSlop = true
 
-                        val hasDraggableHit = hitCorner != null || hitNodeId != null || hitPeakId != null
-                        if (!isMultiTouch && hasDraggableHit) {
+                        if (isTracing) {
+                            val norm = contentToNorm(viewport.viewToContent(change.position, canvasSize), rect)
+                            val prev = liveTraceStroke.lastOrNull()
+                            if (prev == null || hypot(norm.u - prev.u, norm.v - prev.v) >= 0.003f) {
+                                liveTraceStroke = liveTraceStroke + norm
+                            }
+                            change.consume()
+                        } else if (!isMultiTouch && (hitCorner != null || hitNodeId != null || hitPeakId != null)) {
                             draggingPin = true
                             val newContent = viewport.viewToContent(change.position, canvasSize) + grabOffsetContent
                             val norm = contentToNorm(newContent, rect)
@@ -343,7 +390,7 @@ fun CvDigitizerCanvas(
                                 }
                                 hitNodeId != null -> {
                                     onMoveTraceNode(hitNodeId, norm, false)
-                                    activeDrag = CvActiveDrag("Node", norm, ColorTrace, change.position)
+                                    activeDrag = CvActiveDrag("Node", norm, ColorSelectedNode, change.position)
                                 }
                                 hitPeakId != null -> {
                                     val pk = latestProfile.peakPins.firstOrNull { it.id == hitPeakId }
@@ -364,22 +411,36 @@ fun CvDigitizerCanvas(
                         }
                     }
 
-                    // Persist on finger lift
+                    // Persist/finalize on finger lift
+                    val finishedStroke = liveTraceStroke
+                    liveTraceStroke = emptyList()
                     val lastDrag = activeDrag
                     activeDrag = null
-                    if (draggingPin && lastDrag != null) {
-                        when {
-                            hitCorner != null -> onUpdateCorner(hitCorner, lastDrag.normPoint, true)
-                            hitNodeId != null -> onMoveTraceNode(hitNodeId, lastDrag.normPoint, true)
-                            hitPeakId != null -> onMovePeakPin(hitPeakId, lastDrag.normPoint, true)
-                        }
-                    } else if (!isMultiTouch && !movedBeyondSlop) {
-                        // Clean single tap
-                        val tapNorm = contentToNorm(startContent, rect)
-                        when (mode) {
-                            CvToolMode.TRACE_LOOP -> onAddTraceVertex(tapNorm)
-                            CvToolMode.PEAKS -> if (hitPeakId == null) onPlacePeakPin(latestPeakKind, tapNorm)
-                            else -> Unit
+                    draggingNodeId = null
+
+                    if (!isMultiTouch) {
+                        if (isTracing && finishedStroke.size >= 3) {
+                            latestOnCommitTraceStroke(finishedStroke)
+                        } else if (draggingPin && lastDrag != null) {
+                            when {
+                                hitCorner != null -> onUpdateCorner(hitCorner, lastDrag.normPoint, true)
+                                hitNodeId != null -> onMoveTraceNode(hitNodeId, lastDrag.normPoint, true)
+                                hitPeakId != null -> onMovePeakPin(hitPeakId, lastDrag.normPoint, true)
+                            }
+                        } else if (!movedBeyondSlop) {
+                            val tapNorm = contentToNorm(startContent, rect)
+                            when (mode) {
+                                CvToolMode.ADJUST -> if (adjustBgOrTap) {
+                                    val hit = VoltammetrySplineEngine.findClosedLoopInsertion(tapNorm, latestProfile.traceNodes)
+                                    if (hit != null) {
+                                        latestOnInsertTraceNode(hit.first, hit.second)
+                                    } else {
+                                        onSelectNode(null)
+                                    }
+                                }
+                                CvToolMode.PEAKS -> if (hitPeakId == null) onPlacePeakPin(latestPeakKind, tapNorm)
+                                else -> Unit
+                            }
                         }
                     }
                 }
@@ -399,32 +460,35 @@ fun CvDigitizerCanvas(
                     imageBitmap = imageBitmap,
                     plotRect = rect,
                     profile = profile,
+                    closedSplineNorm = closedSplineNorm,
+                    liveTraceStroke = liveTraceStroke,
                     toolMode = toolMode,
                     selectedCorner = selectedCorner,
                     selectedNodeId = selectedNodeId,
+                    draggingNodeId = draggingNodeId,
                     selectedPeakId = selectedPeakId,
                     invScale = 1f / viewport.scale.coerceAtLeast(1f)
                 )
             }
 
-            // Circular Magnifier Loupe while dragging any pin/node
             activeDrag?.let { drag ->
                 drawMagnifierLoupe(
                     drag = drag,
                     imageBitmap = imageBitmap,
                     plotRect = rect,
                     profile = profile,
+                    closedSplineNorm = closedSplineNorm,
                     toolMode = toolMode,
                     selectedCorner = selectedCorner,
                     selectedNodeId = selectedNodeId,
                     selectedPeakId = selectedPeakId,
-                    loupeDiameterPx = loupeSizePx
+                    loupeDiameterPx = loupeSizePx,
+                    baseZoom = viewport.scale
                 )
             }
         }
 
-        // Empty canvas placeholder hint when no image and no trace
-        if (imageBitmap == null && profile.traceNodes.isEmpty()) {
+        if (imageBitmap == null && profile.traceNodes.isEmpty() && liveTraceStroke.isEmpty()) {
             Surface(
                 color = Color.White.copy(alpha = 0.90f),
                 shape = RoundedCornerShape(12.dp),
@@ -457,13 +521,15 @@ private fun DrawScope.drawSceneContent(
     imageBitmap: androidx.compose.ui.graphics.ImageBitmap?,
     plotRect: Rect,
     profile: VoltammetryScanProfile,
+    closedSplineNorm: List<CvNormPoint>,
+    liveTraceStroke: List<CvNormPoint>,
     toolMode: CvToolMode,
     selectedCorner: CvCalibrationCorner?,
     selectedNodeId: String?,
+    draggingNodeId: String?,
     selectedPeakId: String?,
     invScale: Float
 ) {
-    // White chart background
     drawRect(
         color = Color.White,
         topLeft = plotRect.topLeft,
@@ -501,61 +567,105 @@ private fun DrawScope.drawSceneContent(
         val alphaFactor = if (isBorder) 1.5f else 1f
         val strokeColor = gridColor.copy(alpha = (gridColor.alpha * alphaFactor).coerceAtMost(0.55f))
         val pe = if (isBorder) null else dashed
-        drawLine(
-            color = strokeColor,
-            start = o + vx * frac,
-            end = o + vx * frac + vy,
-            strokeWidth = if (isBorder) gridStroke * 1.4f else gridStroke,
-            pathEffect = pe
+        drawLine(strokeColor, o + vx * frac, o + vx * frac + vy, strokeWidth = if (isBorder) gridStroke * 1.4f else gridStroke, pathEffect = pe)
+        drawLine(strokeColor, o + vy * frac, o + vy * frac + vx, strokeWidth = if (isBorder) gridStroke * 1.4f else gridStroke, pathEffect = pe)
+    }
+
+    // Closed centripetal Catmull–Rom CV loop with subtle translucent interior fill (∮ I dE)
+    if (closedSplineNorm.size >= 3) {
+        val curveAlpha = when (toolMode) {
+            CvToolMode.ADJUST -> 0.96f
+            CvToolMode.TRACE_LOOP -> if (liveTraceStroke.isNotEmpty()) 0.25f else 0.92f
+            CvToolMode.PEAKS -> 0.85f
+            CvToolMode.CALIBRATE -> 0.48f
+        }
+        val fillPath = Path().apply {
+            val first = pt(closedSplineNorm.first())
+            moveTo(first.x, first.y)
+            for (i in 1 until closedSplineNorm.size) {
+                val p = pt(closedSplineNorm[i])
+                lineTo(p.x, p.y)
+            }
+            close()
+        }
+        drawPath(fillPath, color = ColorTrace.copy(alpha = 0.14f * curveAlpha))
+        val strokePx = (2.6.dp.toPx() * invScale).coerceAtLeast(1.0.dp.toPx())
+        drawPath(
+            path = fillPath,
+            color = Color.White.copy(alpha = 0.82f * curveAlpha),
+            style = Stroke(width = (strokePx * 1.85f).coerceAtLeast(1.8.dp.toPx()), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
-        drawLine(
-            color = strokeColor,
-            start = o + vy * frac,
-            end = o + vy * frac + vx,
-            strokeWidth = if (isBorder) gridStroke * 1.4f else gridStroke,
-            pathEffect = pe
+        drawPath(
+            path = fillPath,
+            color = ColorTrace.copy(alpha = curveAlpha),
+            style = Stroke(width = strokePx, cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+    } else if (closedSplineNorm.size == 2) {
+        drawLine(ColorTrace, pt(closedSplineNorm[0]), pt(closedSplineNorm[1]), strokeWidth = 2.4f * invScale)
+    }
+
+    // Live freehand CV closed-loop trace preview (NO node dots while tracing!)
+    if (liveTraceStroke.size >= 2) {
+        val livePath = Path().apply {
+            val first = pt(liveTraceStroke.first())
+            moveTo(first.x, first.y)
+            for (i in 1 until liveTraceStroke.size) {
+                val p = pt(liveTraceStroke[i])
+                lineTo(p.x, p.y)
+            }
+        }
+        if (liveTraceStroke.size >= 6) {
+            val previewFill = Path().apply {
+                addPath(livePath)
+                close()
+            }
+            drawPath(previewFill, color = ColorTraceBright.copy(alpha = 0.12f))
+        }
+        drawPath(
+            path = livePath,
+            color = Color.White.copy(alpha = 0.88f),
+            style = Stroke(width = (6.0.dp.toPx() * invScale).coerceAtLeast(2.2.dp.toPx()), cap = StrokeCap.Round, join = StrokeJoin.Round)
+        )
+        drawPath(
+            path = livePath,
+            color = ColorTraceBright,
+            style = Stroke(width = (3.2.dp.toPx() * invScale).coerceAtLeast(1.2.dp.toPx()), cap = StrokeCap.Round, join = StrokeJoin.Round)
         )
     }
 
-    // Closed CV loop polygon with shaded interior (∮ I dE)
-    if (profile.traceNodes.isNotEmpty()) {
-        val traceOffsets = profile.traceNodes.map { pt(it.point) }
-        if (traceOffsets.size >= 3) {
-            val fillPath = Path().apply {
-                moveTo(traceOffsets.first().x, traceOffsets.first().y)
-                for (i in 1 until traceOffsets.size) lineTo(traceOffsets[i].x, traceOffsets[i].y)
-                close()
-            }
-            drawPath(fillPath, color = ColorTrace.copy(alpha = 0.14f))
-            drawPath(
-                fillPath,
-                color = ColorTrace.copy(alpha = 0.90f),
-                style = Stroke(width = 2.4f * invScale)
-            )
-        } else if (traceOffsets.size == 2) {
-            drawLine(
-                color = ColorTrace,
-                start = traceOffsets[0],
-                end = traceOffsets[1],
-                strokeWidth = 2.4f * invScale
-            )
-        }
+    // Crisp hollow circular node handles ONLY in Adjust mode (UV-Vis style, inverse-scaled)
+    if (toolMode == CvToolMode.ADJUST && profile.traceNodes.isNotEmpty()) {
+        val nodeR = (6.0.dp.toPx() * invScale).coerceAtLeast(2.4.dp.toPx())
+        val selNodeR = (7.4.dp.toPx() * invScale).coerceAtLeast(3.1.dp.toPx())
+        val strokeW = (2.1.dp.toPx() * invScale).coerceAtLeast(0.85.dp.toPx())
+        val selStrokeW = (2.6.dp.toPx() * invScale).coerceAtLeast(1.05.dp.toPx())
+        val haloR = (14.dp.toPx() * invScale).coerceAtLeast(6.5.dp.toPx())
+        val dotR = (2.3.dp.toPx() * invScale).coerceAtLeast(1.0.dp.toPx())
 
-        // Draw trace vertex nodes (prominent in Adjust/Trace mode)
-        val nodeRadius = (if (toolMode == CvToolMode.ADJUST || toolMode == CvToolMode.TRACE_LOOP) 5.5f else 3.2f) * invScale
-        profile.traceNodes.forEachIndexed { idx, node ->
-            val center = traceOffsets[idx]
+        profile.traceNodes.forEach { node ->
+            val center = pt(node.point)
             val isSelected = node.id == selectedNodeId
+            val isDragging = node.id == draggingNodeId
+
+            if (isDragging) {
+                val guideDash = PathEffect.dashPathEffect(floatArrayOf(6f * invScale, 6f * invScale))
+                drawLine(ColorSelectedNode.copy(alpha = 0.6f), Offset(plotRect.left, center.y), Offset(plotRect.right, center.y), 0.9.dp.toPx() * invScale, pathEffect = guideDash)
+                drawLine(ColorSelectedNode.copy(alpha = 0.6f), Offset(center.x, plotRect.top), Offset(center.x, plotRect.bottom), 0.9.dp.toPx() * invScale, pathEffect = guideDash)
+            }
+            if (isSelected) {
+                drawCircle(ColorSelectedNode.copy(alpha = 0.24f), radius = haloR, center = center)
+            }
+            val r = if (isSelected) selNodeR else nodeR
+            drawCircle(Color.White.copy(alpha = 0.94f), radius = r, center = center)
             drawCircle(
-                color = Color.White,
-                radius = (if (isSelected) nodeRadius * 1.65f else nodeRadius * 1.35f),
-                center = center
+                color = if (isSelected) ColorSelectedNode else ColorTrace,
+                radius = r,
+                center = center,
+                style = Stroke(width = if (isSelected) selStrokeW else strokeW)
             )
-            drawCircle(
-                color = if (isSelected) Color(0xFFF59E0B) else ColorTrace,
-                radius = if (isSelected) nodeRadius * 1.25f else nodeRadius,
-                center = center
-            )
+            if (isSelected) {
+                drawCircle(ColorSelectedNode, radius = dotR, center = center)
+            }
         }
     }
 
@@ -563,64 +673,24 @@ private fun DrawScope.drawSceneContent(
     val epaPin = profile.peakPins.firstOrNull { it.kind == CvPeakKind.ANODIC_PEAK }
     val blAPin = profile.peakPins.firstOrNull { it.kind == CvPeakKind.ANODIC_BASELINE }
     if (epaPin != null && blAPin != null) {
-        drawLine(
-            color = ColorEpa.copy(alpha = 0.85f),
-            start = pt(epaPin.point),
-            end = pt(blAPin.point),
-            strokeWidth = 2.0f * invScale,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f * invScale, 6f * invScale))
-        )
+        drawLine(ColorEpa.copy(alpha = 0.85f), pt(epaPin.point), pt(blAPin.point), strokeWidth = 2.0f * invScale, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f * invScale, 6f * invScale)))
     }
     val epcPin = profile.peakPins.firstOrNull { it.kind == CvPeakKind.CATHODIC_PEAK }
     val blCPin = profile.peakPins.firstOrNull { it.kind == CvPeakKind.CATHODIC_BASELINE }
     if (epcPin != null && blCPin != null) {
-        drawLine(
-            color = ColorEpc.copy(alpha = 0.85f),
-            start = pt(epcPin.point),
-            end = pt(blCPin.point),
-            strokeWidth = 2.0f * invScale,
-            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f * invScale, 6f * invScale))
-        )
+        drawLine(ColorEpc.copy(alpha = 0.85f), pt(epcPin.point), pt(blCPin.point), strokeWidth = 2.0f * invScale, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f * invScale, 6f * invScale)))
     }
 
     // Calibration crosshair pins
     val showCalLarge = toolMode == CvToolMode.CALIBRATE
-    drawCrosshairPin(
-        center = o,
-        label = "Origin",
-        color = ColorOrigin,
-        isSelected = selectedCorner == CvCalibrationCorner.ORIGIN,
-        isPrimary = showCalLarge,
-        invScale = invScale
-    )
-    drawCrosshairPin(
-        center = xEnd,
-        label = "E Max",
-        color = ColorXMax,
-        isSelected = selectedCorner == CvCalibrationCorner.X_MAX,
-        isPrimary = showCalLarge,
-        invScale = invScale
-    )
-    drawCrosshairPin(
-        center = yEnd,
-        label = "I Max",
-        color = ColorYMax,
-        isSelected = selectedCorner == CvCalibrationCorner.Y_MAX,
-        isPrimary = showCalLarge,
-        invScale = invScale
-    )
+    drawCrosshairPin(o, "Origin", ColorOrigin, selectedCorner == CvCalibrationCorner.ORIGIN, showCalLarge, invScale)
+    drawCrosshairPin(xEnd, "E Max", ColorXMax, selectedCorner == CvCalibrationCorner.X_MAX, showCalLarge, invScale)
+    drawCrosshairPin(yEnd, "I Max", ColorYMax, selectedCorner == CvCalibrationCorner.Y_MAX, showCalLarge, invScale)
 
     // Peak & baseline pins
     val showPeaksLarge = toolMode == CvToolMode.PEAKS
     profile.peakPins.forEach { pin ->
-        drawCrosshairPin(
-            center = pt(pin.point),
-            label = pin.kind.shortLabel,
-            color = cvPeakColor(pin.kind),
-            isSelected = selectedPeakId == pin.id,
-            isPrimary = showPeaksLarge,
-            invScale = invScale
-        )
+        drawCrosshairPin(pt(pin.point), pin.kind.shortLabel, cvPeakColor(pin.kind), selectedPeakId == pin.id, showPeaksLarge, invScale)
     }
 }
 
@@ -636,18 +706,8 @@ private fun DrawScope.drawCrosshairPin(
     val innerR = (if (isPrimary) 3.8f else 2.6f) * invScale
     val strokeW = (if (isSelected) 3.0f else 2.0f) * invScale
 
-    drawCircle(
-        color = Color.White.copy(alpha = 0.88f),
-        radius = outerR,
-        center = center
-    )
-    drawCircle(
-        color = color,
-        radius = outerR,
-        center = center,
-        style = Stroke(width = strokeW)
-    )
-    // Precision crosshair hairlines
+    drawCircle(color = Color.White.copy(alpha = 0.88f), radius = outerR, center = center)
+    drawCircle(color = color, radius = outerR, center = center, style = Stroke(width = strokeW))
     val arm = outerR * 1.35f
     drawLine(color, Offset(center.x - arm, center.y), Offset(center.x - innerR * 1.4f, center.y), strokeWidth = 1.6f * invScale)
     drawLine(color, Offset(center.x + innerR * 1.4f, center.y), Offset(center.x + arm, center.y), strokeWidth = 1.6f * invScale)
@@ -668,29 +728,11 @@ private fun DrawScope.drawCrosshairPin(
         val lx = center.x - labelWidth / 2f
         val ly = center.y - outerR - labelHeight - 6f * invScale
         val bgPaint = android.graphics.Paint().apply {
-            this.color = android.graphics.Color.argb(
-                235,
-                (color.red * 255).toInt(),
-                (color.green * 255).toInt(),
-                (color.blue * 255).toInt()
-            )
+            this.color = android.graphics.Color.argb(235, (color.red * 255).toInt(), (color.green * 255).toInt(), (color.blue * 255).toInt())
             isAntiAlias = true
         }
-        drawContext.canvas.nativeCanvas.drawRoundRect(
-            lx,
-            ly,
-            lx + labelWidth,
-            ly + labelHeight,
-            6f * invScale,
-            6f * invScale,
-            bgPaint
-        )
-        drawContext.canvas.nativeCanvas.drawText(
-            label,
-            center.x,
-            ly + labelHeight * 0.74f,
-            textPaint
-        )
+        drawContext.canvas.nativeCanvas.drawRoundRect(lx, ly, lx + labelWidth, ly + labelHeight, 6f * invScale, 6f * invScale, bgPaint)
+        drawContext.canvas.nativeCanvas.drawText(label, center.x, ly + labelHeight * 0.74f, textPaint)
     }
 }
 
@@ -699,15 +741,16 @@ private fun DrawScope.drawMagnifierLoupe(
     imageBitmap: androidx.compose.ui.graphics.ImageBitmap?,
     plotRect: Rect,
     profile: VoltammetryScanProfile,
+    closedSplineNorm: List<CvNormPoint>,
     toolMode: CvToolMode,
     selectedCorner: CvCalibrationCorner?,
     selectedNodeId: String?,
     selectedPeakId: String?,
-    loupeDiameterPx: Float
+    loupeDiameterPx: Float,
+    baseZoom: Float
 ) {
     val radius = loupeDiameterPx / 2f
     val margin = 12.dp.toPx()
-    // Place loupe in the opposite upper corner from the user's finger
     val placeOnLeft = drag.pointerViewPos.x > size.width * 0.5f
     val loupeCenter = Offset(
         x = if (placeOnLeft) margin + radius else size.width - margin - radius,
@@ -717,14 +760,9 @@ private fun DrawScope.drawMagnifierLoupe(
         plotRect.left + drag.normPoint.u * plotRect.width,
         plotRect.top + drag.normPoint.v * plotRect.height
     )
-    val loupeZoom = 2.5f
+    val loupeZoom = (baseZoom * 2.5f).coerceAtLeast(2.5f)
 
-    // Subtle drop shadow ring
-    drawCircle(
-        color = Color.Black.copy(alpha = 0.20f),
-        radius = radius + 3.dp.toPx(),
-        center = loupeCenter + Offset(0f, 2.dp.toPx())
-    )
+    drawCircle(color = Color.Black.copy(alpha = 0.20f), radius = radius + 3.dp.toPx(), center = loupeCenter + Offset(0f, 2.dp.toPx()))
     drawCircle(color = Color.White, radius = radius, center = loupeCenter)
 
     val clipCircle = Path().apply {
@@ -740,35 +778,30 @@ private fun DrawScope.drawMagnifierLoupe(
                 imageBitmap = imageBitmap,
                 plotRect = plotRect,
                 profile = profile,
+                closedSplineNorm = closedSplineNorm,
+                liveTraceStroke = emptyList(),
                 toolMode = toolMode,
                 selectedCorner = selectedCorner,
                 selectedNodeId = selectedNodeId,
+                draggingNodeId = null,
                 selectedPeakId = selectedPeakId,
                 invScale = 1f / loupeZoom
             )
         }
-        // Central crosshair inside loupe
         val ch = 12.dp.toPx()
         drawLine(drag.accentColor, Offset(loupeCenter.x - ch, loupeCenter.y), Offset(loupeCenter.x + ch, loupeCenter.y), strokeWidth = 1.6.dp.toPx())
         drawLine(drag.accentColor, Offset(loupeCenter.x, loupeCenter.y - ch), Offset(loupeCenter.x, loupeCenter.y + ch), strokeWidth = 1.6.dp.toPx())
     }
 
-    drawCircle(
-        color = drag.accentColor,
-        radius = radius,
-        center = loupeCenter,
-        style = Stroke(width = 2.5.dp.toPx())
-    )
+    drawCircle(color = drag.accentColor, radius = radius, center = loupeCenter, style = Stroke(width = 2.5.dp.toPx()))
 
-    // Calibrated readout pill directly beneath the loupe
     val dataPt = profile.calibration.normToData(drag.normPoint)
     val readout = if (dataPt != null) {
         val eUnit = profile.potentialUnitEnum().label
         val iUnit = profile.currentUnitEnum().label
         "${VoltammetryMathEngine.formatCompact(dataPt.e, 3)} $eUnit, ${VoltammetryMathEngine.formatCompact(dataPt.i, 1)} $iUnit"
-    } else {
-        drag.label
-    }
+    } else drag.label
+
     val textPaint = android.graphics.Paint().apply {
         color = android.graphics.Color.WHITE
         textSize = 10.sp.toPx()
@@ -784,19 +817,6 @@ private fun DrawScope.drawMagnifierLoupe(
         color = android.graphics.Color.argb(235, 15, 23, 42)
         isAntiAlias = true
     }
-    drawContext.canvas.nativeCanvas.drawRoundRect(
-        pillLeft,
-        pillTop,
-        pillLeft + pillW,
-        pillTop + pillH,
-        pillH / 2f,
-        pillH / 2f,
-        bgPaint
-    )
-    drawContext.canvas.nativeCanvas.drawText(
-        readout,
-        pillLeft + pillW / 2f,
-        pillTop + pillH * 0.68f,
-        textPaint
-    )
+    drawContext.canvas.nativeCanvas.drawRoundRect(pillLeft, pillTop, pillLeft + pillW, pillTop + pillH, pillH / 2f, pillH / 2f, bgPaint)
+    drawContext.canvas.nativeCanvas.drawText(readout, pillLeft + pillW / 2f, pillTop + pillH * 0.68f, textPaint)
 }

@@ -113,9 +113,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.ir.CalibrationAnchor
 import com.example.data.ir.CalibrationPinType
 import com.example.data.ir.FtIrPeak
+import com.example.data.ir.IrCalibration2D
 import com.example.data.ir.IrCalibrationAxis
 import com.example.data.ir.IrFunctionalGroup
 import com.example.data.ir.IrPeakMatch
+import com.example.data.ir.IrSplineEngine
 import com.example.data.ir.NormalizedPoint
 import com.example.ui.calculators.ir.digitizer.CalibrationFineTuningBar
 import com.example.ui.calculators.ir.digitizer.IR_MAX_ZOOM
@@ -165,6 +167,7 @@ fun IrLookupScreen(
     val spectrumBitmap by viewModel.spectrumBitmap.collectAsStateWithLifecycle()
     val calibration by viewModel.calibration.collectAsStateWithLifecycle()
     val digitizerUiState by viewModel.digitizerUiState.collectAsStateWithLifecycle()
+    val markerYPositions by viewModel.markerYPositions.collectAsStateWithLifecycle()
     val markerNotes by viewModel.markerNotes.collectAsStateWithLifecycle()
 
     val profiles by viewModel.profiles.collectAsStateWithLifecycle()
@@ -438,6 +441,7 @@ fun IrLookupScreen(
                     onCalibrationChanged = { viewModel.updateCalibration(it) },
                     onMarkerAdded = { viewModel.addMarker(it) },
                     onMarkerMoved = { id, x -> viewModel.onMarkerDrag(id, x) },
+                    onMarkerMoved2D = { id, x, y -> viewModel.onMarkerDrag2D(id, x, y) },
                     onMarkerSelected = { viewModel.selectMarker(it) },
                     onClearSelection = { viewModel.selectMarker(null) },
                     onMarkerDeleted = { viewModel.deleteMarker(it) },
@@ -451,7 +455,30 @@ fun IrLookupScreen(
                     onToggleZoomPanLock = { isZoomPanLocked = !isZoomPanLocked },
                     activeProfile = activeProfile,
                     saveStatus = saveStatus,
+                    markerYPositions = markerYPositions,
                     markerNotes = markerNotes,
+                    onYAxisModeChange = { viewModel.setYAxisMode(it) },
+                    onCalibration2DChanged = { viewModel.updateCalibration2D(it) },
+                    onTraceStrokeStart = { viewModel.startTraceStroke(it) },
+                    onTraceStrokeAppend = { viewModel.appendTraceStroke(it) },
+                    onTraceStrokeFinish = {
+                        val count = viewModel.finishTraceStroke()
+                        if (count >= 4) {
+                            canvasMode = IrCanvasMode.ADJUST
+                        }
+                    },
+                    onTraceStrokeCancel = { viewModel.cancelTraceStroke() },
+                    onNodeSelected = { viewModel.selectControlNode(it) },
+                    onNodeMoved = { id, pt -> viewModel.moveControlNode(id, pt) },
+                    onNodeInsertOnCurve = { pt -> viewModel.insertNodeOnCurve(pt) },
+                    onDeleteSelectedNode = { viewModel.deleteSelectedNode() },
+                    onClearTracedCurve = { viewModel.clearTracedCurve() },
+                    onAutoExtractPeaks = {
+                        val extracted = viewModel.autoExtractPeaksFromTrace()
+                        if (extracted > 0) {
+                            canvasMode = IrCanvasMode.PEAKS
+                        }
+                    },
                     onEditActiveProfile = {
                         activeProfile?.let { profileToEdit = it }
                     },
@@ -471,32 +498,48 @@ fun IrLookupScreen(
                         viewModel.addMarkerAtWavenumber(wavenumber)
                     }
                 )
-                else -> FtirCompoundMatchTab(
-                    sourceMode = matchSourceMode,
-                    pinnedPeakWavenumbers = digitizerUiState.markers.map { it.wavenumber },
-                    rawXyInputText = rawXyInputText,
-                    parsedXySpectrum = parsedXySpectrum,
-                    xyParseError = xyParseError,
-                    axisMinWn = minOf(calibration.startAnchor.wavenumber, calibration.endAnchor.wavenumber),
-                    axisMaxWn = maxOf(calibration.startAnchor.wavenumber, calibration.endAnchor.wavenumber),
-                    toleranceCm = digitizerUiState.toleranceCm,
-                    regionMode = compoundRegionMode,
-                    searchQuery = compoundSearchQuery,
-                    matchResults = compoundMatchResults,
-                    isMatching = isMatchingCompounds,
-                    overlayCompounds = overlayCompounds,
-                    onEnsureDbLoaded = { appCtx -> viewModel.loadDatabase(appCtx) },
-                    onSourceModeChange = { viewModel.setMatchSourceMode(it) },
-                    onImportRawXyText = { viewModel.importRawXyText(it) },
-                    onLoadSampleXy = { viewModel.loadSampleXySpectrum() },
-                    onClearRawXy = { viewModel.clearRawXySpectrum() },
-                    onRegionModeChange = { viewModel.setCompoundRegionMode(it) },
-                    onSearchQueryChange = { viewModel.setCompoundSearchQuery(it) },
-                    onToleranceChange = { viewModel.setTolerance(it) },
-                    onToggleOverlay = { viewModel.toggleOverlayCompound(it) },
-                    onExpandedMatchChange = { viewModel.setExpandedMatchId(it) },
-                    onGoToDigitizer = { viewModel.setTab(0) }
-                )
+                else -> {
+                    val cal2d = digitizerUiState.calibration2D
+                    val pinIntensities = remember(digitizerUiState.markers, markerYPositions, calibration, cal2d) {
+                        digitizerUiState.markers.map { m ->
+                            val tipY = markerYPositions[m.id] ?: calibration.baselineYAt(m.normalizedX)
+                            IrSplineEngine.calculateRelativeIntensity(
+                                point = NormalizedPoint(m.normalizedX, tipY),
+                                axis = calibration,
+                                cal2d = cal2d
+                            )
+                        }
+                    }
+                    FtirCompoundMatchTab(
+                        sourceMode = matchSourceMode,
+                        pinnedPeakWavenumbers = digitizerUiState.markers.map { it.wavenumber },
+                        pinnedPeakIntensities = pinIntensities,
+                        tracedNodeCount = digitizerUiState.controlNodes.size,
+                        yAxisMode = cal2d.yAxisMode,
+                        rawXyInputText = rawXyInputText,
+                        parsedXySpectrum = parsedXySpectrum,
+                        xyParseError = xyParseError,
+                        axisMinWn = minOf(calibration.startAnchor.wavenumber, calibration.endAnchor.wavenumber),
+                        axisMaxWn = maxOf(calibration.startAnchor.wavenumber, calibration.endAnchor.wavenumber),
+                        toleranceCm = digitizerUiState.toleranceCm,
+                        regionMode = compoundRegionMode,
+                        searchQuery = compoundSearchQuery,
+                        matchResults = compoundMatchResults,
+                        isMatching = isMatchingCompounds,
+                        overlayCompounds = overlayCompounds,
+                        onEnsureDbLoaded = { appCtx -> viewModel.loadDatabase(appCtx) },
+                        onSourceModeChange = { viewModel.setMatchSourceMode(it) },
+                        onImportRawXyText = { viewModel.importRawXyText(it) },
+                        onLoadSampleXy = { viewModel.loadSampleXySpectrum() },
+                        onClearRawXy = { viewModel.clearRawXySpectrum() },
+                        onRegionModeChange = { viewModel.setCompoundRegionMode(it) },
+                        onSearchQueryChange = { viewModel.setCompoundSearchQuery(it) },
+                        onToleranceChange = { viewModel.setTolerance(it) },
+                        onToggleOverlay = { viewModel.toggleOverlayCompound(it) },
+                        onExpandedMatchChange = { viewModel.setExpandedMatchId(it) },
+                        onGoToDigitizer = { viewModel.setTab(0) }
+                    )
+                }
             }
         }
     }
@@ -517,6 +560,7 @@ fun IrDigitizerTabContent(
     onCalibrationChanged: (IrCalibrationAxis) -> Unit,
     onMarkerAdded: (NormalizedPoint) -> Unit,
     onMarkerMoved: (String, Float) -> Unit,
+    onMarkerMoved2D: ((String, Float, Float) -> Unit)? = null,
     onMarkerSelected: (String) -> Unit,
     onClearSelection: () -> Unit = { onMarkerSelected("") },
     onMarkerDeleted: (String) -> Unit,
@@ -530,7 +574,20 @@ fun IrDigitizerTabContent(
     onToggleZoomPanLock: () -> Unit = {},
     activeProfile: IrSpectrumProfile? = null,
     saveStatus: String = "Saved",
+    markerYPositions: Map<String, Float> = emptyMap(),
     markerNotes: Map<String, String> = emptyMap(),
+    onYAxisModeChange: (String) -> Unit = {},
+    onCalibration2DChanged: (IrCalibration2D) -> Unit = {},
+    onTraceStrokeStart: (NormalizedPoint) -> Unit = {},
+    onTraceStrokeAppend: (NormalizedPoint) -> Unit = {},
+    onTraceStrokeFinish: () -> Unit = {},
+    onTraceStrokeCancel: () -> Unit = {},
+    onNodeSelected: (String?) -> Unit = {},
+    onNodeMoved: (String, NormalizedPoint) -> Unit = { _, _ -> },
+    onNodeInsertOnCurve: (NormalizedPoint) -> Unit = {},
+    onDeleteSelectedNode: () -> Unit = {},
+    onClearTracedCurve: () -> Unit = {},
+    onAutoExtractPeaks: () -> Unit = {},
     onEditActiveProfile: (() -> Unit)? = null,
     onUpdateMarkerNote: ((String, String) -> Unit)? = null,
     overlayCompounds: List<FtirOverlayEntry> = emptyList(),
@@ -541,6 +598,7 @@ fun IrDigitizerTabContent(
     val matches = digitizerUiState.peakMatches
     val toleranceCm = digitizerUiState.toleranceCm
     val hasUnanalyzedChanges = digitizerUiState.hasUnanalyzedChanges
+    val cal2d = digitizerUiState.calibration2D
 
     var leftWavenumber by remember(calibration.startAnchor.wavenumber) {
         mutableFloatStateOf(calibration.startAnchor.wavenumber)
@@ -552,6 +610,7 @@ fun IrDigitizerTabContent(
         mutableFloatStateOf(calibration.endAnchor.wavenumber)
     }
     var editingPinType by remember { mutableStateOf<CalibrationPinType?>(null) }
+    var editingYBound by remember { mutableStateOf<Boolean?>(null) } // true = Y Max, false = Y Min
     var noteEditingMatch by remember { mutableStateOf<IrPeakMatch?>(null) }
     val viewportState = rememberIrViewportState()
 
@@ -675,30 +734,75 @@ fun IrDigitizerTabContent(
                     modifier = Modifier.padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    val hintText = when (canvasMode) {
+                        IrCanvasMode.CALIBRATE -> "Drag Origin (Left, Y Min), X-Max (Right, Y Min), and Y-Max (Left, Y Max) crosshairs onto your plot borders. Pinch with 2 fingers to zoom up to 6×."
+                        IrCanvasMode.TRACE -> "Drag 1 finger smoothly along the FT-IR curve to trace it continuously. Release to generate editable spline nodes."
+                        IrCanvasMode.ADJUST -> "Drag hollow nodes onto peak tips & flats, or tap the curve to insert a node. Pinch with 2 fingers to zoom up to 6×."
+                        IrCanvasMode.PEAKS -> "Tap the curve tip to add a 2D peak pin (cm⁻¹ & intensity), or drag any pin/dot in X and Y."
+                    }
                     Text(
-                        text = if (canvasMode == IrCanvasMode.CALIBRATE) {
-                            "Drag the 2D orange crosshairs freely in X and Y onto your spectrum's Wavenumber (cm⁻¹) axis line. Pinch with 2 fingers to zoom up to 6×."
-                        } else {
-                            "Tap canvas to add a peak pin, or drag any peak pill/stem. Pinch with 2 fingers to zoom up to 6×."
-                        },
+                        text = hintText,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
-                    // Mode Toggle Chips (matching UV-Vis Band Gap, Raman, and NMR precision separation)
+                    // Y-Axis Mode Segmented Toggle: %T (Transmittance) [default] | Abs (A)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(10.dp))
+                            .padding(3.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf("%T" to "%T (Transmittance)", "Abs" to "Abs (A)").forEach { (modeKey, modeLabel) ->
+                            val isSelected = cal2d.yAxisMode == modeKey
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isSelected) PrimaryPurple else Color.Transparent,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 40.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onYAxisModeChange(modeKey) }
+                                    .testTag("ir_yaxis_mode_${modeKey.lowercase(Locale.US).replace("%", "pct")}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                    Text(
+                                        text = modeLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (isSelected) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 4-Mode Toggle Chips (Exact UV-Vis Standard: Calibrate | Trace | Adjust | Peaks)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IrCanvasMode.entries.forEach { mode ->
                             val isSelected = canvasMode == mode
-                            val chipAccent = if (mode == IrCanvasMode.CALIBRATE) {
-                                Color(0xFFE65100)
-                            } else {
-                                PrimaryPurple
+                            val chipAccent = when (mode) {
+                                IrCanvasMode.CALIBRATE -> Color(0xFFE65100)
+                                IrCanvasMode.TRACE -> Color(0xFF00838F)
+                                IrCanvasMode.ADJUST -> Color(0xFF0284C7)
+                                IrCanvasMode.PEAKS -> PrimaryPurple
+                            }
+                            val chipLabel = when {
+                                mode == IrCanvasMode.ADJUST && digitizerUiState.controlNodes.isNotEmpty() ->
+                                    "Adjust (${digitizerUiState.controlNodes.size})"
+                                mode == IrCanvasMode.PEAKS && markers.isNotEmpty() ->
+                                    "Peaks (${markers.size})"
+                                else -> mode.label
                             }
                             FilterChip(
                                 selected = isSelected,
@@ -706,18 +810,22 @@ fun IrDigitizerTabContent(
                                     onCanvasModeChange(mode)
                                     if (mode == IrCanvasMode.CALIBRATE) {
                                         onClearSelection()
+                                        onNodeSelected(null)
+                                    } else if (mode == IrCanvasMode.ADJUST) {
+                                        onSelectCalibrationPin(null)
+                                        onClearSelection()
                                     } else {
                                         onSelectCalibrationPin(null)
+                                        onNodeSelected(null)
                                     }
                                 },
                                 label = {
                                     Text(
-                                        text = if (mode == IrCanvasMode.PEAKS && markers.isNotEmpty()) {
-                                            "Add / Move Peaks (${markers.size})"
-                                        } else {
-                                            mode.label
-                                        },
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        text = chipLabel,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -734,35 +842,29 @@ fun IrDigitizerTabContent(
                         }
                     }
 
-                    // Non-clipping FlowRow for Import / Sample / Calibration Mode actions
+                    // Actions Row: Import / Sample / Auto-Extract Peaks / Split / Clear Curve
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        FilterChip(
-                            selected = calibration.midAnchor != null,
-                            onClick = onTogglePiecewise,
-                            label = {
-                                Text(
-                                    if (calibration.midAnchor != null) "3-Pt Split" else "2-Pt Linear",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.Timeline,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            },
+                        Button(
+                            onClick = onUploadImage,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .heightIn(min = 40.dp)
-                                .testTag("ir_calibration_mode_chip")
-                        )
+                                .testTag("ir_upload_button")
+                        ) {
+                            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                "Import",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
 
                         FilledTonalButton(
                             onClick = onLoadSample,
@@ -782,26 +884,44 @@ fun IrDigitizerTabContent(
                             )
                         }
 
-                        Button(
-                            onClick = onUploadImage,
+                        FilledTonalButton(
+                            onClick = onAutoExtractPeaks,
+                            enabled = digitizerUiState.controlNodes.size >= 4,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .heightIn(min = 40.dp)
-                                .testTag("ir_upload_button")
+                                .testTag("ir_auto_extract_peaks_button")
                         ) {
-                            Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(Modifier.width(4.dp))
                             Text(
-                                "Import",
+                                "Auto-Extract Peaks",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                                 maxLines = 1,
                                 softWrap = false
                             )
                         }
+
+                        FilterChip(
+                            selected = calibration.midAnchor != null,
+                            onClick = onTogglePiecewise,
+                            label = {
+                                Text(
+                                    if (calibration.midAnchor != null) "3-Pt Split" else "2-Pt Linear",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 40.dp)
+                                .testTag("ir_calibration_mode_chip")
+                        )
                     }
 
-                    if (markers.isNotEmpty() || spectrumBitmap != null) {
+                    if (markers.isNotEmpty() || spectrumBitmap != null || digitizerUiState.controlNodes.isNotEmpty()) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -809,6 +929,23 @@ fun IrDigitizerTabContent(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
+                            if (digitizerUiState.controlNodes.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = onClearTracedCurve,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.testTag("ir_clear_curve_button")
+                                ) {
+                                    Icon(Icons.Default.Clear, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(Modifier.width(4.dp))
+                                    Text(
+                                        "Clear Curve (${digitizerUiState.controlNodes.size})",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                             if (markers.isNotEmpty()) {
                                 OutlinedButton(
                                     onClick = onClearPins,
@@ -825,7 +962,6 @@ fun IrDigitizerTabContent(
                                     )
                                 }
                             }
-
                             if (spectrumBitmap != null) {
                                 OutlinedButton(
                                     onClick = onClearImage,
@@ -845,10 +981,10 @@ fun IrDigitizerTabContent(
                         }
                     }
 
-                    // Non-scrolling Anchors Grid (prevents "Anchors:" from ever clipping to "chors:")
+                    // 4 Editable Axis Bounds Pills (2x2 Grid: Left/Right cm⁻¹ & Y Min/Y Max)
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Calibration Anchors",
+                            text = "Axis Bounds (tap to edit)",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -876,11 +1012,7 @@ fun IrDigitizerTabContent(
                                     )
                                 },
                                 trailingIcon = {
-                                    Icon(
-                                        Icons.Default.Edit,
-                                        contentDescription = "Edit Left Anchor",
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit Left Bound", modifier = Modifier.size(13.dp))
                                 },
                                 modifier = Modifier
                                     .weight(1f)
@@ -897,7 +1029,7 @@ fun IrDigitizerTabContent(
                                     },
                                     label = {
                                         Text(
-                                            text = "Split: ${splitWavenumber.roundToInt()} cm⁻¹",
+                                            text = "Split: ${splitWavenumber.roundToInt()}",
                                             style = MaterialTheme.typography.labelSmall.copy(
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontFeatureSettings = "tnum"
@@ -906,15 +1038,8 @@ fun IrDigitizerTabContent(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     },
-                                    trailingIcon = {
-                                        Icon(
-                                            Icons.Default.Edit,
-                                            contentDescription = "Edit Split Anchor",
-                                            modifier = Modifier.size(14.dp)
-                                        )
-                                    },
                                     modifier = Modifier
-                                        .weight(1f)
+                                        .weight(0.75f)
                                         .testTag("split_anchor_chip")
                                 )
                             }
@@ -938,15 +1063,62 @@ fun IrDigitizerTabContent(
                                     )
                                 },
                                 trailingIcon = {
-                                    Icon(
-                                        Icons.Default.Edit,
-                                        contentDescription = "Edit Right Anchor",
-                                        modifier = Modifier.size(14.dp)
-                                    )
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit Right Bound", modifier = Modifier.size(13.dp))
                                 },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("right_anchor_chip")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            val yMinStr = if (cal2d.isTransmittance) "${cal2d.yMin.roundToInt()}%" else String.format(Locale.US, "%.2f", cal2d.yMin)
+                            val yMaxStr = if (cal2d.isTransmittance) "${cal2d.yMaxVal.roundToInt()}%" else String.format(Locale.US, "%.2f", cal2d.yMaxVal)
+                            InputChip(
+                                selected = false,
+                                onClick = { editingYBound = false },
+                                label = {
+                                    Text(
+                                        text = "Y Min: $yMinStr",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                trailingIcon = {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit Y Min", modifier = Modifier.size(13.dp))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("y_min_anchor_chip")
+                            )
+                            InputChip(
+                                selected = false,
+                                onClick = { editingYBound = true },
+                                label = {
+                                    Text(
+                                        text = "Y Max: $yMaxStr",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                trailingIcon = {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit Y Max", modifier = Modifier.size(13.dp))
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("y_max_anchor_chip")
                             )
                         }
                     }
@@ -986,16 +1158,22 @@ fun IrDigitizerTabContent(
                 modifier = Modifier.testTag("ir_canvas_card")
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    val anchorCount = if (calibration.midAnchor != null) 3 else 2
-                    val modeBadgeText = if (canvasMode == IrCanvasMode.CALIBRATE) {
-                        "Calibrate · $anchorCount anchors"
-                    } else {
-                        "Peaks · ${markers.size} pinned"
+                    val anchorCount = if (calibration.midAnchor != null) 4 else 3
+                    val modeBadgeText = when (canvasMode) {
+                        IrCanvasMode.CALIBRATE -> "Calibrate · $anchorCount anchors"
+                        IrCanvasMode.TRACE -> if (digitizerUiState.controlNodes.isNotEmpty()) {
+                            "Trace · ${digitizerUiState.controlNodes.size} nodes"
+                        } else {
+                            "Trace · drag curve"
+                        }
+                        IrCanvasMode.ADJUST -> "Adjust · ${digitizerUiState.controlNodes.size} nodes"
+                        IrCanvasMode.PEAKS -> "Peaks · ${markers.size} pinned"
                     }
-                    val modeBadgeColor = if (canvasMode == IrCanvasMode.CALIBRATE) {
-                        Color(0xFFE65100)
-                    } else {
-                        PrimaryPurple
+                    val modeBadgeColor = when (canvasMode) {
+                        IrCanvasMode.CALIBRATE -> Color(0xFFE65100)
+                        IrCanvasMode.TRACE -> Color(0xFF00838F)
+                        IrCanvasMode.ADJUST -> Color(0xFF0284C7)
+                        IrCanvasMode.PEAKS -> PrimaryPurple
                     }
                     val zoomLabel = if (viewportState.zoomScale <= 1.02f) {
                         "1×"
@@ -1196,6 +1374,7 @@ fun IrDigitizerTabContent(
                             onCalibrationChanged = onCalibrationChanged,
                             onMarkerAdded = onMarkerAdded,
                             onMarkerMoved = onMarkerMoved,
+                            onMarkerMoved2D = onMarkerMoved2D,
                             onMarkerSelected = { markerId ->
                                 onSelectCalibrationPin(null)
                                 if (markerId != null) {
@@ -1218,7 +1397,20 @@ fun IrDigitizerTabContent(
                                 onSelectCalibrationPin(pin)
                                 editingPinType = pin
                             },
-                            overlayEntries = visibleCanvasOverlays
+                            overlayEntries = visibleCanvasOverlays,
+                            calibration2D = cal2d,
+                            onCalibration2DChanged = onCalibration2DChanged,
+                            markerYPositions = markerYPositions,
+                            controlNodes = digitizerUiState.controlNodes,
+                            activeTraceStroke = digitizerUiState.activeTraceStroke,
+                            selectedNodeId = digitizerUiState.selectedNodeId,
+                            onTraceStrokeStart = onTraceStrokeStart,
+                            onTraceStrokeAppend = onTraceStrokeAppend,
+                            onTraceStrokeFinish = onTraceStrokeFinish,
+                            onTraceStrokeCancel = onTraceStrokeCancel,
+                            onNodeSelected = onNodeSelected,
+                            onNodeMoved = onNodeMoved,
+                            onNodeInsertOnCurve = onNodeInsertOnCurve
                         )
 
                         if (spectrumBitmap == null) {
@@ -1262,9 +1454,54 @@ fun IrDigitizerTabContent(
             }
         }
 
-        // 2.5 Fine-Tuning Nudge Controller
+        // 2.5 Fine-Tuning Controller (Calibration Pin / Selected Spline Node / Peak Pin)
         item {
-            if (digitizerUiState.selectedCalibrationPin != null) {
+            val selectedNode = digitizerUiState.selectedNodeId?.let { nid ->
+                digitizerUiState.controlNodes.firstOrNull { it.id == nid }
+            }
+            if (canvasMode == IrCanvasMode.ADJUST && selectedNode != null) {
+                val nodeWn = IrSplineEngine.calculateWavenumber2D(selectedNode.toNormalizedPoint(), calibration, cal2d)
+                val nodeY = IrSplineEngine.calculateYValue(selectedNode.toNormalizedPoint(), calibration, cal2d)
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = Color(0xFFE0F2FE),
+                    border = BorderStroke(1.dp, Color(0xFF0284C7).copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        val yStr = if (cal2d.isTransmittance) "${nodeY.roundToInt()}%T" else String.format(Locale.US, "%.2f A", nodeY)
+                        Text(
+                            text = "Node: ${nodeWn.roundToInt()} cm⁻¹ · $yStr",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = Color(0xFF0369A1),
+                            modifier = Modifier.weight(1f)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = onDeleteSelectedNode,
+                                enabled = digitizerUiState.controlNodes.size > 2,
+                                modifier = Modifier.testTag("ir_delete_node_button")
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Remove Node")
+                            }
+                            IconButton(onClick = { onNodeSelected(null) }) {
+                                Icon(Icons.Default.Close, contentDescription = "Deselect node", modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+            } else if (digitizerUiState.selectedCalibrationPin != null) {
                 CalibrationFineTuningBar(
                     selectedPin = digitizerUiState.selectedCalibrationPin,
                     calibration = calibration,
@@ -1474,6 +1711,24 @@ fun IrDigitizerTabContent(
         )
     }
 
+    editingYBound?.let { isMax ->
+        EditIrYBoundDialog(
+            isMax = isMax,
+            isTransmittance = cal2d.isTransmittance,
+            currentValue = if (isMax) cal2d.yMaxVal else cal2d.yMin,
+            onConfirm = { newVal ->
+                val updated = if (isMax) {
+                    cal2d.copy(yMaxVal = newVal.coerceAtLeast(cal2d.yMin + if (cal2d.isTransmittance) 5f else 0.1f))
+                } else {
+                    cal2d.copy(yMin = newVal.coerceAtMost(cal2d.yMaxVal - if (cal2d.isTransmittance) 5f else 0.1f))
+                }
+                onCalibration2DChanged(updated)
+                editingYBound = null
+            },
+            onDismiss = { editingYBound = null }
+        )
+    }
+
     noteEditingMatch?.let { target ->
         EditIrPeakNoteDialog(
             wavenumber = target.marker.wavenumber,
@@ -1485,6 +1740,97 @@ fun IrDigitizerTabContent(
             onDismiss = { noteEditingMatch = null }
         )
     }
+}
+
+@Composable
+private fun EditIrYBoundDialog(
+    isMax: Boolean,
+    isTransmittance: Boolean,
+    currentValue: Float,
+    onConfirm: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var textValue by remember(currentValue) {
+        mutableStateOf(
+            if (isTransmittance) currentValue.roundToInt().toString()
+            else String.format(Locale.US, "%.2f", currentValue)
+        )
+    }
+    val parsed = textValue.toFloatOrNull()
+    val isValid = parsed != null && parsed.isFinite() && parsed >= 0f
+    val presets = if (isTransmittance) {
+        if (isMax) listOf(100f, 105f, 95f, 90f) else listOf(0f, 20f, 40f, 65f)
+    } else {
+        if (isMax) listOf(1.0f, 1.5f, 2.0f, 3.0f) else listOf(0.0f, 0.1f, 0.2f, 0.5f)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = if (isMax) "Edit Y Max Bound" else "Edit Y Min Bound",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = if (isTransmittance) {
+                        "Set the chart's ${if (isMax) "top" else "bottom"} Transmittance (%T) bound. Supports cropped plots like 65–100%."
+                    } else {
+                        "Set the chart's ${if (isMax) "top" else "bottom"} Absorbance (A) bound."
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = textValue,
+                    onValueChange = { textValue = it.filter { ch -> ch.isDigit() || ch == '.' } },
+                    label = { Text(if (isTransmittance) "Transmittance (%T)" else "Absorbance (A)") },
+                    singleLine = true,
+                    isError = !isValid && textValue.isNotEmpty(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("ir_y_bound_input")
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    presets.forEach { preset ->
+                        AssistChip(
+                            onClick = {
+                                textValue = if (isTransmittance) preset.roundToInt().toString()
+                                else String.format(Locale.US, "%.1f", preset)
+                            },
+                            label = {
+                                Text(
+                                    text = if (isTransmittance) "${preset.roundToInt()}%" else String.format(Locale.US, "%.1f", preset),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum")
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { parsed?.let(onConfirm) },
+                enabled = isValid,
+                modifier = Modifier.testTag("ir_save_y_bound_button")
+            ) {
+                Text("Apply")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 // Backwards-compatible overload for IrDigitizerTabContent

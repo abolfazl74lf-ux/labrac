@@ -102,15 +102,16 @@ object ToolSearchCatalog {
         )
         list.add(
             SearchableToolItem(
-                id = "ai_key_vault",
-                name = "AI API Key Vault",
-                route = "ai_key_vault",
-                subtitle = "Configure Gemini, OpenRouter & local LLM inference credentials securely",
-                categoryId = "ai_assistant",
-                categoryName = "AI Assistant",
+                id = "education",
+                name = "Education — Video Tutorials",
+                route = "education",
+                subtitle = "Lab tutorials, instrument walkthroughs, and LabRAC app guides",
+                categoryId = "education",
+                categoryName = "Education",
                 categoryColor = Color(0xFFEDE7F6),
-                icon = Icons.Default.Key,
-                keywords = listOf("api key", "gemini", "openrouter", "vault", "credentials", "token", "settings")
+                icon = Icons.Default.PlayCircleOutline,
+                badge = "Video Guides",
+                keywords = listOf("education", "video", "tutorials", "guides", "walkthrough", "learning", "course", "help", "training")
             )
         )
 
@@ -245,9 +246,6 @@ object ToolSearchCatalog {
                     "audio_logger" -> keywords.addAll(listOf("voice dictation", "lab notes", "audio transcription", "speech", "dual logger"))
                     "digital_ruler" -> keywords.addAll(listOf("measure", "ruler", "mm", "inches", "TLC plate", "Rf value", "scale", "nanoparticle", "TEM", "SEM", "auto measure"))
                     "nanoparticle_analyzer" -> keywords.addAll(listOf("nanoparticle", "TEM", "SEM", "particle size", "cluster", "separation", "distance transform", "auto measure", "diameter", "microscopy"))
-                    "voice-lab-copilot" -> keywords.addAll(listOf("AI", "gemini", "voice", "hands-free", "assistant", "copilot", "voice control"))
-                    "reaction-ai-predictor" -> keywords.addAll(listOf("retrosynthesis", "reaction path", "predictor", "AI", "organic synthesis"))
-                    "spectra-vision-analyzer" -> keywords.addAll(listOf("AI vision", "gemini vision", "spectrum image", "peak finder", "vision AI", "spectrum"))
                     "lab_pomodoro" -> keywords.addAll(listOf("pomodoro", "focus", "sprint", "incubation sync", "break timer", "wellness"))
                     "caffeine_hydration" -> keywords.addAll(listOf("water", "coffee", "caffeine", "hydration", "half-life", "wellness", "sleep"))
                     "ergonomics_stretch" -> keywords.addAll(listOf("posture", "pipetting strain", "carpal tunnel", "microscope neck", "stretches", "ergonomics"))
@@ -639,7 +637,7 @@ fun ToolSearchScreen(
                                 if (tool.isComingSoon) {
                                     scope.launch {
                                         snackbarHostState.showSnackbar(
-                                            "${tool.name} is scheduled for an upcoming AI update!",
+                                            "${tool.name} is scheduled for a future update!",
                                             duration = SnackbarDuration.Short
                                         )
                                     }

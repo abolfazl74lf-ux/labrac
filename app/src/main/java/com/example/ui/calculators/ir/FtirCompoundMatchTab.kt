@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Science
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Fingerprint
+import androidx.compose.material.icons.outlined.Gesture
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.ShowChart
 import androidx.compose.material3.AlertDialog
@@ -138,7 +139,10 @@ fun FtirCompoundMatchTab(
     onToggleOverlay: (String) -> Unit,
     onExpandedMatchChange: (String?) -> Unit,
     onGoToDigitizer: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    pinnedPeakIntensities: List<Float> = emptyList(),
+    tracedNodeCount: Int = 0,
+    yAxisMode: String = "%T"
 ) {
     val context = LocalContext.current
     val dbLoadState by FtirCompoundDatabase.loadState.collectAsState()
@@ -204,6 +208,9 @@ fun FtirCompoundMatchTab(
                 sourceMode = sourceMode,
                 onSourceModeChange = onSourceModeChange,
                 totalPins = pinnedPeakWavenumbers.size,
+                has2dIntensities = pinnedPeakIntensities.isNotEmpty(),
+                tracedNodeCount = tracedNodeCount,
+                yAxisMode = yAxisMode,
                 fpPinCount = fpPinCount,
                 parsedXySpectrum = parsedXySpectrum,
                 onOpenPasteXy = { showPasteXyDialog = true },
@@ -227,22 +234,32 @@ fun FtirCompoundMatchTab(
         }
 
         val needsInputPrompt = when (sourceMode) {
+            FtirMatchSourceMode.TRACED_CURVE_HQI -> tracedNodeCount < 6
             FtirMatchSourceMode.PHOTO_PINS -> pinnedPeakWavenumbers.size < 2
             FtirMatchSourceMode.RAW_XY_HQI -> parsedXySpectrum == null
         }
 
         if (needsInputPrompt) {
             item(key = "empty_input_card") {
-                if (sourceMode == FtirMatchSourceMode.PHOTO_PINS) {
-                    EmptyPinsPromptCard(
-                        currentPinCount = pinnedPeakWavenumbers.size,
-                        onGoToDigitizer = onGoToDigitizer
-                    )
-                } else {
-                    EmptyRawXyPromptCard(
-                        onOpenPasteXy = { showPasteXyDialog = true },
-                        onLoadSampleXy = onLoadSampleXy
-                    )
+                when (sourceMode) {
+                    FtirMatchSourceMode.TRACED_CURVE_HQI -> {
+                        EmptyTracedCurvePromptCard(
+                            currentNodeCount = tracedNodeCount,
+                            onGoToDigitizer = onGoToDigitizer
+                        )
+                    }
+                    FtirMatchSourceMode.PHOTO_PINS -> {
+                        EmptyPinsPromptCard(
+                            currentPinCount = pinnedPeakWavenumbers.size,
+                            onGoToDigitizer = onGoToDigitizer
+                        )
+                    }
+                    FtirMatchSourceMode.RAW_XY_HQI -> {
+                        EmptyRawXyPromptCard(
+                            onOpenPasteXy = { showPasteXyDialog = true },
+                            onLoadSampleXy = onLoadSampleXy
+                        )
+                    }
                 }
             }
         } else if (!isMatching && rankedResults.isEmpty()) {
@@ -300,6 +317,9 @@ private fun CompoundMatchHeaderCard(
     sourceMode: FtirMatchSourceMode,
     onSourceModeChange: (FtirMatchSourceMode) -> Unit,
     totalPins: Int,
+    has2dIntensities: Boolean,
+    tracedNodeCount: Int,
+    yAxisMode: String,
     fpPinCount: Int,
     parsedXySpectrum: FtirParsedXySpectrum?,
     onOpenPasteXy: () -> Unit,
@@ -387,7 +407,7 @@ private fun CompoundMatchHeaderCard(
                 }
             }
 
-            // 2-Option Matching Source Mode Toggle
+            // 3-Option Matching Source Mode Toggle
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -402,10 +422,10 @@ private fun CompoundMatchHeaderCard(
                         onClick = { onSourceModeChange(mode) },
                         leadingIcon = {
                             Icon(
-                                imageVector = if (mode == FtirMatchSourceMode.PHOTO_PINS) {
-                                    Icons.Outlined.Fingerprint
-                                } else {
-                                    Icons.Outlined.ShowChart
+                                imageVector = when (mode) {
+                                    FtirMatchSourceMode.TRACED_CURVE_HQI -> Icons.Outlined.Gesture
+                                    FtirMatchSourceMode.PHOTO_PINS -> Icons.Outlined.Fingerprint
+                                    FtirMatchSourceMode.RAW_XY_HQI -> Icons.Outlined.ShowChart
                                 },
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
@@ -415,7 +435,8 @@ private fun CompoundMatchHeaderCard(
                             Text(
                                 text = mode.label,
                                 fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                maxLines = 1
+                                maxLines = 1,
+                                softWrap = false
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
@@ -431,45 +452,111 @@ private fun CompoundMatchHeaderCard(
             }
 
             // Mode-specific summary / Raw XY import controls
-            if (sourceMode == FtirMatchSourceMode.PHOTO_PINS) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        val pinText = if (totalPins == 1) "1 pinned peak" else "$totalPins pinned peaks"
-                        Text(
-                            text = "$pinText · $fpPinCount in FP",
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Range ${axisMaxWn.roundToInt()}–${axisMinWn.roundToInt()} cm⁻¹" +
-                                if (totalPins >= 2) {
-                                    if (isMatching) " · Matching…" else " · $matchCount shown"
-                                } else {
-                                    " · Synced from Tab 1"
-                                },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+            when (sourceMode) {
+                FtirMatchSourceMode.TRACED_CURVE_HQI -> {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = if (tracedNodeCount >= 6) {
+                            ScienceTeal.copy(alpha = 0.08f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        },
+                        border = BorderStroke(
+                            1.dp,
+                            if (tracedNodeCount >= 6) ScienceTeal.copy(alpha = 0.28f) else OutlineColor
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "$tracedNodeCount spline nodes · $yAxisMode · Lag ±16 cm⁻¹",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (tracedNodeCount >= 6) ScienceTeal else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "70% 1st-deriv HQI + 30% peak intensity" +
+                                        if (tracedNodeCount >= 6) {
+                                            if (isMatching) " · Matching…" else " · $matchCount shown"
+                                        } else {
+                                            " · Need ≥6 nodes"
+                                        },
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            TextButton(
+                                onClick = onGoToDigitizer,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("ftir_edit_traced_curve_button")
+                            ) {
+                                Text("Edit", maxLines = 1, softWrap = false)
+                            }
+                        }
+                    }
+                }
+                FtirMatchSourceMode.PHOTO_PINS -> {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            val pinText = if (totalPins == 1) "1 pinned peak" else "$totalPins pinned peaks"
+                            val intLabel = if (has2dIntensities) " · 2D int." else ""
+                            Text(
+                                text = "$pinText · $fpPinCount in FP$intLabel",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Range ${axisMaxWn.roundToInt()}–${axisMinWn.roundToInt()} cm⁻¹" +
+                                    if (totalPins >= 2) {
+                                        if (isMatching) " · Matching…" else " · $matchCount shown"
+                                    } else {
+                                        " · Synced from Tab 1"
+                                    },
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(8.dp))
+
+                        TolerancePillButton(
+                            toleranceCm = toleranceCm,
+                            isExpanded = showToleranceEditor,
+                            onClick = onToggleToleranceEditor
                         )
                     }
-
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    TolerancePillButton(
-                        toleranceCm = toleranceCm,
-                        isExpanded = showToleranceEditor,
-                        onClick = onToggleToleranceEditor
-                    )
                 }
-            } else {
+                FtirMatchSourceMode.RAW_XY_HQI -> {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -564,6 +651,7 @@ private fun CompoundMatchHeaderCard(
                         }
                     }
                 }
+                }
             }
 
             // Expandable Tolerance Editor
@@ -629,7 +717,7 @@ private fun CompoundMatchHeaderCard(
             ) {
                 FtirRegionMode.entries.forEach { mode ->
                     val selected = mode == regionMode
-                    val label = if (sourceMode == FtirMatchSourceMode.RAW_XY_HQI) {
+                    val label = if (sourceMode != FtirMatchSourceMode.PHOTO_PINS) {
                         when (mode) {
                             FtirRegionMode.FULL_FP_WEIGHTED -> "Full (500–3684)"
                             FtirRegionMode.FINGERPRINT_ONLY -> "FP (500–1508)"
@@ -645,6 +733,7 @@ private fun CompoundMatchHeaderCard(
                             Text(
                                 text = label,
                                 maxLines = 1,
+                                softWrap = false,
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
@@ -938,6 +1027,82 @@ private fun EmptyRawXyPromptCard(
 }
 
 @Composable
+private fun EmptyTracedCurvePromptCard(
+    currentNodeCount: Int,
+    onGoToDigitizer: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("ftir_match_empty_traced_card"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, OutlineColor)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(ScienceTeal.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Gesture,
+                    contentDescription = null,
+                    tint = ScienceTeal,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+            Text(
+                text = "Trace Your Spectrum Curve",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
+            )
+            Text(
+                text = if (currentNodeCount in 1..5) {
+                    "Your curve currently has $currentNodeCount spline nodes. Trace further across key absorption bands (at least 6 nodes) for lag-tolerant 1st-derivative HQI matching."
+                } else {
+                    "Switch to Tab 1 (Digitizer), choose Trace, and glide one finger along the FT-IR curve. Your smoothed spline feeds directly into lag-tolerant HQI + peak-intensity matching."
+                },
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Button(
+                onClick = onGoToDigitizer,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = ScienceTeal),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("ftir_go_trace_curve_button")
+            ) {
+                Text(
+                    text = "Go Trace in Tab 1",
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun EmptyPinsPromptCard(
     currentPinCount: Int,
     onGoToDigitizer: () -> Unit
@@ -1039,12 +1204,14 @@ private fun NoMatchesCard(
                 textAlign = TextAlign.Center
             )
             Text(
-                text = if (hasQuery) {
-                    "Try a different compound name, polymer category, or clear the search box."
-                } else if (sourceMode == FtirMatchSourceMode.RAW_XY_HQI) {
-                    "No reference spectrum achieved significant 1st-derivative correlation in this region. Try switching to Full (500–3684)."
-                } else {
-                    "None of your pinned peaks fall inside ${regionMode.label}. Try widening tolerance or switching back to Full (FP-Weighted)."
+                text = when {
+                    hasQuery -> "Try a different compound name, polymer category, or clear the search box."
+                    sourceMode == FtirMatchSourceMode.TRACED_CURVE_HQI ->
+                        "No reference spectrum achieved significant correlation against your traced curve. Check 2D calibration bounds or switch to Full (500–3684)."
+                    sourceMode == FtirMatchSourceMode.RAW_XY_HQI ->
+                        "No reference spectrum achieved significant 1st-derivative correlation in this region. Try switching to Full (500–3684)."
+                    else ->
+                        "None of your pinned peaks fall inside ${regionMode.label}. Try widening tolerance or switching back to Full (FP-Weighted)."
                 },
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1173,14 +1340,18 @@ private fun CompoundMatchResultCard(
                     color = scoreBg
                 ) {
                     Text(
-                        text = if (hqi != null) {
+                        text = if (hqi != null && result.bestLagCm == null) {
                             String.format(Locale.US, "HQI %.1f%%", hqi)
                         } else {
                             "${result.scorePct}%"
                         },
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontFeatureSettings = "tnum"
+                        ),
                         fontWeight = FontWeight.ExtraBold,
                         color = scoreFg,
+                        maxLines = 1,
+                        softWrap = false,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }
@@ -1188,18 +1359,35 @@ private fun CompoundMatchResultCard(
 
             // Breakdown line
             Text(
-                text = if (hqi != null) {
-                    String.format(
+                text = when {
+                    hqi != null && result.bestLagCm != null -> {
+                        val lagText = if (result.bestLagCm == 0) {
+                            "0 cm⁻¹ lag"
+                        } else {
+                            String.format(Locale.US, "%+d cm⁻¹ lag", result.bestLagCm)
+                        }
+                        String.format(
+                            Locale.US,
+                            "HQI %.1f%% · %s · %d/%d ref peaks aligned",
+                            hqi,
+                            lagText,
+                            result.matchedUserPeaks,
+                            result.totalUserPeaks
+                        )
+                    }
+                    hqi != null -> String.format(
                         Locale.US,
                         "HQI %.1f%% · 1st-Derivative Correlation · %d/%d ref peaks near maxima",
                         hqi,
                         result.matchedUserPeaks,
                         result.totalUserPeaks
                     )
-                } else {
-                    "${result.matchedUserPeaks}/${result.totalUserPeaks} pins matched · ${result.matchedFingerprintCount} in Fingerprint (400–1500 cm⁻¹)"
+                    else ->
+                        "${result.matchedUserPeaks}/${result.totalUserPeaks} 2D pins matched · ${result.matchedFingerprintCount} in Fingerprint (400–1500 cm⁻¹)"
                 },
-                style = MaterialTheme.typography.bodySmall,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFeatureSettings = "tnum"
+                ),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.Medium
             )
@@ -1383,23 +1571,32 @@ private fun PeakComparisonTableRow(row: PeakComparisonRow) {
 
         Text(
             text = "${row.refWn.roundToInt()}",
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             fontWeight = if (row.isMatched || row.isMajor) FontWeight.SemiBold else FontWeight.Normal,
             color = MaterialTheme.colorScheme.onSurface,
             modifier = Modifier.weight(1f)
         )
 
-        Text(
-            text = row.userWn?.let { "${it.roundToInt()}" } ?: "—",
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
-            fontWeight = if (row.isMatched) FontWeight.SemiBold else FontWeight.Normal,
-            color = if (row.isMatched) ScienceEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f)
-        )
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = row.userWn?.let { "${it.roundToInt()}" } ?: "—",
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                fontWeight = if (row.isMatched) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (row.isMatched) ScienceEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            row.userIntensityPct?.let { userInt ->
+                Text(
+                    text = "${userInt.roundToInt()}% int",
+                    fontSize = 10.sp,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
 
         Text(
             text = deltaText,
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = if (row.isMatched) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
             modifier = Modifier.weight(0.75f)
@@ -1425,7 +1622,7 @@ private fun PeakComparisonTableRow(row: PeakComparisonRow) {
 
         Text(
             text = "${row.refIntensity.roundToInt()}%",
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = if (row.isMajor && !row.isMatched) ScoreAmber else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = if (row.isMajor && !row.isMatched) FontWeight.SemiBold else FontWeight.Normal,
             textAlign = TextAlign.End,

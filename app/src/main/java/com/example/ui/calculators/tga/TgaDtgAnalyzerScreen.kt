@@ -121,10 +121,9 @@ import com.example.ui.theme.ScienceTeal
 import com.example.ui.theme.TextDark
 import java.io.File
 import java.util.Locale
-import kotlin.math.roundToInt
 
 private val TgaCalOrange = Color(0xFFE65100)
-private val TgaTraceTeal = Color(0xFF0F766E)
+private val TgaTraceTeal = Color(0xFF00838F)
 private val TgaAdjustPurple = Color(0xFF5E35B1)
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -351,7 +350,7 @@ fun TgaDtgAnalyzerScreen(
                 "Canonical Weight % & Mass (mg)" to
                     "Entering initial sample mass m₀ lets you toggle seamlessly between Weight % and absolute Mass (mg) while preserving full accuracy for step loss and ash calculations.",
                 "Curve Tracing vs. Raw CSV" to
-                    "Import two-column CSV/TXT instrument exports directly for high-resolution DTG curves, or trace published TGA figures point-by-point with the 2.5× magnifier loupe."
+                    "Import two-column CSV/TXT instrument exports directly for high-resolution DTG curves, or drag continuously along published TGA figures in Trace mode to generate editable smooth spline nodes."
             )
         )
     }
@@ -775,7 +774,7 @@ private fun TgaDigitizerDataTab(
 
                         HorizontalDivider(color = OutlineColor.copy(alpha = 0.7f))
 
-                        // Digitizer Mode Toggle Chips (Calibrate | Trace Curve | Adjust)
+                        // Digitizer Mode Toggle Chips (Calibrate | Trace | Adjust)
                         Row(
                             modifier = Modifier.horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -792,11 +791,10 @@ private fun TgaDigitizerDataTab(
                                     onClick = { viewModel.selectMode(mode) },
                                     label = {
                                         Text(
-                                            text = if (mode == TgaDtgDigitizerMode.TRACE_CURVE && state.points.isNotEmpty()) {
-                                                "Trace Curve (${state.points.size})"
-                                            } else mode.label,
+                                            text = mode.label,
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                            maxLines = 1
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     },
                                     colors = FilterChipDefaults.filterChipColors(
@@ -867,7 +865,24 @@ private fun TgaDigitizerDataTab(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column {
-                        // External Compact Zoom Toolbar
+                        // External Compact Zoom Toolbar (matches UV-Vis Analyzer concise badges)
+                        val modeBadgeText = when (state.activeMode) {
+                            TgaDtgDigitizerMode.CALIBRATE -> "Calibrate"
+                            TgaDtgDigitizerMode.TRACE_CURVE -> "Trace · TGA"
+                            TgaDtgDigitizerMode.ADJUST ->
+                                if (state.points.isNotEmpty()) "Adjust · ${state.points.size} nodes" else "Adjust"
+                        }
+                        val modeBadgeColor = when (state.activeMode) {
+                            TgaDtgDigitizerMode.CALIBRATE -> TgaCalOrange
+                            TgaDtgDigitizerMode.TRACE_CURVE -> TgaTraceTeal
+                            TgaDtgDigitizerMode.ADJUST -> TgaAdjustPurple
+                        }
+                        val zoomPctLabel = if (viewportState.zoomScale <= 1.02f) {
+                            "100%"
+                        } else {
+                            String.format(Locale.US, "%.1f×", viewportState.zoomScale)
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -878,14 +893,18 @@ private fun TgaDigitizerDataTab(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = PrimaryPurple.copy(alpha = 0.12f),
+                                color = modeBadgeColor.copy(alpha = 0.12f),
                                 modifier = Modifier.weight(1f, fill = false)
                             ) {
                                 Text(
-                                    text = "${state.activeMode.label} · ${state.sourceMode.label}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = PrimaryPurple,
+                                    text = modeBadgeText,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = modeBadgeColor,
                                     maxLines = 1,
+                                    softWrap = false,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
@@ -909,10 +928,10 @@ private fun TgaDigitizerDataTab(
                                     Icon(Icons.Default.Remove, contentDescription = "Zoom out")
                                 }
                                 Text(
-                                    text = "${(viewportState.zoomScale * 100f).roundToInt()}%",
+                                    text = zoomPctLabel,
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace
+                                        fontFeatureSettings = "tnum"
                                     ),
                                     modifier = Modifier
                                         .clickable { viewportState.reset() }
@@ -942,6 +961,7 @@ private fun TgaDigitizerDataTab(
                         TgaDtgDigitizerCanvas(
                             bitmap = state.activeBitmap,
                             points = state.points,
+                            activeTraceStroke = state.activeTraceStroke,
                             sourceMode = state.sourceMode,
                             calibration = state.calibration,
                             yUnit = state.yUnit,
@@ -954,9 +974,13 @@ private fun TgaDigitizerDataTab(
                             onDragStartCheckpoint = viewModel::recordUndoCheckpoint,
                             onSelectCorner = viewModel::selectCorner,
                             onMoveCorner = viewModel::moveCalibrationCorner,
-                            onAddPointAtNorm = viewModel::addTracePointAtNorm,
+                            onStartTrace = viewModel::startFreehandTrace,
+                            onAppendTrace = viewModel::appendFreehandTrace,
+                            onFinishTrace = viewModel::finishFreehandTrace,
+                            onCancelTrace = viewModel::cancelFreehandTrace,
                             onMovePointToNorm = viewModel::movePointToNorm,
                             onSelectPoint = viewModel::selectPoint,
+                            onInsertNodeOnCurve = viewModel::insertNodeOnCurve,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .aspectRatio(1200f / 720f)
@@ -983,12 +1007,19 @@ private fun TgaDigitizerDataTab(
             item {
                 val summary = state.curveSummary
                 val statusText = if (summary.pointCount == 0) {
-                    "No curve points yet · Load a Sample TGA, import CSV, or trace curve points"
+                    "No curve yet · Load Sample TGA, import CSV, or freehand trace in Trace mode"
                 } else {
-                    val tMin = TgaDtgEngine.formatCompact(summary.tMinC ?: 0.0, 0)
-                    val tMax = TgaDtgEngine.formatCompact(summary.tMaxC ?: 0.0, 0)
+                    val calLow = minOf(state.calibration.tMinC, state.calibration.tMaxC)
+                    val calHigh = maxOf(state.calibration.tMinC, state.calibration.tMaxC)
+                    val rawMin = summary.tMinC ?: calLow
+                    val rawMax = summary.tMaxC ?: calHigh
+                    val dispMin = if (state.sourceMode == TgaDtgSourceMode.PHOTO) rawMin.coerceIn(calLow, calHigh) else rawMin
+                    val dispMax = if (state.sourceMode == TgaDtgSourceMode.PHOTO) rawMax.coerceIn(calLow, calHigh) else rawMax
+                    val tMin = TgaDtgEngine.formatCompact(dispMin, 0)
+                    val tMax = TgaDtgEngine.formatCompact(dispMax, 0)
                     val res = TgaDtgEngine.formatCompact(summary.finalResiduePct ?: 0.0, 1)
-                    "${summary.pointCount} pts · $tMin–$tMax °C · Final Residue $res%"
+                    val unitWord = if (summary.pointCount <= 48) "nodes" else "pts"
+                    "${summary.pointCount} $unitWord · $tMin–$tMax °C · Final Residue $res%"
                 }
 
                 Card(

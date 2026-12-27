@@ -82,11 +82,11 @@ object TgaAnalysisEngine {
             return TgaAnalysisResult()
         }
 
-        // 1. Uniform resampling (250 evenly spaced points using monotone cubic Hermite)
+        // 1. Uniform resampling (250 evenly spaced points using Fritsch–Carlson monotone cubic Hermite spline)
         val gridT = DoubleArray(UNIFORM_GRID_COUNT) { i ->
             tMin + (i.toDouble() / (UNIFORM_GRID_COUNT - 1)) * (tMax - tMin)
         }
-        val rawW = interpolateMonotoneCubic(cleaned, gridT)
+        val rawW = TgaSplineEngine.evaluateMonotoneCubicAtX(cleaned, gridT)
 
         // 2. Smooth curve for clean noise-free derivative while preserving sharp real steps
         val smoothW = applySmoothing(rawW, smoothingLevel)
@@ -468,93 +468,6 @@ object TgaAnalysisEngine {
             i = j
         }
         return grouped
-    }
-
-    /**
-     * Fritsch–Carlson monotone cubic Hermite interpolation (no overshoot ringing on steep TGA steps).
-     */
-    private fun interpolateMonotoneCubic(
-        pts: List<Pair<Double, Double>>,
-        gridT: DoubleArray
-    ): DoubleArray {
-        val n = pts.size
-        val out = DoubleArray(gridT.size)
-        if (n < 3) {
-            for (k in gridT.indices) {
-                out[k] = linearInterpolate(pts, gridT[k])
-            }
-            return out
-        }
-
-        val dx = DoubleArray(n - 1) { pts[it + 1].first - pts[it].first }
-        val delta = DoubleArray(n - 1) {
-            if (dx[it] > 1e-9) (pts[it + 1].second - pts[it].second) / dx[it] else 0.0
-        }
-
-        val m = DoubleArray(n)
-        m[0] = delta[0]
-        m[n - 1] = delta[n - 2]
-        for (i in 1 until n - 1) {
-            m[i] = if (delta[i - 1] * delta[i] <= 0.0) {
-                0.0
-            } else {
-                0.5 * (delta[i - 1] + delta[i])
-            }
-        }
-
-        // Enforce monotonicity constraint
-        for (i in 0 until n - 1) {
-            if (abs(delta[i]) < 1e-12) {
-                m[i] = 0.0
-                m[i + 1] = 0.0
-            } else {
-                val a = m[i] / delta[i]
-                val b = m[i + 1] / delta[i]
-                val s = a * a + b * b
-                if (s > 9.0) {
-                    val tau = 3.0 / kotlin.math.sqrt(s)
-                    m[i] = tau * a * delta[i]
-                    m[i + 1] = tau * b * delta[i]
-                }
-            }
-        }
-
-        var seg = 0
-        for (k in gridT.indices) {
-            val x = gridT[k]
-            while (seg < n - 2 && x > pts[seg + 1].first) seg++
-            val h = dx[seg]
-            if (h <= 1e-9) {
-                out[k] = pts[seg].second
-                continue
-            }
-            val t = ((x - pts[seg].first) / h).coerceIn(0.0, 1.0)
-            val t2 = t * t
-            val t3 = t2 * t
-            val h00 = 2 * t3 - 3 * t2 + 1
-            val h10 = t3 - 2 * t2 + t
-            val h01 = -2 * t3 + 3 * t2
-            val h11 = t3 - t2
-            val y = h00 * pts[seg].second + h10 * h * m[seg] + h01 * pts[seg + 1].second + h11 * h * m[seg + 1]
-            out[k] = if (y.isFinite()) y else linearInterpolate(pts, x)
-        }
-        return out
-    }
-
-    private fun linearInterpolate(pts: List<Pair<Double, Double>>, x: Double): Double {
-        if (x <= pts.first().first) return pts.first().second
-        if (x >= pts.last().first) return pts.last().second
-        for (i in 0 until pts.lastIndex) {
-            val a = pts[i]
-            val b = pts[i + 1]
-            if (x in a.first..b.first) {
-                val h = b.first - a.first
-                if (h <= 1e-9) return a.second
-                val f = (x - a.first) / h
-                return a.second + f * (b.second - a.second)
-            }
-        }
-        return pts.last().second
     }
 
     private fun applySmoothing(values: DoubleArray, level: TgaSmoothingLevel): DoubleArray = when (level) {

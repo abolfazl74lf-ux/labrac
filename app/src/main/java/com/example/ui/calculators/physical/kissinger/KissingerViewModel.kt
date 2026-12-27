@@ -56,6 +56,21 @@ class KissingerViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(KissingerUiState())
     val uiState: StateFlow<KissingerUiState> = _uiState.asStateFlow()
 
+    private val tgaUndoStacks = mutableMapOf<String, ArrayDeque<List<TgaTracePoint>>>()
+    private val maxUndoDepth = 25
+
+    fun canUndoActiveTgaCurve(): Boolean {
+        val activeId = _uiState.value.activeTgaCurveId
+        if (!tgaUndoStacks[activeId].isNullOrEmpty()) return true
+        return _uiState.value.tgaCurves.firstOrNull { it.id == activeId }?.points?.isNotEmpty() == true
+    }
+
+    private fun pushTgaUndoSnapshot(curveId: String, snapshot: List<TgaTracePoint>) {
+        val stack = tgaUndoStacks.getOrPut(curveId) { ArrayDeque() }
+        stack.addLast(snapshot)
+        while (stack.size > maxUndoDepth) stack.removeFirst()
+    }
+
     init {
         recalculate()
         recomputeTgaExtractions()
@@ -373,8 +388,67 @@ class KissingerViewModel : ViewModel() {
         persist()
     }
 
+    fun beginTgaNodeEditUndoSnapshot() {
+        val activeId = _uiState.value.activeTgaCurveId
+        val activeCurve = _uiState.value.tgaCurves.firstOrNull { it.id == activeId } ?: return
+        pushTgaUndoSnapshot(activeId, activeCurve.points)
+    }
+
+    fun replaceActiveTgaCurveWithStroke(rawPoints: List<TgaNormPoint>) {
+        val s = _uiState.value
+        val activeId = s.activeTgaCurveId
+        val activeCurve = s.tgaCurves.firstOrNull { it.id == activeId } ?: return
+        val simplified = TgaKineticsSplineEngine.simplifyAndResampleTrace(
+            rawPoints = rawPoints,
+            calibration = s.tgaCalibration,
+            targetMinNodes = 12,
+            targetMaxNodes = 24
+        )
+        if (simplified.size < 2) {
+            notifyMessage("Trace along the β = ${activeCurve.betaText} °C/min curve inside the calibrated axes")
+            return
+        }
+        pushTgaUndoSnapshot(activeId, activeCurve.points)
+        val newNodes = simplified.mapIndexed { idx, pt ->
+            TgaTracePoint("tp_${idx}_${UUID.randomUUID().toString().take(6)}", pt.x, pt.y)
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                tgaCurves = cur.tgaCurves.map { c ->
+                    if (c.id == activeId) c.copy(points = newNodes) else c
+                },
+                statusMessage = "Traced ${newNodes.size} smooth nodes for β = ${activeCurve.betaText} °C/min"
+            )
+        }
+        recomputeTgaExtractions()
+        persist()
+    }
+
+    fun insertTgaTracePointOnCurve(tapNorm: TgaNormPoint): Boolean {
+        val s = _uiState.value
+        val activeId = s.activeTgaCurveId
+        val activeCurve = s.tgaCurves.firstOrNull { it.id == activeId } ?: return false
+        val nodeNorms = activeCurve.points.map { TgaNormPoint(it.nx, it.ny) }
+        val insertPt = TgaKineticsSplineEngine.findCurveInsertionPoint(tapNorm, nodeNorms) ?: return false
+        pushTgaUndoSnapshot(activeId, activeCurve.points)
+        val created = TgaTracePoint("tp_${UUID.randomUUID().toString().take(8)}", insertPt.x, insertPt.y)
+        val updatedPoints = (activeCurve.points + created).sortedBy { it.nx }
+        _uiState.update { cur ->
+            cur.copy(
+                tgaCurves = cur.tgaCurves.map { c ->
+                    if (c.id == activeId) c.copy(points = updatedPoints) else c
+                }
+            )
+        }
+        recomputeTgaExtractions()
+        persist()
+        return true
+    }
+
     fun addTgaTracePoint(pt: TgaNormPoint) {
         val activeId = _uiState.value.activeTgaCurveId
+        val activeCurve = _uiState.value.tgaCurves.firstOrNull { it.id == activeId } ?: return
+        pushTgaUndoSnapshot(activeId, activeCurve.points)
         val node = TgaTracePoint("tp_${UUID.randomUUID().toString().take(8)}", pt.x, pt.y)
         _uiState.update { s ->
             s.copy(
@@ -387,7 +461,7 @@ class KissingerViewModel : ViewModel() {
         persist()
     }
 
-    fun moveTgaTracePoint(pointId: String, pt: TgaNormPoint) {
+    fun moveTgaTracePoint(pointId: String, pt: TgaNormPoint, persistChanges: Boolean = false) {
         val activeId = _uiState.value.activeTgaCurveId
         _uiState.update { s ->
             s.copy(
@@ -398,17 +472,29 @@ class KissingerViewModel : ViewModel() {
             )
         }
         recomputeTgaExtractions()
-        persist()
+        if (persistChanges) persist()
     }
 
     fun undoLastTgaPoint() {
         val activeId = _uiState.value.activeTgaCurveId
-        _uiState.update { s ->
-            s.copy(
-                tgaCurves = s.tgaCurves.map { c ->
-                    if (c.id == activeId && c.points.isNotEmpty()) c.copy(points = c.points.dropLast(1)) else c
-                }
-            )
+        val stack = tgaUndoStacks[activeId]
+        if (stack != null && stack.isNotEmpty()) {
+            val previous = stack.removeLast()
+            _uiState.update { s ->
+                s.copy(
+                    tgaCurves = s.tgaCurves.map { c ->
+                        if (c.id == activeId) c.copy(points = previous) else c
+                    }
+                )
+            }
+        } else {
+            _uiState.update { s ->
+                s.copy(
+                    tgaCurves = s.tgaCurves.map { c ->
+                        if (c.id == activeId && c.points.isNotEmpty()) c.copy(points = c.points.dropLast(1)) else c
+                    }
+                )
+            }
         }
         recomputeTgaExtractions()
         persist()
@@ -416,6 +502,9 @@ class KissingerViewModel : ViewModel() {
 
     fun clearActiveTgaCurve() {
         val activeId = _uiState.value.activeTgaCurveId
+        _uiState.value.tgaCurves.firstOrNull { it.id == activeId }?.let { cur ->
+            if (cur.points.isNotEmpty()) pushTgaUndoSnapshot(activeId, cur.points)
+        }
         _uiState.update { s ->
             s.copy(
                 tgaCurves = s.tgaCurves.map { c ->

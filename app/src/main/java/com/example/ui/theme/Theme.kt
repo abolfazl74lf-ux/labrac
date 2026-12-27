@@ -231,7 +231,7 @@ private val PolymerMaterialsDarkScheme = darkColorScheme(
 
 /**
  * Extra theme tokens for the active [AppScientificPalette], exposed via [LocalLabThemeExtras]:
- * - [heroGradient]: Linear gradient brush for the "AI Assistant" hero card, top `[C]` logo badge,
+ * - [heroGradient]: Linear gradient brush for the Settings banner, top `[C]` logo badge,
  *   and primary action accents.
  * - [cardTintBlend]: Subtle tint blended at 8-12% with the 8 pastel category card colors on the
  *   main dashboard so category cards gently harmonize with the active scientific theme while

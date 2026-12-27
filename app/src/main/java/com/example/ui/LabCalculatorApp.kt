@@ -246,8 +246,18 @@ fun LabCalculatorApp(
             val viewModel: SettingsViewModel = viewModel()
             SettingsScreen(
                 viewModel = viewModel,
+                onBack = { navController.navigateUp() }
+            )
+        }
+
+        composable("education") {
+            val educationViewModel: com.example.ui.education.EducationViewModel = viewModel()
+            com.example.ui.education.EducationScreen(
+                viewModel = educationViewModel,
                 onBack = { navController.navigateUp() },
-                onNavigateToAiKeyVault = { navController.navigate("ai_key_vault") }
+                onOpenLinkedTool = { route ->
+                    navController.navigate(route)
+                }
             )
         }
 
@@ -1544,43 +1554,6 @@ fun LabCalculatorApp(
         }
         composable("audio_logger") {
             DualVoiceLoggerScreen(onBack = { navController.navigateUp() })
-        }
-        composable("voice-lab-copilot") {
-            com.example.ui.ai.AiCopilotScreen(
-                onBack = { navController.navigateUp() },
-                onNavigateToCalculator = { route -> navController.navigate(route) },
-                onNavigateToDualLogger = { navController.navigate("audio_logger") }
-            )
-        }
-        composable("voice_lab_copilot") {
-            com.example.ui.ai.AiCopilotScreen(
-                onBack = { navController.navigateUp() },
-                onNavigateToCalculator = { route -> navController.navigate(route) },
-                onNavigateToDualLogger = { navController.navigate("audio_logger") }
-            )
-        }
-        composable("ai_copilot") {
-            com.example.ui.ai.AiCopilotScreen(
-                onBack = { navController.navigateUp() },
-                onNavigateToCalculator = { route -> navController.navigate(route) },
-                onNavigateToDualLogger = { navController.navigate("audio_logger") }
-            )
-        }
-        composable("ai_key_vault") {
-            com.example.ui.ai.AiKeyVaultScreen(onBack = { navController.navigateUp() })
-        }
-        composable("ai_settings") {
-            com.example.ui.ai.AiKeyVaultScreen(onBack = { navController.navigateUp() })
-        }
-        composable("spectra-vision-analyzer") {
-            com.example.ui.ai.spectra.SpectraVisionAnalyzerScreen(
-                onBack = { navController.navigateUp() }
-            )
-        }
-        composable("spectra_vision_analyzer") {
-            com.example.ui.ai.spectra.SpectraVisionAnalyzerScreen(
-                onBack = { navController.navigateUp() }
-            )
         }
         composable("digital_ruler") {
             com.example.ui.calculators.ruler.DigitalRulerScreen(

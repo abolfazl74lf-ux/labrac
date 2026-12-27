@@ -118,6 +118,7 @@ fun RamanCompoundMatchTab(
     parsedXySpectrum: RamanParsedXySpectrum?,
     xyParseError: String?,
     domainFilter: RamanDomainFilter,
+    pinnedIntensities: List<Float> = emptyList(),
     regionMode: RamanRegionMode,
     searchQuery: String,
     matchResults: List<RamanMatchResult>,
@@ -1332,19 +1333,23 @@ private fun RamanMatchResultCard(
                             .padding(bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Spacer(modifier = Modifier.width(22.dp))
+                        Spacer(modifier = Modifier.width(20.dp))
                         Text(
                             text = "Ref cm⁻¹",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = "Pinned cm⁻¹",
+                            text = "Pin cm⁻¹",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
@@ -1353,15 +1358,29 @@ private fun RamanMatchResultCard(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.weight(0.75f)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.width(36.dp)
                         )
                         Text(
-                            text = "Int %",
+                            text = "Ref I%",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.End,
-                            modifier = Modifier.width(48.dp)
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.width(44.dp)
+                        )
+                        Text(
+                            text = "Pin I%",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.End,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.width(44.dp)
                         )
                     }
 
@@ -1382,6 +1401,7 @@ private fun RamanPeakComparisonTableRow(row: RamanPeakComparisonRow) {
         val rounded = d.roundToInt()
         if (rounded > 0) "+$rounded" else "$rounded"
     } ?: "—"
+    val pinIntText = row.userIntensityPct?.let { "${it.roundToInt()}%" } ?: "—"
 
     Row(
         modifier = Modifier
@@ -1390,7 +1410,7 @@ private fun RamanPeakComparisonTableRow(row: RamanPeakComparisonRow) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.width(22.dp),
+            modifier = Modifier.width(20.dp),
             contentAlignment = Alignment.CenterStart
         ) {
             when {
@@ -1398,11 +1418,11 @@ private fun RamanPeakComparisonTableRow(row: RamanPeakComparisonRow) {
                     imageVector = Icons.Filled.CheckCircle,
                     contentDescription = "Matched peak",
                     tint = ScienceEmerald,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
                 row.isMajor -> Box(
                     modifier = Modifier
-                        .size(9.dp)
+                        .size(8.dp)
                         .clip(CircleShape)
                         .background(ScoreAmber)
                 )
@@ -1417,35 +1437,49 @@ private fun RamanPeakComparisonTableRow(row: RamanPeakComparisonRow) {
 
         Text(
             text = formatShift(row.refShift),
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             fontWeight = if (row.isMatched || row.isMajor) FontWeight.SemiBold else FontWeight.Normal,
             color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
             modifier = Modifier.weight(1f)
         )
 
         Text(
             text = row.userShift?.let { formatShift(it) } ?: "—",
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             fontWeight = if (row.isMatched) FontWeight.SemiBold else FontWeight.Normal,
             color = if (row.isMatched) ScienceEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
             modifier = Modifier.weight(1f)
         )
 
         Text(
             text = deltaText,
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = if (row.isMatched) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.End,
-            modifier = Modifier.weight(0.75f)
+            maxLines = 1,
+            modifier = Modifier.width(36.dp)
         )
 
         Text(
             text = "${row.refIntensity.roundToInt()}%",
-            style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = if (row.isMajor && !row.isMatched) ScoreAmber else MaterialTheme.colorScheme.onSurfaceVariant,
             fontWeight = if (row.isMajor && !row.isMatched) FontWeight.SemiBold else FontWeight.Normal,
             textAlign = TextAlign.End,
-            modifier = Modifier.width(48.dp)
+            maxLines = 1,
+            modifier = Modifier.width(44.dp)
+        )
+
+        Text(
+            text = pinIntText,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+            color = if (row.isMatched && row.userIntensityPct != null) PrimaryPurple else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = if (row.isMatched && row.userIntensityPct != null) FontWeight.SemiBold else FontWeight.Normal,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            modifier = Modifier.width(44.dp)
         )
     }
 }

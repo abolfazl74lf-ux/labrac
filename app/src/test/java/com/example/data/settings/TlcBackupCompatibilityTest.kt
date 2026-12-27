@@ -107,7 +107,6 @@ class TlcBackupCompatibilityTest {
         var exportStatus: BackupRestoreStatus = BackupRestoreStatus.Idle
         manager.exportBackupToUri(
             destinationUri = Uri.fromFile(zipFile),
-            includeApiKeys = false,
             onStatusChange = { exportStatus = it }
         )
 
