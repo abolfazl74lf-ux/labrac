@@ -143,8 +143,9 @@ fun IrLookupScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Auto-resume saved workspace on launch and flush pending auto-save on pause/stop/dispose
+    // Auto-resume saved workspace and trigger offline FT-IR asset database load on launch
     LaunchedEffect(Unit) {
+        viewModel.loadDatabase(context.applicationContext)
         viewModel.initializeWorkspace(context)
     }
     DisposableEffect(lifecycleOwner) {
@@ -174,8 +175,6 @@ fun IrLookupScreen(
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
     val libraryGroups by viewModel.libraryGroups.collectAsStateWithLifecycle()
 
-    val compoundDbStatus by viewModel.compoundDbStatus.collectAsStateWithLifecycle()
-    val isCompoundDbLoading by viewModel.isCompoundDbLoading.collectAsStateWithLifecycle()
     val matchSourceMode by viewModel.matchSourceMode.collectAsStateWithLifecycle()
     val rawXyInputText by viewModel.rawXyInputText.collectAsStateWithLifecycle()
     val parsedXySpectrum by viewModel.parsedXySpectrum.collectAsStateWithLifecycle()
@@ -473,8 +472,6 @@ fun IrLookupScreen(
                     }
                 )
                 else -> FtirCompoundMatchTab(
-                    dbStatus = compoundDbStatus,
-                    isDbLoading = isCompoundDbLoading,
                     sourceMode = matchSourceMode,
                     pinnedPeakWavenumbers = digitizerUiState.markers.map { it.wavenumber },
                     rawXyInputText = rawXyInputText,
@@ -488,6 +485,7 @@ fun IrLookupScreen(
                     matchResults = compoundMatchResults,
                     isMatching = isMatchingCompounds,
                     overlayCompounds = overlayCompounds,
+                    onEnsureDbLoaded = { appCtx -> viewModel.loadDatabase(appCtx) },
                     onSourceModeChange = { viewModel.setMatchSourceMode(it) },
                     onImportRawXyText = { viewModel.importRawXyText(it) },
                     onLoadSampleXy = { viewModel.loadSampleXySpectrum() },

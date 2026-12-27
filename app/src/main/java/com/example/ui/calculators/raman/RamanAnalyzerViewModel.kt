@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.DbLoadState
 import com.example.data.ir.CalibrationAnchor
 import com.example.data.ir.CalibrationPinType
 import com.example.data.ir.IrCalibrationAxis
@@ -255,9 +256,10 @@ class RamanAnalyzerViewModel : ViewModel() {
     val searchResults: StateFlow<List<RamanPeak>> = _searchResults.asStateFlow()
 
     // --- Tab 3: Offline Raman Compound Match State ---
-    private var isCompoundDbLoadStarted = false
     private val _loadedCompoundLibrary = MutableStateFlow(RamanCompoundDatabase.starterLibrary())
-    private val _compoundDbStatus = MutableStateFlow("Loading offline Raman library…")
+    val dbLoadState: StateFlow<DbLoadState> = RamanCompoundDatabase.loadState
+
+    private val _compoundDbStatus = MutableStateFlow("Loading offline library...")
     val compoundDbStatus: StateFlow<String> = _compoundDbStatus.asStateFlow()
 
     private val _isCompoundDbLoading = MutableStateFlow(false)
@@ -770,12 +772,15 @@ class RamanAnalyzerViewModel : ViewModel() {
         _selectedTab.value = index
     }
 
+    fun loadDatabase(context: Context) {
+        ensureCompoundLibraryLoaded(context.applicationContext)
+    }
+
     private fun ensureCompoundLibraryLoaded(appContext: Context) {
-        if (isCompoundDbLoadStarted) return
-        isCompoundDbLoadStarted = true
+        if (_loadedCompoundLibrary.value.isFullAssetLoaded || dbLoadState.value.isLoading) return
         _isCompoundDbLoading.value = true
         viewModelScope.launch {
-            val loaded = RamanCompoundDatabase.loadFromAssets(appContext)
+            val loaded = RamanCompoundDatabase.loadDatabase(appContext)
             _loadedCompoundLibrary.value = loaded
             _compoundDbStatus.value = loaded.statusLabel
             _isCompoundDbLoading.value = false

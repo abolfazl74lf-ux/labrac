@@ -3,9 +3,18 @@ package com.example.data.raman
 import android.content.Context
 import android.util.JsonReader
 import android.util.JsonToken
+import android.util.Log
+import com.example.data.DbLoadState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
+import java.io.FileNotFoundException
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.nio.charset.StandardCharsets
 import java.util.Locale
@@ -66,7 +75,8 @@ data class RamanLoadedLibrary(
     val statusLabel: String,
     val isFullAssetLoaded: Boolean,
     val license: String,
-    val grid: List<Int>
+    val grid: List<Int>,
+    val diagnosticMessage: String? = null
 )
 
 /**
@@ -76,75 +86,222 @@ data class RamanLoadedLibrary(
  */
 object RamanCompoundDatabase {
 
+    private const val LOG_TAG = "LabracDB"
     const val ASSET_FILE_NAME = "raman_library.json.gz"
     private const val DEFAULT_LICENSE = "ROD (CC0) + Open Specy (CC BY 4.0)"
     private const val STARTER_SOURCE_ROD = "ROD / Starter DB"
     private const val STARTER_SOURCE_OS = "Open Specy / Starter DB"
 
+    private val loadMutex = Mutex()
+
     @Volatile
     private var cachedLibrary: RamanLoadedLibrary? = null
 
-    fun starterLibrary(): RamanLoadedLibrary = RamanLoadedLibrary(
+    private val _loadState = MutableStateFlow(
+        DbLoadState(
+            isLoading = false,
+            loadedCount = 0,
+            sourceLabel = "Loading offline library...",
+            diagnosticMessage = null
+        )
+    )
+    val loadState: StateFlow<DbLoadState> = _loadState.asStateFlow()
+
+    fun starterLibrary(diagnosticMessage: String? = null): RamanLoadedLibrary = RamanLoadedLibrary(
         compounds = STARTER_COMPOUNDS,
-        statusLabel = "Starter DB: ${STARTER_COMPOUNDS.size} standards (add assets/$ASSET_FILE_NAME for full library)",
+        statusLabel = "Starter DB: ${STARTER_COMPOUNDS.size} spectra",
         isFullAssetLoaded = false,
         license = "Built-in Lab Reference",
-        grid = emptyList()
+        grid = emptyList(),
+        diagnosticMessage = diagnosticMessage
     )
 
+    /**
+     * Alias for [loadFromAssets] that always uses [Context.getApplicationContext].
+     */
+    suspend fun loadDatabase(context: Context): RamanLoadedLibrary =
+        loadFromAssets(context.applicationContext)
+
+    /**
+     * Lazily loads `assets/raman_library.json.gz` on [Dispatchers.IO] using streaming [JsonReader].
+     * Caches only full asset loads so transient failures can recover on retry.
+     * Never swallows errors silently — logs to [LOG_TAG] and exposes [DbLoadState.diagnosticMessage].
+     */
     suspend fun loadFromAssets(context: Context): RamanLoadedLibrary {
-        cachedLibrary?.let { return it }
+        val appContext = context.applicationContext
+        cachedLibrary?.takeIf { it.isFullAssetLoaded }?.let { cached ->
+            _loadState.value = DbLoadState(
+                isLoading = false,
+                loadedCount = cached.compounds.size,
+                sourceLabel = cached.statusLabel,
+                diagnosticMessage = null
+            )
+            return cached
+        }
+
         return withContext(Dispatchers.IO) {
-            cachedLibrary?.let { return@withContext it }
-            val loaded = try {
-                parseAssetLibrary(context)
-            } catch (_: Exception) {
-                null
+            loadMutex.withLock {
+                cachedLibrary?.takeIf { it.isFullAssetLoaded }?.let { cached ->
+                    _loadState.value = DbLoadState(
+                        isLoading = false,
+                        loadedCount = cached.compounds.size,
+                        sourceLabel = cached.statusLabel,
+                        diagnosticMessage = null
+                    )
+                    return@withLock cached
+                }
+
+                _loadState.value = DbLoadState(
+                    isLoading = true,
+                    loadedCount = STARTER_COMPOUNDS.size,
+                    sourceLabel = "Loading offline library...",
+                    diagnosticMessage = null
+                )
+
+                val result = try {
+                    val resolvedName = resolveAssetFileName(appContext, ASSET_FILE_NAME)
+                    if (resolvedName == null) {
+                        val available = listRootAssetsSafe(appContext)
+                        val msg = "$ASSET_FILE_NAME not found. Assets found: $available"
+                        Log.e(LOG_TAG, "[Raman] $msg")
+                        starterLibrary(diagnosticMessage = msg)
+                    } else {
+                        val parsed = parseAssetLibrary(appContext, resolvedName)
+                        if (parsed.compounds.isEmpty()) {
+                            val msg = "Asset load failed: $resolvedName parsed 0 valid Raman entries."
+                            Log.e(LOG_TAG, "[Raman] $msg")
+                            starterLibrary(diagnosticMessage = msg)
+                        } else {
+                            Log.i(
+                                LOG_TAG,
+                                "[Raman] Loaded ${parsed.compounds.size} spectra from assets/$resolvedName"
+                            )
+                            cachedLibrary = parsed
+                            parsed
+                        }
+                    }
+                } catch (e: FileNotFoundException) {
+                    val available = listRootAssetsSafe(appContext)
+                    val msg = "$ASSET_FILE_NAME not found. Assets found: $available"
+                    Log.e(LOG_TAG, "[Raman] $msg", e)
+                    starterLibrary(diagnosticMessage = msg)
+                } catch (e: Throwable) {
+                    val detail = e.message?.takeIf { it.isNotBlank() } ?: "unknown error"
+                    val msg = "Asset load failed: ${e.javaClass.simpleName}: $detail"
+                    Log.e(LOG_TAG, "[Raman] $msg", e)
+                    starterLibrary(diagnosticMessage = msg)
+                }
+
+                _loadState.value = DbLoadState(
+                    isLoading = false,
+                    loadedCount = result.compounds.size,
+                    sourceLabel = result.statusLabel,
+                    diagnosticMessage = result.diagnosticMessage
+                )
+                result
             }
-            val result = if (loaded != null && loaded.compounds.isNotEmpty()) {
-                loaded
-            } else {
-                starterLibrary()
-            }
-            cachedLibrary = result
-            result
         }
     }
 
-    private fun parseAssetLibrary(context: Context): RamanLoadedLibrary {
+    private fun resolveAssetFileName(context: Context, targetName: String): String? {
+        val assetsList = try {
+            context.assets.list("")?.toList().orEmpty()
+        } catch (e: Exception) {
+            Log.e(LOG_TAG, "[Raman] Failed to list assets directory", e)
+            return targetName
+        }
+
+        // 1. Exact match
+        if (assetsList.contains(targetName)) return targetName
+
+        // 2. Case-insensitive match inside root assets/
+        val caseMatch = assetsList.firstOrNull { it.equals(targetName, ignoreCase = true) }
+        if (caseMatch != null) {
+            Log.w(LOG_TAG, "[Raman] Matched asset case-insensitively: '$caseMatch' for '$targetName'")
+            return caseMatch
+        }
+
+        // 3. Fallback if an uncompressed copy exists without .gz
+        val baseName = targetName.removeSuffix(".gz")
+        val plainMatch = assetsList.firstOrNull { it.equals(baseName, ignoreCase = true) }
+        if (plainMatch != null) {
+            Log.w(LOG_TAG, "[Raman] Matched fallback asset: '$plainMatch'")
+            return plainMatch
+        }
+
+        return null
+    }
+
+    private fun listRootAssetsSafe(context: Context): String {
+        return try {
+            val files = context.assets.list("")?.sorted().orEmpty()
+            if (files.isEmpty()) "[]" else files.toString()
+        } catch (e: Exception) {
+            "[error listing assets: ${e.javaClass.simpleName}]"
+        }
+    }
+
+    private fun openJsonStream(rawStream: InputStream): InputStream {
+        val buffered = BufferedInputStream(rawStream, 32 * 1024)
+        buffered.mark(2)
+        val b0 = buffered.read()
+        val b1 = buffered.read()
+        buffered.reset()
+        return if (b0 == 0x1F && b1 == 0x8B) {
+            GZIPInputStream(buffered, 32 * 1024)
+        } else {
+            buffered
+        }
+    }
+
+    private fun parseAssetLibrary(context: Context, assetName: String): RamanLoadedLibrary {
         var license = DEFAULT_LICENSE
         val grid = ArrayList<Int>(3)
         val compounds = ArrayList<RamanReferenceCompound>(11600)
 
-        context.assets.open(ASSET_FILE_NAME).use { raw ->
-            GZIPInputStream(BufferedInputStream(raw, 16 * 1024)).use { gzip ->
-                JsonReader(InputStreamReader(gzip, StandardCharsets.UTF_8)).use { reader ->
-                    reader.beginObject()
-                    while (reader.hasNext()) {
-                        when (reader.nextName()) {
-                            "license" -> license = readStringOrNull(reader) ?: license
-                            "grid" -> {
-                                reader.beginArray()
-                                while (reader.hasNext()) {
-                                    if (reader.peek() == JsonToken.NUMBER) {
-                                        grid.add(reader.nextInt())
-                                    } else {
-                                        reader.skipValue()
+        context.assets.open(assetName).use { raw ->
+            openJsonStream(raw).use { jsonStream ->
+                JsonReader(InputStreamReader(jsonStream, StandardCharsets.UTF_8)).use { reader ->
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull()
+                    } else if (reader.peek() == JsonToken.BEGIN_OBJECT) {
+                        reader.beginObject()
+                        while (reader.hasNext()) {
+                            when (reader.nextName()) {
+                                "license" -> license = readStringOrNull(reader) ?: license
+                                "grid" -> {
+                                    when (reader.peek()) {
+                                        JsonToken.NULL -> reader.nextNull()
+                                        JsonToken.BEGIN_ARRAY -> {
+                                            reader.beginArray()
+                                            while (reader.hasNext()) {
+                                                readIntOrNull(reader)?.let { grid.add(it) }
+                                            }
+                                            reader.endArray()
+                                        }
+                                        else -> reader.skipValue()
                                     }
                                 }
-                                reader.endArray()
-                            }
-                            "entries" -> {
-                                reader.beginArray()
-                                while (reader.hasNext()) {
-                                    readCompoundEntry(reader)?.let { compounds.add(it) }
+                                "entries" -> {
+                                    when (reader.peek()) {
+                                        JsonToken.NULL -> reader.nextNull()
+                                        JsonToken.BEGIN_ARRAY -> {
+                                            reader.beginArray()
+                                            while (reader.hasNext()) {
+                                                readCompoundEntry(reader)?.let { compounds.add(it) }
+                                            }
+                                            reader.endArray()
+                                        }
+                                        else -> reader.skipValue()
+                                    }
                                 }
-                                reader.endArray()
+                                else -> reader.skipValue()
                             }
-                            else -> reader.skipValue()
                         }
+                        reader.endObject()
+                    } else {
+                        reader.skipValue()
                     }
-                    reader.endObject()
                 }
             }
         }
@@ -161,11 +318,24 @@ object RamanCompoundDatabase {
             statusLabel = statusLabel,
             isFullAssetLoaded = true,
             license = license,
-            grid = grid
+            grid = grid,
+            diagnosticMessage = null
         )
     }
 
     private fun readCompoundEntry(reader: JsonReader): RamanReferenceCompound? {
+        when (reader.peek()) {
+            JsonToken.NULL -> {
+                reader.nextNull()
+                return null
+            }
+            JsonToken.BEGIN_OBJECT -> Unit
+            else -> {
+                reader.skipValue()
+                return null
+            }
+        }
+
         var id = ""
         var name = ""
         var formula = ""
@@ -185,59 +355,64 @@ object RamanCompoundDatabase {
                 "laserNm" -> laserNm = readStringOrNull(reader).orEmpty()
                 "source" -> source = readStringOrNull(reader)?.takeIf { it.isNotBlank() } ?: source
                 "peaks" -> {
-                    if (reader.peek() == JsonToken.BEGIN_ARRAY) {
-                        val parsedPeaks = ArrayList<RamanRefPeak>(14)
-                        reader.beginArray()
-                        while (reader.hasNext()) {
-                            if (reader.peek() == JsonToken.BEGIN_ARRAY) {
-                                reader.beginArray()
-                                val shift = if (reader.hasNext() && reader.peek() == JsonToken.NUMBER) {
-                                    reader.nextDouble().toFloat()
-                                } else {
-                                    if (reader.hasNext()) reader.skipValue()
-                                    Float.NaN
+                    when (reader.peek()) {
+                        JsonToken.NULL -> reader.nextNull()
+                        JsonToken.BEGIN_ARRAY -> {
+                            val parsedPeaks = ArrayList<RamanRefPeak>(14)
+                            reader.beginArray()
+                            while (reader.hasNext()) {
+                                when (reader.peek()) {
+                                    JsonToken.NULL -> reader.nextNull()
+                                    JsonToken.BEGIN_ARRAY -> {
+                                        reader.beginArray()
+                                        val shift = if (reader.hasNext()) readFloatOrNull(reader) else null
+                                        val intensity = if (reader.hasNext()) readFloatOrNull(reader) else null
+                                        while (reader.hasNext()) {
+                                            if (reader.peek() == JsonToken.NULL) {
+                                                reader.nextNull()
+                                            } else {
+                                                reader.skipValue()
+                                            }
+                                        }
+                                        reader.endArray()
+                                        if (shift != null && intensity != null &&
+                                            shift.isFinite() && intensity.isFinite() &&
+                                            shift >= 0f && intensity >= 0f
+                                        ) {
+                                            parsedPeaks.add(RamanRefPeak(shift, intensity.coerceIn(0f, 100f)))
+                                        }
+                                    }
+                                    else -> reader.skipValue()
                                 }
-                                val intensity = if (reader.hasNext() && reader.peek() == JsonToken.NUMBER) {
-                                    reader.nextDouble().toFloat()
-                                } else {
-                                    if (reader.hasNext()) reader.skipValue()
-                                    Float.NaN
-                                }
-                                while (reader.hasNext()) {
-                                    reader.skipValue()
-                                }
-                                reader.endArray()
-                                if (shift.isFinite() && intensity.isFinite() && shift >= 0f && intensity >= 0f) {
-                                    parsedPeaks.add(RamanRefPeak(shift, intensity.coerceIn(0f, 100f)))
-                                }
-                            } else {
-                                reader.skipValue()
                             }
+                            reader.endArray()
+                            peaks = parsedPeaks
                         }
-                        reader.endArray()
-                        peaks = parsedPeaks
-                    } else {
-                        reader.skipValue()
+                        else -> reader.skipValue()
                     }
                 }
                 "d1" -> {
-                    if (reader.peek() == JsonToken.BEGIN_ARRAY) {
-                        val bytes = ArrayList<Byte>(200)
-                        reader.beginArray()
-                        while (reader.hasNext()) {
-                            if (reader.peek() == JsonToken.NUMBER) {
-                                bytes.add(reader.nextInt().coerceIn(-128, 127).toByte())
-                            } else {
-                                reader.skipValue()
+                    when (reader.peek()) {
+                        JsonToken.NULL -> reader.nextNull()
+                        JsonToken.BEGIN_ARRAY -> {
+                            val bytes = ArrayList<Byte>(200)
+                            reader.beginArray()
+                            while (reader.hasNext()) {
+                                readByteOrNull(reader)?.let { bytes.add(it) }
                             }
+                            reader.endArray()
+                            d1List = bytes
                         }
-                        reader.endArray()
-                        d1List = bytes
+                        else -> reader.skipValue()
+                    }
+                }
+                else -> {
+                    if (reader.peek() == JsonToken.NULL) {
+                        reader.nextNull()
                     } else {
                         reader.skipValue()
                     }
                 }
-                else -> reader.skipValue()
             }
         }
         reader.endObject()
@@ -263,12 +438,58 @@ object RamanCompoundDatabase {
 
     private fun readStringOrNull(reader: JsonReader): String? {
         return when (reader.peek()) {
-            JsonToken.STRING -> reader.nextString()
-            JsonToken.NUMBER -> reader.nextString()
             JsonToken.NULL -> {
                 reader.nextNull()
                 null
             }
+            JsonToken.STRING -> reader.nextString()
+            JsonToken.NUMBER -> reader.nextString()
+            JsonToken.BOOLEAN -> reader.nextBoolean().toString()
+            else -> {
+                reader.skipValue()
+                null
+            }
+        }
+    }
+
+    private fun readIntOrNull(reader: JsonReader): Int? {
+        return when (reader.peek()) {
+            JsonToken.NULL -> {
+                reader.nextNull()
+                null
+            }
+            JsonToken.NUMBER -> reader.nextDouble().toInt()
+            JsonToken.STRING -> reader.nextString().toDoubleOrNull()?.toInt()
+            else -> {
+                reader.skipValue()
+                null
+            }
+        }
+    }
+
+    private fun readFloatOrNull(reader: JsonReader): Float? {
+        return when (reader.peek()) {
+            JsonToken.NULL -> {
+                reader.nextNull()
+                null
+            }
+            JsonToken.NUMBER -> reader.nextDouble().toFloat()
+            JsonToken.STRING -> reader.nextString().toFloatOrNull()
+            else -> {
+                reader.skipValue()
+                null
+            }
+        }
+    }
+
+    private fun readByteOrNull(reader: JsonReader): Byte? {
+        return when (reader.peek()) {
+            JsonToken.NULL -> {
+                reader.nextNull()
+                null
+            }
+            JsonToken.NUMBER -> reader.nextDouble().toInt().coerceIn(-99, 99).toByte()
+            JsonToken.STRING -> reader.nextString().toDoubleOrNull()?.toInt()?.coerceIn(-99, 99)?.toByte()
             else -> {
                 reader.skipValue()
                 null

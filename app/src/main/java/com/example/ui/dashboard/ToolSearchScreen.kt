@@ -139,6 +139,7 @@ object ToolSearchCatalog {
                     "raman_analyzer" -> Icons.Default.Sensors
                     "uv_vis_band_gap" -> Icons.Default.AutoGraph
                     "xrd_phase_analyzer" -> Icons.Default.GraphicEq
+                    "tga_dtg_analyzer" -> Icons.Default.ShowChart
                     "ir_lookup" -> Icons.Default.Waves
                     "chemical_databases" -> Icons.Default.Storage
                     "my_materials" -> Icons.Default.Inventory2
@@ -193,6 +194,7 @@ object ToolSearchCatalog {
                     "arrhenius_activation_energy" -> keywords.addAll(listOf("Arrhenius", "activation energy", "Ea", "pre-exponential", "Q10", "ln(k)", "1/T", "slope", "clock reaction", "initial rate"))
                     "eyring_polanyi_analyzer" -> keywords.addAll(listOf("Eyring", "Polanyi", "transition state", "TST", "enthalpy of activation", "entropy of activation", "delta H", "delta S", "delta G"))
                     "kissinger_thermal_kinetics" -> keywords.addAll(listOf("Kissinger", "DSC", "TGA", "non-isothermal", "heating rate", "peak temperature", "polymer", "thermal analysis", "decomposition", "thermal kinetics", "digitizer", "OFW", "KAS", "Starink", "isoconversional", "DTG", "conversion"))
+                    "kinetic_shelf_life_stability" -> keywords.addAll(listOf("shelf life", "stability", "Arrhenius", "t90", "Q10", "ASTM F1980", "ASAP", "humidity", "MKT", "mean kinetic temperature", "USP 1079", "WVTR", "Labuza", "Weibull", "B10", "B50", "microbial", "spoilage", "ICH Q1E", "CLSI EP25", "sensor drift", "expiration", "expiry", "degradation"))
                     "/reactions/ton-tof" -> keywords.addAll(listOf("catalyst", "TON", "TOF", "turnover number", "turnover frequency", "catalytic activity"))
                     "atom_economy" -> keywords.addAll(listOf("green chemistry", "atom economy", "waste", "sustainability", "atom utilization", "E factor"))
                     "reagent_selector_screen" -> keywords.addAll(listOf("reagents", "reactants", "catalog", "properties", "synthesis", "organic"))
@@ -213,6 +215,7 @@ object ToolSearchCatalog {
                     "raman_analyzer" -> keywords.addAll(listOf("Raman scattering", "shifts", "spectroscopy", "laser", "wavenumbers", "Stokes"))
                     "uv_vis_band_gap" -> keywords.addAll(listOf("UV-Vis", "band gap", "Tauc plot", "Eg", "optical", "semiconductor", "absorbance", "transmittance", "reflectance", "Kubelka-Munk", "TiO2", "ZnO", "digitizer"))
                     "xrd_phase_analyzer" -> keywords.addAll(listOf("XRD", "X-ray diffraction", "powder", "Bragg", "d-spacing", "phase ID", "Hanawalt", "COD", "Scherrer", "Williamson-Hall", "crystallite size", "FWHM", "anatase", "TiO2", "Cu Ka", "digitizer"))
+                    "tga_dtg_analyzer" -> keywords.addAll(listOf("TGA", "DTG", "thermogravimetric", "thermogram", "weight loss", "degradation", "ash", "char", "residue", "IPDT", "LOI", "T5%", "T50%", "calcium oxalate", "hydrogel", "digitizer", "CSV"))
                     "eds_analyzer" -> keywords.addAll(listOf("energy dispersive", "x-ray", "EDS", "EDX", "SEM", "elemental analysis", "spectra"))
                     "chem_sketch" -> keywords.addAll(listOf("chem sketch", "chemsketch", "chemschem", "schematic", "glassware", "apparatus", "flask", "condenser", "reaction arrow", "benzene", "draw"))
                     "structure_analyzer" -> keywords.addAll(listOf("chemical structure", "chem sketch", "chemsketch", "SMILES", "mol", "JSME", "sketcher", "draw molecule", "2D structure", "benzene"))

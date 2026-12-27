@@ -692,3 +692,44 @@ val XrdPatternVectorIcon: ImageVector by lazy {
     }.build()
 }
 
+/**
+ * Custom vector icon for TGA / DTG Analyzer:
+ * Classic two-step thermogravimetric weight-loss curve descending with a sharp DTG derivative dip below.
+ */
+val TgaDtgVectorIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "TgaDtgIcon",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 24f,
+        viewportHeight = 24f
+    ).apply {
+        // Axes (L-frame)
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 1.7f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(3.5f, 3.5f)
+            lineTo(3.5f, 20.0f)
+            lineTo(20.8f, 20.0f)
+        }
+        // Multi-step descending TGA curve
+        path(
+            stroke = SolidColor(Color.Black),
+            strokeLineWidth = 2.0f,
+            strokeLineCap = StrokeCap.Round,
+            strokeLineJoin = StrokeJoin.Round
+        ) {
+            moveTo(4.0f, 6.0f)
+            lineTo(8.5f, 6.0f)
+            curveTo(10.0f, 6.0f, 10.6f, 11.0f, 12.2f, 11.0f)
+            lineTo(14.0f, 11.0f)
+            curveTo(15.4f, 11.0f, 16.0f, 16.2f, 17.8f, 16.2f)
+            lineTo(20.5f, 16.2f)
+        }
+    }.build()
+}
+
+

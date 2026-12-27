@@ -16,7 +16,7 @@ class FtirCompoundMatcherTest {
         val lib = FtirCompoundDatabase.starterLibrary()
         assertEquals(30, lib.compounds.size)
         assertEquals(30, lib.compounds.map { it.id }.toSet().size)
-        assertTrue(lib.statusLabel.contains("Starter DB: 30 compounds"))
+        assertTrue(lib.statusLabel.contains("Starter DB: 30 spectra"))
         lib.compounds.forEach { compound ->
             assertTrue("Empty peaks for ${compound.name}", compound.peaks.isNotEmpty())
             compound.peaks.forEach { peak ->

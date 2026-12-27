@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.DbLoadState
 import com.example.data.ir.CalibrationAnchor
 import com.example.data.ir.CalibrationPinType
 import com.example.data.ir.FtirCompoundDatabase
@@ -158,9 +159,10 @@ class IrLookupViewModel @JvmOverloads constructor(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), repository.getAllFunctionalGroups())
 
     // --- Tab 3: Offline Compound Match State ---
-    private var isCompoundDbLoadStarted = false
     private val _loadedCompoundLibrary = MutableStateFlow<FtirLoadedLibrary>(FtirCompoundDatabase.starterLibrary())
-    private val _compoundDbStatus = MutableStateFlow("Loading offline FT-IR library…")
+    val dbLoadState: StateFlow<DbLoadState> = FtirCompoundDatabase.loadState
+
+    private val _compoundDbStatus = MutableStateFlow("Loading offline library...")
     val compoundDbStatus: StateFlow<String> = _compoundDbStatus.asStateFlow()
 
     private val _isCompoundDbLoading = MutableStateFlow(false)
@@ -670,12 +672,15 @@ class IrLookupViewModel @JvmOverloads constructor(
         _selectedTab.value = tabIndex
     }
 
+    fun loadDatabase(context: Context) {
+        ensureCompoundLibraryLoaded(context.applicationContext)
+    }
+
     private fun ensureCompoundLibraryLoaded(appContext: Context) {
-        if (isCompoundDbLoadStarted) return
-        isCompoundDbLoadStarted = true
+        if (_loadedCompoundLibrary.value.isFullAssetLoaded || dbLoadState.value.isLoading) return
         _isCompoundDbLoading.value = true
         viewModelScope.launch {
-            val loaded = FtirCompoundDatabase.loadFromAssets(appContext)
+            val loaded = FtirCompoundDatabase.loadDatabase(appContext)
             _loadedCompoundLibrary.value = loaded
             _compoundDbStatus.value = loaded.statusLabel
             _isCompoundDbLoading.value = false

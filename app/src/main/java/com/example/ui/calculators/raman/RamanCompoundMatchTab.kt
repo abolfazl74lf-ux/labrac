@@ -76,7 +76,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import android.content.Context
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import com.example.data.DbLoadState
+import com.example.data.raman.RamanCompoundDatabase
 import com.example.data.raman.RamanDomainFilter
 import com.example.data.raman.RamanMatchResult
 import com.example.data.raman.RamanMatchSourceMode
@@ -105,8 +111,6 @@ private val LaserBadgeBg = Color(0xFFF3E8FF)
 
 @Composable
 fun RamanCompoundMatchTab(
-    dbStatus: String,
-    isDbLoading: Boolean,
     pinnedShifts: List<Float>,
     toleranceCm: Float,
     sourceMode: RamanMatchSourceMode,
@@ -119,6 +123,7 @@ fun RamanCompoundMatchTab(
     matchResults: List<RamanMatchResult>,
     isMatching: Boolean,
     overlayCompounds: List<RamanOverlayEntry>,
+    onEnsureDbLoaded: (Context) -> Unit,
     onSourceModeChange: (RamanMatchSourceMode) -> Unit,
     onImportRawXyText: (String) -> Boolean,
     onLoadSampleXy: (useAnatase: Boolean) -> Unit,
@@ -132,6 +137,13 @@ fun RamanCompoundMatchTab(
     onGoToDigitizer: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
+    val dbLoadState by RamanCompoundDatabase.loadState.collectAsState()
+
+    LaunchedEffect(Unit) {
+        onEnsureDbLoaded(context.applicationContext)
+    }
+
     val expandedIds = remember { mutableStateMapOf<String, Boolean>() }
     var showToleranceEditor by remember { mutableStateOf(false) }
     var showPasteXyDialog by remember { mutableStateOf(false) }
@@ -184,8 +196,7 @@ fun RamanCompoundMatchTab(
     ) {
         item(key = "status_filter_card") {
             RamanMatchHeaderCard(
-                dbStatus = dbStatus,
-                isDbLoading = isDbLoading,
+                dbLoadState = dbLoadState,
                 sourceMode = sourceMode,
                 onSourceModeChange = onSourceModeChange,
                 parsedXySpectrum = parsedXySpectrum,
@@ -311,8 +322,7 @@ fun RamanCompoundMatchTab(
 
 @Composable
 private fun RamanMatchHeaderCard(
-    dbStatus: String,
-    isDbLoading: Boolean,
+    dbLoadState: DbLoadState,
     sourceMode: RamanMatchSourceMode,
     onSourceModeChange: (RamanMatchSourceMode) -> Unit,
     parsedXySpectrum: RamanParsedXySpectrum?,
@@ -349,38 +359,56 @@ private fun RamanMatchHeaderCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // DB Status Pill
-            Surface(
-                shape = RoundedCornerShape(50),
-                color = ScienceTeal.copy(alpha = 0.10f),
-                border = BorderStroke(1.dp, ScienceTeal.copy(alpha = 0.28f))
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+            // DB Status Pill + Optional Diagnostic Status Line
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val hasWarning = !dbLoadState.isLoading && dbLoadState.diagnosticMessage != null
+                val pillColor = if (hasWarning) ScoreAmberContainer else ScienceTeal.copy(alpha = 0.10f)
+                val pillBorder = if (hasWarning) ScoreAmber.copy(alpha = 0.45f) else ScienceTeal.copy(alpha = 0.28f)
+                Surface(
+                    shape = RoundedCornerShape(50),
+                    color = pillColor,
+                    border = BorderStroke(1.dp, pillBorder),
+                    modifier = Modifier.testTag("raman_db_status_pill")
                 ) {
-                    if (isDbLoading) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(12.dp),
-                            strokeWidth = 1.8.dp,
-                            color = ScienceTeal
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .clip(CircleShape)
-                                .background(ScienceEmerald)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (dbLoadState.isLoading) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(12.dp),
+                                strokeWidth = 1.8.dp,
+                                color = ScienceTeal
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(if (hasWarning) ScoreAmber else ScienceEmerald)
+                            )
+                        }
+                        Text(
+                            text = dbLoadState.sourceLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                }
+                dbLoadState.diagnosticMessage?.let { diag ->
                     Text(
-                        text = dbStatus,
+                        text = diag,
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        fontWeight = FontWeight.Medium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        color = ScoreAmber,
+                        maxLines = 4,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .padding(horizontal = 4.dp)
+                            .testTag("raman_db_diagnostic_message")
                     )
                 }
             }

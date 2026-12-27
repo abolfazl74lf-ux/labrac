@@ -139,8 +139,9 @@ fun RamanAnalyzerScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    // Auto-resume saved workspace on launch and flush pending auto-save on pause/stop/dispose
+    // Auto-resume saved workspace and trigger offline Raman asset database load on launch
     LaunchedEffect(Unit) {
+        viewModel.loadDatabase(context.applicationContext)
         viewModel.initializeWorkspace(context)
     }
     DisposableEffect(lifecycleOwner) {
@@ -170,8 +171,6 @@ fun RamanAnalyzerScreen(
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
 
-    val compoundDbStatus by viewModel.compoundDbStatus.collectAsStateWithLifecycle()
-    val isCompoundDbLoading by viewModel.isCompoundDbLoading.collectAsStateWithLifecycle()
     val compoundDomainFilter by viewModel.compoundDomainFilter.collectAsStateWithLifecycle()
     val compoundRegionMode by viewModel.compoundRegionMode.collectAsStateWithLifecycle()
     val compoundSearchQuery by viewModel.compoundSearchQuery.collectAsStateWithLifecycle()
@@ -482,8 +481,6 @@ fun RamanAnalyzerScreen(
                     }
                 )
                 else -> RamanCompoundMatchTab(
-                    dbStatus = compoundDbStatus,
-                    isDbLoading = isCompoundDbLoading,
                     pinnedShifts = digitizerUiState.markers.map { it.wavenumber },
                     toleranceCm = digitizerUiState.toleranceCm,
                     sourceMode = matchSourceMode,
@@ -496,6 +493,7 @@ fun RamanAnalyzerScreen(
                     matchResults = compoundMatchResults,
                     isMatching = isMatchingCompounds,
                     overlayCompounds = overlayCompounds,
+                    onEnsureDbLoaded = { appCtx -> viewModel.loadDatabase(appCtx) },
                     onSourceModeChange = { viewModel.setMatchSourceMode(it) },
                     onImportRawXyText = { viewModel.importRawXyText(it) },
                     onLoadSampleXy = { useAnatase -> viewModel.loadSampleXySpectrum(useAnatase) },

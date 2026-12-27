@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.HourglassBottom
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.*
@@ -773,6 +774,12 @@ val categories = listOf(
                 subtitle = "12-Model Fitting, AIC & Half-Life"
             ),
             CalculatorItem(
+                name = "Kinetic Shelf-Life & Stability",
+                route = "kinetic_shelf_life_stability",
+                icon = Icons.Outlined.HourglassBottom,
+                subtitle = "Arrhenius t₉₀, 0/1/2-Order, Q₁₀, ASAP, WVTR & MKT"
+            ),
+            CalculatorItem(
                 name = "Thermodynamics & Equilibrium",
                 route = "thermodynamics",
                 icon = Icons.Default.Thermostat,
@@ -876,6 +883,12 @@ val categories = listOf(
                 route = "xrd_phase_analyzer",
                 icon = XrdPatternVectorIcon,
                 subtitle = "XRD digitizer, Bragg d-spacing, Phase ID & Scherrer size"
+            ),
+            CalculatorItem(
+                name = "TGA / DTG Analyzer",
+                route = "tga_dtg_analyzer",
+                icon = TgaDtgVectorIcon,
+                subtitle = "Thermogram digitizer, DTG steps, thermal stability & ash"
             ),
             CalculatorItem(
                 name = "FT-IR Spectrum Analyzer",

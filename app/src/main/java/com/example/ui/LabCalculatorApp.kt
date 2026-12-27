@@ -111,6 +111,9 @@ import com.example.ui.calculators.physical.kissinger.KissingerScreen
 import com.example.ui.calculators.physical.kissinger.KissingerViewModel
 import com.example.ui.calculators.physical.thermal.ROUTE_EYRING_POLANYI
 import com.example.ui.calculators.physical.thermal.ROUTE_KISSINGER_THERMAL
+import com.example.ui.calculators.physical.shelflife.ROUTE_KINETIC_SHELF_LIFE
+import com.example.ui.calculators.physical.shelflife.ShelfLifeScreen
+import com.example.ui.calculators.physical.shelflife.ShelfLifeViewModel
 import com.example.ui.calculators.physical.kinetics.KineticExperimentsListScreen
 import com.example.ui.calculators.physical.kinetics.KineticExperimentsViewModel
 import com.example.ui.calculators.physical.kinetics.KineticsModelFitterScreen
@@ -1287,6 +1290,13 @@ fun LabCalculatorApp(
                 onUseEaInArrhenius = { navController.navigate("arrhenius_activation_energy") }
             )
         }
+        composable(ROUTE_KINETIC_SHELF_LIFE) {
+            val viewModel: ShelfLifeViewModel = viewModel()
+            ShelfLifeScreen(
+                viewModel = viewModel,
+                onBack = { navController.navigateUp() }
+            )
+        }
         composable(
             route = "thermodynamics?importMode={importMode}",
             arguments = listOf(
@@ -1800,6 +1810,14 @@ fun LabCalculatorApp(
             com.example.ui.calculators.xrd.XrdPhaseAnalyzerScreen(
                 viewModel = viewModel,
                 onBack = { navController.navigateUp() }
+            )
+        }
+        composable("tga_dtg_analyzer") {
+            val viewModel: com.example.ui.calculators.tga.TgaDtgViewModel = viewModel()
+            com.example.ui.calculators.tga.TgaDtgAnalyzerScreen(
+                viewModel = viewModel,
+                onBack = { navController.navigateUp() },
+                onOpenThermalKinetics = { navController.navigate(ROUTE_KISSINGER_THERMAL) }
             )
         }
         composable("voltammetry_digitizer") {
