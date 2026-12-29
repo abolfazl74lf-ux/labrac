@@ -56,6 +56,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.AudioGuidePlaceholderSheet
 import com.example.ui.components.ToolScienceSheet
 import com.example.ui.theme.BackgroundLight
@@ -67,7 +73,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun ColligativePropertiesScreen(
     viewModel: ColligativePropertiesViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -125,6 +134,9 @@ fun ColligativePropertiesScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge(modifier = Modifier.padding(end = 2.dp))
+                        }
                         IconButton(
                             onClick = {
                                 val (subject, report) = ColligativeEngine.buildShareReport(state)
@@ -173,6 +185,53 @@ fun ColligativePropertiesScreen(
                 )
             )
         },
+        bottomBar = {
+            if (importMode) {
+                val options = remember(state) {
+                    buildList {
+                        when (state.selectedTab) {
+                            0 -> if (state.osmoticMode == OsmoticMode.CALCULATE_PI) {
+                                state.osmoticPiAtm?.let { add(TapeOutputOption("Π (atm)", "i·M·R·T", it, "atm")) }
+                                state.osmoticPiKpa?.let { add(TapeOutputOption("Π (kPa)", "i·M·R·T", it, "kPa")) }
+                                state.osmoticPiMmhg?.let { add(TapeOutputOption("Π (mmHg)", "i·M·R·T", it, "mmHg")) }
+                                state.osmolarity?.let { add(TapeOutputOption("Osmolarity", "i·M × 1000", it * 1000.0, "mOsm/L")) }
+                            } else {
+                                state.osmoticSolvedMw?.let { mw ->
+                                    add(TapeOutputOption("Mw", "(i·c·R·T) / Π", mw, "g/mol"))
+                                    add(TapeOutputOption("Mw (kDa)", "Mw / 1000", mw / 1000.0, "kDa"))
+                                }
+                            }
+                            1 -> if (!state.isMwSolveMode) {
+                                state.deltaTf?.let { add(TapeOutputOption("ΔTf", "i·Kf·m", it, "°C")) }
+                                state.newTf?.let { add(TapeOutputOption("New Tf", "Tf° − ΔTf", it, "°C")) }
+                                state.deltaTb?.let { add(TapeOutputOption("ΔTb", "i·Kb·m", it, "°C")) }
+                                state.newTb?.let { add(TapeOutputOption("New Tb", "Tb° + ΔTb", it, "°C")) }
+                            } else {
+                                state.solvedMw?.let { add(TapeOutputOption("Mw", "(i·K·m) / (ΔT·kg)", it, "g/mol")) }
+                            }
+                            else -> {
+                                val u = state.raoultPressureUnit.label
+                                if (state.raoultMode == 0) {
+                                    state.solutionVaporPressure?.let { add(TapeOutputOption("P_solution", "P° − ΔP", it, u)) }
+                                    state.loweredVaporPressure?.let { add(TapeOutputOption("ΔP", "χ·P°", it, u)) }
+                                } else {
+                                    state.totalVaporPressure?.let { add(TapeOutputOption("P_total", "xA·PA° + xB·PB°", it, u)) }
+                                    state.yA?.let { add(TapeOutputOption("y_A", "PA / P_total", it, "none")) }
+                                    state.yB?.let { add(TapeOutputOption("y_B", "PB / P_total", it, "none")) }
+                                }
+                            }
+                        }
+                    }
+                }
+                SmartLabTapeReturnBar(
+                    options = options,
+                    selectionKey = "${state.selectedTab}_${state.osmoticMode}_${state.isMwSolveMode}_${state.raoultMode}",
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    }
+                )
+            }
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = BackgroundLight
     ) { padding ->
@@ -181,6 +240,15 @@ fun ColligativePropertiesScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            if (importMode) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        SmartLabTapeModeBanner(
+                            hint = "Calculate osmotic pressure, ΔTf/ΔTb, Mw, or vapor pressure, then return your chosen output to Tape."
+                        )
+                    }
+                }
+            }
             PrimaryTabRow(
                 selectedTabIndex = state.selectedTab,
                 containerColor = MaterialTheme.colorScheme.surface

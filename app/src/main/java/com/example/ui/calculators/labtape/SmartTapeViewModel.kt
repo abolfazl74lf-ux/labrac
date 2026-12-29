@@ -33,6 +33,71 @@ import java.util.Locale
 import java.util.UUID
 
 /**
+ * Structured import payload passed from standalone calculators back into Smart Lab Tape.
+ */
+data class TapeImportResult(
+    val label: String,
+    val expression: String,
+    val value: Double? = null,
+    val unit: String = "none"
+)
+
+private val KNOWN_TAPE_UNITS = listOf(
+    "% (w/v)", "% w/v", "% (w/w)", "% (v/v)", "g/mol", "kJ/mol", "J/mol",
+    "kJ/(mol·K)", "J/(mol·K)", "L/(mol·cm)", "M⁻¹·cm⁻¹", "mg/mL", "µg/mL",
+    "ng/mL", "mg/L", "g/L", "g/cm³", "g/mL", "kg/L", "mol/kg", "mol/L",
+    "mol/s", "L/mol", "cm³", "mmHg", "torr", "kcal", "mmol", "µmol",
+    "mM", "µM", "nM", "pM", "ppm", "ppb", "kPa", "mV", "µg", "mg", "kg",
+    "µL", "mL", "min", "pKa", "pOH", "pH", "atm", "bar", "psi", "Pa",
+    "°C", "°F", "mol", "kJ", "cal", "eV", "Hz", "nm", "µm", "cm", "mm",
+    "s⁻¹", "min⁻¹", "h⁻¹", "eq", "M", "N", "g", "L", "J", "V", "K", "s",
+    "h", "m", "C", "W", "A", "%"
+)
+
+private val KNOWN_TAPE_UNIT_EXACT: Map<String, String> = KNOWN_TAPE_UNITS.associateWith { unit ->
+    if (unit.equals("% w/v", ignoreCase = true)) "% (w/v)" else unit
+}
+
+private val KNOWN_TAPE_UNIT_CASE_INSENSITIVE: Map<String, String> = KNOWN_TAPE_UNITS
+    .filter { it.length > 1 }
+    .associate { unit ->
+        val normalizedKey = if (unit.equals("% w/v", ignoreCase = true)) "% (w/v)" else unit
+        unit.lowercase(Locale.ROOT) to normalizedKey
+    }
+
+private fun lookupKnownUnit(raw: String): String? {
+    KNOWN_TAPE_UNIT_EXACT[raw]?.let { return it }
+    return KNOWN_TAPE_UNIT_CASE_INSENSITIVE[raw.lowercase(Locale.ROOT)]
+}
+
+/**
+ * Resolves an imported step unit from an explicit unit field, falling back to parsing
+ * a known scientific unit inside trailing parentheses in [label] (e.g. "Molarity (M)" -> "M").
+ */
+fun resolveTapeUnit(explicitUnit: String?, label: String?): String {
+    val cleanedExplicit = explicitUnit?.trim()
+    if (!cleanedExplicit.isNullOrBlank() &&
+        !cleanedExplicit.equals("none", ignoreCase = true) &&
+        !cleanedExplicit.equals("null", ignoreCase = true)
+    ) {
+        return lookupKnownUnit(cleanedExplicit) ?: cleanedExplicit
+    }
+
+    if (!label.isNullOrBlank()) {
+        val parenMatches = Regex("\\(([^()]+)\\)").findAll(label).toList()
+        for (match in parenMatches.asReversed()) {
+            val token = match.groupValues[1].trim()
+            lookupKnownUnit(token)?.let { return it }
+            // Handle forms like "Mass: 5 g" or "Molarity, M"
+            val lastWord = token.substringAfterLast(' ').substringAfterLast(':').trim()
+            lookupKnownUnit(lastWord)?.let { return it }
+        }
+    }
+
+    return "none"
+}
+
+/**
  * Data model representing a single calculation step in the lab tape.
  */
 data class TapeStep(
@@ -195,10 +260,11 @@ class SmartTapeViewModel @JvmOverloads constructor(
         )
 
         val UNIT_CATEGORIES = listOf(
-            "Mass & Amount of Substance" to listOf("g", "mg", "µg", "kg", "g/mol", "mol", "mmol"),
-            "Volume" to listOf("mL", "L", "µL", "cm³"),
-            "Concentration & Solution" to listOf("M", "mM", "µM", "N", "ppm", "ppb", "% (w/v)"),
-            "Temperature & Pressure" to listOf("°C", "K", "atm", "bar", "kPa", "Pa", "J", "kJ"),
+            "Mass & Amount of Substance" to listOf("g", "mg", "µg", "kg", "g/mol", "mol", "mmol", "µmol"),
+            "Volume" to listOf("µL", "mL", "L", "cm³"),
+            "Concentration & Solution" to listOf("M", "mM", "µM", "N", "g/L", "mg/L", "ppm", "ppb", "% (w/v)"),
+            "Energy & Electrochemistry" to listOf("kJ/mol", "J", "kJ", "V", "mV"),
+            "Temperature, Pressure & Time" to listOf("°C", "K", "atm", "bar", "kPa", "Pa", "s", "min", "h", "m"),
             "Dimensionless & pH" to listOf("none", "%", "pH")
         )
 
@@ -215,12 +281,15 @@ class SmartTapeViewModel @JvmOverloads constructor(
         val navTapeId: String? = savedStateHandle?.get<String>("tapeId")
         val stepLabel: String? = savedStateHandle?.get<String>("stepLabel") ?: savedStateHandle?.get<String>("toolName")
         val formula: String? = savedStateHandle?.get<String>("formula")
+        val importedUnit: String? = savedStateHandle?.get<String>("importedUnit") ?: savedStateHandle?.get<String>("unit")
         val paramsJson: String? = savedStateHandle?.get<String>("paramsJson")
         val finalResult: String? = savedStateHandle?.get<String>("finalResult")
 
+        val importedValue: Double? = savedStateHandle?.get<Double>("importedValue")
+
         if (!formula.isNullOrBlank()) {
             val label = stepLabel ?: "Calculation"
-            importFormulaStep(label, formula)
+            importFormulaStep(label, formula, importedUnit, importedValue)
         } else if (!stepLabel.isNullOrBlank() && !paramsJson.isNullOrBlank() && !finalResult.isNullOrBlank()) {
             importToolCalculation(stepLabel, paramsJson, finalResult)
         } else if (navTapeId == null || navTapeId == "new" || navTapeId == "active" || navTapeId.isBlank()) {
@@ -231,18 +300,39 @@ class SmartTapeViewModel @JvmOverloads constructor(
     }
 
     /**
-     * Appends an imported calculation step from a standalone tool, creates a TapeStep,
-     * assigns the next R identifier (e.g. R3), and triggers the math evaluator.
+     * Appends a structured [TapeImportResult] from a standalone calculator to the Tape.
      */
-    fun addImportedStep(label: String?, formula: String, unit: String = "none") {
+    fun addImportedStep(importResult: TapeImportResult) {
+        addImportedStep(
+            label = importResult.label,
+            formula = importResult.expression,
+            unit = importResult.unit,
+            value = importResult.value
+        )
+    }
+
+    /**
+     * Appends an imported calculation step from a standalone tool, creates a TapeStep,
+     * assigns the next R identifier (e.g. R3), applies the resolved unit badge,
+     * and triggers the math evaluator (preserving [value] if [formula] is descriptive).
+     */
+    fun addImportedStep(
+        label: String?,
+        formula: String,
+        unit: String? = null,
+        value: Double? = null
+    ) {
         val cleanLabel = label?.trim()?.ifBlank { "Calculation" } ?: "Calculation"
         val cleanFormula = formula.trim()
+        val resolvedUnit = resolveTapeUnit(unit, cleanLabel)
+        val finiteValue = value?.takeIf { it.isFinite() }
 
-        if (cleanFormula.isBlank()) return
+        if (cleanFormula.isBlank() && finiteValue == null) return
+        val finalFormula = cleanFormula.ifBlank { formatNumber(finiteValue ?: 0.0) }
 
         val currentSteps = _uiState.value.steps
         val lastStep = currentSteps.lastOrNull()
-        if (lastStep != null && lastStep.title == cleanLabel && lastStep.expression == cleanFormula) {
+        if (lastStep != null && lastStep.title == cleanLabel && lastStep.expression == finalFormula) {
             return
         }
 
@@ -252,8 +342,10 @@ class SmartTapeViewModel @JvmOverloads constructor(
         val newStep = TapeStep(
             variableName = variableName,
             title = cleanLabel,
-            expression = cleanFormula,
-            unit = unit
+            expression = finalFormula,
+            result = finiteValue,
+            resultFormatted = finiteValue?.let { formatNumber(it) } ?: "",
+            unit = resolvedUnit
         )
 
         _uiState.update {
@@ -264,10 +356,19 @@ class SmartTapeViewModel @JvmOverloads constructor(
                     it.sessionTitle
                 },
                 steps = currentSteps + newStep,
-                toastMessage = "Added $cleanLabel ($cleanFormula) as $variableName"
+                activeUnit = if (resolvedUnit != "none") resolvedUnit else it.activeUnit
             )
         }
         recalculateAllSteps()
+        val addedStep = _uiState.value.steps.lastOrNull()
+        val displayVal = addedStep?.result?.let { formatNumber(it) } ?: finiteValue?.let { formatNumber(it) }
+        val unitSuffix = formatTapeUnitSuffix(resolvedUnit)
+        val toast = if (!displayVal.isNullOrBlank()) {
+            "Added $cleanLabel = $displayVal$unitSuffix as $variableName"
+        } else {
+            "Added $cleanLabel ($finalFormula) as $variableName"
+        }
+        _uiState.update { it.copy(toastMessage = toast) }
     }
 
     /**
@@ -275,8 +376,8 @@ class SmartTapeViewModel @JvmOverloads constructor(
      * Creates a standard TapeStep with the expression set to the formula (e.g. "1 / (177 * 1)").
      * Evaluates it natively with exp4j and allows user editing via keypad.
      */
-    fun importFormulaStep(stepLabel: String, formula: String, unit: String = "none") {
-        addImportedStep(stepLabel, formula, unit)
+    fun importFormulaStep(stepLabel: String, formula: String, unit: String? = null, value: Double? = null) {
+        addImportedStep(stepLabel, formula, unit, value)
     }
 
     /**

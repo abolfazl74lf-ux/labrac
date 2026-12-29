@@ -33,6 +33,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.ShareAction
 import com.example.ui.dashboard.LocalDashboardViewModel
 import com.example.ui.theme.OutlineColor
@@ -49,7 +55,10 @@ enum class PercentYieldTab(val title: String, val icon: ImageVector, val descrip
 fun PercentYieldCalculatorScreen(
     viewModel: PercentYieldViewModel,
     onBack: () -> Unit,
-    initialTab: String? = null
+    initialTab: String? = null,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val reactants by viewModel.reactants.collectAsStateWithLifecycle()
     val product by viewModel.product.collectAsStateWithLifecycle()
@@ -71,18 +80,68 @@ fun PercentYieldCalculatorScreen(
     var showWorkingsSheet by remember { mutableStateOf(false) }
     var showGreenChemistryDetails by remember { mutableStateOf(true) }
 
+    val tapeOptions = remember(result, selectedTab) {
+        if (!result.isValid) emptyList()
+        else buildList {
+            when (selectedTab) {
+                PercentYieldTab.LIMITING -> {
+                    if (result.limitingStoichMmol > 0.0) {
+                        add(TapeOutputOption("Limiting (${result.limitingReactantName.ifBlank { "Reagent" }.take(12)})", "Limiting reactant stoich mmol", result.limitingStoichMmol, "mmol"))
+                    }
+                    if (result.theoreticalYieldMmol > 0.0) {
+                        add(TapeOutputOption("Theo Yield", "Theoretical yield mmol", result.theoreticalYieldMmol, "mmol"))
+                    }
+                    if (result.theoreticalYieldGrams > 0.0) {
+                        add(TapeOutputOption("Theo Mass", "Theoretical yield mass", result.theoreticalYieldGrams, "g"))
+                    }
+                }
+                PercentYieldTab.THEORETICAL -> {
+                    if (result.theoreticalYieldGrams > 0.0) {
+                        add(TapeOutputOption("Theo Yield", "Theoretical yield mass", result.theoreticalYieldGrams, "g"))
+                    }
+                    if (result.theoreticalYieldMmol > 0.0) {
+                        add(TapeOutputOption("Theo Moles", "Theoretical yield mmol", result.theoreticalYieldMmol, "mmol"))
+                    }
+                }
+                else -> {
+                    if (result.percentYield > 0.0) {
+                        add(TapeOutputOption("% Yield", "(Actual / Theoretical) * 100", result.percentYield, "%"))
+                    }
+                    if (result.theoreticalYieldGrams > 0.0) {
+                        add(TapeOutputOption("Theo Yield", "Theoretical yield mass", result.theoreticalYieldGrams, "g"))
+                    }
+                    if (result.theoreticalYieldMmol > 0.0) {
+                        add(TapeOutputOption("Theo Moles", "Theoretical yield mmol", result.theoreticalYieldMmol, "mmol"))
+                    }
+                    if (result.atomEconomyPercent > 0.0) {
+                        add(TapeOutputOption("Atom Econ", "Atom Economy %", result.atomEconomyPercent, "%"))
+                    }
+                }
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             Column {
                 TopAppBar(
                     title = {
-                        Text(
-                            "Percent Yield & Stoichiometry",
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Percent Yield",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (importMode) {
+                                SmartLabTapeTopBarBadge()
+                            }
+                        }
                     },
                     navigationIcon = {
                         IconButton(
@@ -158,6 +217,24 @@ fun PercentYieldCalculatorScreen(
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                if (importMode) {
+                    SmartLabTapeModeBanner(
+                        hint = "Pick % Yield, Theoretical Yield, or Limiting Reagent amount below to return to Smart Lab Tape.",
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = selectedTab,
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Enter valid reactant and product data"
+                )
             }
         }
     ) { padding ->

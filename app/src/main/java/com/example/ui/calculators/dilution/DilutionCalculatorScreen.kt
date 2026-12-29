@@ -27,6 +27,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeImportResult
+import com.example.ui.calculators.labtape.formatTapePreviewValue
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.ShareAction
 import com.example.ui.components.SolutionDilutionTheoryContent
 
@@ -55,32 +61,40 @@ fun DilutionCalculatorScreen(
 
     var showTheorySheet by remember { mutableStateOf(false) }
 
-    val returnToTapeAction = {
-        val c1 = c1Input.trim()
-        val v1 = v1Input.trim()
-        val c2 = c2Input.trim()
-        val v2 = v2Input.trim()
+    val c1Trim = c1Input.trim()
+    val v1Trim = v1Input.trim()
+    val c2Trim = c2Input.trim()
+    val v2Trim = v2Input.trim()
 
-        val formula = when {
-            c1.isEmpty() && v1.isNotEmpty() && c2.isNotEmpty() && v2.isNotEmpty() -> "($c2 * $v2) / $v1"
-            v1.isEmpty() && c1.isNotEmpty() && c2.isNotEmpty() && v2.isNotEmpty() -> "($c2 * $v2) / $c1"
-            c2.isEmpty() && c1.isNotEmpty() && v1.isNotEmpty() && v2.isNotEmpty() -> "($c1 * $v1) / $v2"
-            v2.isEmpty() && c1.isNotEmpty() && v1.isNotEmpty() && c2.isNotEmpty() -> "($c1 * $v1) / $c2"
-            else -> {
-                val numC1 = c1.ifEmpty { "1" }
-                val numV1 = v1.ifEmpty { "1" }
-                val numC2 = c2.ifEmpty { "1" }
-                "($numC1 * $numV1) / $numC2"
-            }
-        }
-        val label = "Dilution"
-        if (navController?.previousBackStackEntry != null) {
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedFormula", formula)
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedLabel", label)
-            navController.popBackStack()
-        } else if (onSendToTape != null) {
-            onSendToTape.invoke(label, formula)
-        }
+    val numericResult = remember(result) {
+        Regex("""-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?""").find(result)?.value?.toDoubleOrNull()?.takeIf { it.isFinite() }
+    }
+
+    val (solvedName, exportFormula, solvedUnit) = when {
+        c1Trim.isEmpty() && v1Trim.isNotEmpty() && c2Trim.isNotEmpty() && v2Trim.isNotEmpty() ->
+            Triple("C₁", "($c2Trim * $v2Trim) / $v1Trim", c1Unit.label)
+        v1Trim.isEmpty() && c1Trim.isNotEmpty() && c2Trim.isNotEmpty() && v2Trim.isNotEmpty() ->
+            Triple("V₁", "($c2Trim * $v2Trim) / $c1Trim", v1Unit.label)
+        c2Trim.isEmpty() && c1Trim.isNotEmpty() && v1Trim.isNotEmpty() && v2Trim.isNotEmpty() ->
+            Triple("C₂", "($c1Trim * $v1Trim) / $v2Trim", c2Unit.label)
+        v2Trim.isEmpty() && c1Trim.isNotEmpty() && v1Trim.isNotEmpty() && c2Trim.isNotEmpty() ->
+            Triple("V₂", "($c1Trim * $v1Trim) / $c2Trim", v2Unit.label)
+        else -> Triple("", "", v2Unit.label)
+    }
+    val hasValidSolve = solvedName.isNotEmpty() && numericResult != null
+
+    val returnToTapeAction = {
+        val label = if (solvedName.isNotEmpty()) "Dilution $solvedName ($solvedUnit)" else "Dilution ($solvedUnit)"
+        returnTapeImportResult(
+            navController = navController,
+            onSendToTape = onSendToTape,
+            result = TapeImportResult(
+                label = label,
+                expression = exportFormula,
+                value = numericResult,
+                unit = solvedUnit
+            )
+        )
     }
 
     if (showTheorySheet) {
@@ -114,15 +128,24 @@ fun DilutionCalculatorScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "Dilution Calculator",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Dilution Calculator",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -142,6 +165,26 @@ fun DilutionCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                val preview = if (hasValidSolve && numericResult != null) {
+                    "$solvedName = ${formatTapePreviewValue(numericResult)} $solvedUnit"
+                } else {
+                    "Leave exactly one field empty"
+                }
+                val btnText = if (hasValidSolve && numericResult != null) {
+                    "Return $solvedName (${formatTapePreviewValue(numericResult)} $solvedUnit) to Tape"
+                } else {
+                    "Calculate & Return to Tape"
+                }
+                SmartLabTapeReturnBar(
+                    enabled = hasValidSolve,
+                    previewText = preview,
+                    onReturn = returnToTapeAction,
+                    buttonText = btnText
+                )
+            }
         }
     ) { padding ->
         Column(
@@ -152,6 +195,11 @@ fun DilutionCalculatorScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (importMode) {
+                SmartLabTapeModeBanner(
+                    hint = "Leave C₁, V₁, C₂, or V₂ empty to solve and return the calculated value with its exact unit."
+                )
+            }
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
@@ -298,22 +346,7 @@ fun DilutionCalculatorScreen(
                 }
             }
 
-            if (importMode || onSendToTape != null) {
-                Button(
-                    onClick = { returnToTapeAction() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(if (importMode) "calculate_and_return_to_tape_button" else "button_send_to_tape"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
-                    )
-                ) {
-                    Icon(Icons.Default.ReceiptLong, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (importMode) "Calculate & Return to Tape" else "Send to Smart Lab Tape")
-                }
-            }
+
 
             OutlinedButton(
                 onClick = { viewModel.clearAll() },

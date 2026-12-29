@@ -16,12 +16,13 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -35,16 +36,6 @@ import com.example.data.calctape.CalcTapeEntity
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-// High-contrast Scientific Dark Theme Colors matching SmartTape
-private val ArchiveBgDark = Color(0xFF121820)
-private val ArchiveSurfaceDark = Color(0xFF17202B)
-private val ArchiveCardBgDark = Color(0xFF1E2632)
-private val ArchiveAccentCyan = Color(0xFF00D2D3)
-private val ArchiveTextPrimary = Color(0xFFF8FAFC)
-private val ArchiveTextSecondary = Color(0xFFCBD5E1)
-private val ArchiveTextMuted = Color(0xFF8395A7)
-private val ArchiveDangerColor = Color(0xFFFF6B6B)
 
 /**
  * Standalone CalcArchiveScreen: Main project-based landing screen for the Smart Lab Tape tool.
@@ -73,8 +64,8 @@ fun CalcArchiveScreen(
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .background(ArchiveBgDark)
             .testTag("calc_archive_screen"),
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
@@ -82,14 +73,16 @@ fun CalcArchiveScreen(
                     Column {
                         Text(
                             text = "Saved Lab Calculations",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = ArchiveTextPrimary
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Smart Lab Tape Sessions Archive",
                             style = MaterialTheme.typography.bodySmall,
-                            color = ArchiveAccentCyan
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
@@ -100,23 +93,54 @@ fun CalcArchiveScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = ArchiveTextPrimary
+                            contentDescription = "Back"
                         )
                     }
                 },
+                actions = {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = {
+                                // TODO: Connect audio guide for Smart Lab Tape
+                            },
+                            modifier = Modifier.testTag("calc_archive_audio_guide_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.HelpOutline,
+                                contentDescription = "Audio Guide"
+                            )
+                        }
+                        IconButton(
+                            onClick = {
+                                // TODO: Connect science info dialog/sheet for Smart Lab Tape
+                            },
+                            modifier = Modifier.testTag("calc_archive_science_info_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = "About Smart Lab Tape"
+                            )
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = ArchiveSurfaceDark
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                    actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             )
         },
         floatingActionButton = {
             FloatingActionButton(
                 onClick = onNewTape,
-                containerColor = ArchiveAccentCyan,
-                contentColor = ArchiveBgDark,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
                 shape = RoundedCornerShape(16.dp),
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp),
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
                 modifier = Modifier.testTag("calc_archive_fab")
             ) {
                 Icon(
@@ -131,7 +155,7 @@ fun CalcArchiveScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(ArchiveBgDark)
+                .background(MaterialTheme.colorScheme.background)
                 .padding(horizontal = 16.dp)
         ) {
             Spacer(modifier = Modifier.height(14.dp))
@@ -143,7 +167,7 @@ fun CalcArchiveScreen(
                 placeholder = {
                     Text(
                         text = "Search saved calculations by title...",
-                        color = ArchiveTextMuted,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodyMedium
                     )
                 },
@@ -151,7 +175,7 @@ fun CalcArchiveScreen(
                     Icon(
                         imageVector = Icons.Default.Search,
                         contentDescription = "Search",
-                        tint = ArchiveAccentCyan
+                        tint = MaterialTheme.colorScheme.primary
                     )
                 },
                 trailingIcon = {
@@ -160,7 +184,7 @@ fun CalcArchiveScreen(
                             Icon(
                                 imageVector = Icons.Default.Clear,
                                 contentDescription = "Clear search",
-                                tint = ArchiveTextSecondary
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -168,12 +192,12 @@ fun CalcArchiveScreen(
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = ArchiveTextPrimary,
-                    unfocusedTextColor = ArchiveTextPrimary,
-                    focusedBorderColor = ArchiveAccentCyan,
-                    unfocusedBorderColor = ArchiveTextSecondary.copy(alpha = 0.35f),
-                    focusedContainerColor = ArchiveSurfaceDark,
-                    unfocusedContainerColor = ArchiveSurfaceDark
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -190,24 +214,32 @@ fun CalcArchiveScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 4.dp, vertical = 4.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Archive,
-                        contentDescription = null,
-                        tint = ArchiveAccentCyan,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (searchQuery.isBlank()) {
-                            "${savedTapes.size} archived calculation session(s)"
-                        } else {
-                            "${savedTapes.size} result(s) found"
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = ArchiveTextSecondary
-                    )
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Archive,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (searchQuery.isBlank()) {
+                                "${savedTapes.size} archived calculation session(s)"
+                            } else {
+                                "${savedTapes.size} result(s) found"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    }
                 }
             }
 
@@ -228,14 +260,14 @@ fun CalcArchiveScreen(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = ArchiveSurfaceDark,
+                            color = MaterialTheme.colorScheme.primaryContainer,
                             modifier = Modifier.size(72.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.FolderOpen,
                                     contentDescription = null,
-                                    tint = ArchiveAccentCyan,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(36.dp)
                                 )
                             }
@@ -249,7 +281,7 @@ fun CalcArchiveScreen(
                             },
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
-                            color = ArchiveTextPrimary,
+                            color = MaterialTheme.colorScheme.onSurface,
                             textAlign = TextAlign.Center
                         )
                         Spacer(modifier = Modifier.height(6.dp))
@@ -260,7 +292,7 @@ fun CalcArchiveScreen(
                                 "Tap the \"+\" button below to start a new Smart Lab Tape calculation session."
                             },
                             style = MaterialTheme.typography.bodySmall,
-                            color = ArchiveTextSecondary,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(horizontal = 16.dp)
                         )
@@ -268,7 +300,9 @@ fun CalcArchiveScreen(
                             Spacer(modifier = Modifier.height(16.dp))
                             OutlinedButton(
                                 onClick = { viewModel.searchSavedTapes("") },
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = ArchiveAccentCyan),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.primary
+                                ),
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 Text("Clear Search")
@@ -278,8 +312,8 @@ fun CalcArchiveScreen(
                             Button(
                                 onClick = onNewTape,
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = ArchiveAccentCyan,
-                                    contentColor = ArchiveBgDark
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
                                 ),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
@@ -322,14 +356,14 @@ fun CalcArchiveScreen(
             title = {
                 Text(
                     text = "Delete Saved Calculation?",
-                    color = ArchiveTextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Text(
                     text = "Are you sure you want to permanently delete \"${tape.title}\" from the archive?",
-                    color = ArchiveTextSecondary,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -339,17 +373,20 @@ fun CalcArchiveScreen(
                         viewModel.deleteSavedTape(tape.id)
                         tapeToDelete = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = ArchiveDangerColor)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
                 ) {
-                    Text("Delete", color = Color.White, fontWeight = FontWeight.Bold)
+                    Text("Delete", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { tapeToDelete = null }) {
-                    Text("Cancel", color = ArchiveTextSecondary)
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
-            containerColor = ArchiveSurfaceDark
+            containerColor = MaterialTheme.colorScheme.surface
         )
     }
 }
@@ -371,9 +408,9 @@ fun CalcArchiveItemCard(
     ElevatedCard(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.elevatedCardColors(
-            containerColor = ArchiveCardBgDark
+            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
         ),
-        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 2.dp),
+        elevation = CardDefaults.elevatedCardElevation(defaultElevation = 1.dp),
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(14.dp))
@@ -384,19 +421,19 @@ fun CalcArchiveItemCard(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp)
+                .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 6.dp)
         ) {
             // Icon indicator
             Surface(
                 shape = CircleShape,
-                color = ArchiveSurfaceDark,
+                color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.size(42.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Default.Archive,
                         contentDescription = null,
-                        tint = ArchiveAccentCyan,
+                        tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -410,7 +447,7 @@ fun CalcArchiveItemCard(
                     text = tape.title,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = ArchiveTextPrimary,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -425,18 +462,21 @@ fun CalcArchiveItemCard(
                     Text(
                         text = formattedDate,
                         style = MaterialTheme.typography.bodySmall,
-                        color = ArchiveTextMuted
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = ArchiveAccentCyan.copy(alpha = 0.15f)
+                        color = MaterialTheme.colorScheme.primaryContainer
                     ) {
                         Text(
-                            text = "${tape.steps.size} step${if (tape.steps.size > 1) "s" else ""}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            text = "${tape.steps.size} step${if (tape.steps.size != 1) "s" else ""}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontFeatureSettings = "tnum"
+                            ),
                             fontWeight = FontWeight.SemiBold,
-                            color = ArchiveAccentCyan,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
@@ -446,14 +486,12 @@ fun CalcArchiveItemCard(
             // Delete action button
             IconButton(
                 onClick = onDelete,
-                modifier = Modifier
-                    .size(40.dp)
-                    .testTag("delete_tape_${tape.id}")
+                modifier = Modifier.testTag("delete_tape_${tape.id}")
             ) {
                 Icon(
                     imageVector = Icons.Default.DeleteOutline,
                     contentDescription = "Delete calculation",
-                    tint = ArchiveDangerColor,
+                    tint = MaterialTheme.colorScheme.error,
                     modifier = Modifier.size(22.dp)
                 )
             }

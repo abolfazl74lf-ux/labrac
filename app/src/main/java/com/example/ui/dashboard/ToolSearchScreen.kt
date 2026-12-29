@@ -103,17 +103,34 @@ object ToolSearchCatalog {
         list.add(
             SearchableToolItem(
                 id = "education",
-                name = "Education — Video Tutorials",
+                name = "Education — Video Courses",
                 route = "education",
-                subtitle = "Lab tutorials, instrument walkthroughs, and LabRAC app guides",
+                subtitle = "Lab software, research skills & video courses",
                 categoryId = "education",
                 categoryName = "Education",
                 categoryColor = Color(0xFFEDE7F6),
-                icon = Icons.Default.PlayCircleOutline,
-                badge = "Video Guides",
-                keywords = listOf("education", "video", "tutorials", "guides", "walkthrough", "learning", "course", "help", "training")
+                icon = Icons.Default.School,
+                badge = "${com.example.ui.education.EducationCatalog.courses.size} Courses",
+                keywords = listOf("education", "video", "tutorials", "courses", "learning", "training", "excel", "scopus", "originpro", "nmr", "xrd", "mendeley", "thesis")
             )
         )
+        com.example.ui.education.EducationCatalog.courses.forEach { course ->
+            list.add(
+                SearchableToolItem(
+                    id = "education_course_${course.id}",
+                    name = course.title,
+                    route = "education/course/${course.id}",
+                    subtitle = course.subtitle,
+                    categoryId = "education",
+                    categoryName = "Education",
+                    categoryColor = Color(0xFFEDE7F6),
+                    icon = course.icon,
+                    badge = "Course",
+                    keywords = listOf("education", "course", "video", "tutorial", "subtitles") +
+                        course.title.lowercase().split(" ", "/", "&", "(", ")").filter { it.length > 2 }
+                )
+            )
+        }
 
         val seenRoutes = list.map { it.route }.toMutableSet()
 

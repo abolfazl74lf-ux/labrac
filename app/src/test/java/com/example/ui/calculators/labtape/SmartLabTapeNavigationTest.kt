@@ -649,4 +649,37 @@ class SmartLabTapeNavigationTest {
         assertTrue(step.isValid)
         assertEquals(0.5, step.result ?: 0.0, 0.0001)
     }
+
+    @Test
+    fun testAddImportedStep_preservesExplicitValueAndUnitForDescriptiveExpression() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val viewModel = SmartTapeViewModel(app, SavedStateHandle())
+        viewModel.clearAll()
+
+        viewModel.addImportedStep(
+            label = "Rate Constant k",
+            formula = "First-order fit: ln(C/C0) = -kt",
+            unit = "s⁻¹",
+            value = 0.0425
+        )
+
+        val steps = viewModel.uiState.value.steps
+        assertEquals(1, steps.size)
+        val step = steps[0]
+        assertEquals("R1", step.variableName)
+        assertEquals("Rate Constant k", step.title)
+        assertEquals("s⁻¹", step.unit)
+        assertEquals(0.0425, step.result ?: 0.0, 1e-6)
+        assertTrue(step.isValid)
+        val toast = viewModel.uiState.value.toastMessage.orEmpty()
+        assertTrue("Toast should reference variable name, label, and unit: $toast", toast.contains("R1") && toast.contains("Rate Constant k") && toast.contains("s⁻¹"))
+
+        // Verify downstream step can reference R1 directly
+        viewModel.appendToken("R1")
+        viewModel.appendToken("*")
+        viewModel.appendToken("100")
+        viewModel.calculate()
+        assertEquals(2, viewModel.uiState.value.steps.size)
+        assertEquals(4.25, viewModel.uiState.value.steps[1].result ?: 0.0, 1e-4)
+    }
 }

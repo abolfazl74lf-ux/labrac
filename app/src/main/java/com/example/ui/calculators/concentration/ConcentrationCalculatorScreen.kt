@@ -32,17 +32,40 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConcentrationCalculatorScreen(
     viewModel: ConcentrationViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val result by viewModel.result.collectAsStateWithLifecycle()
 
     var showTheorySheet by remember { mutableStateOf(false) }
+
+    val tapeOptions = remember(result.calculatedFields, state.method) {
+        result.calculatedFields.mapNotNull { (fieldLabel, formattedWithUnit) ->
+            val match = Regex("""^\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(.*)$""").find(formattedWithUnit.trim())
+            val numVal = match?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return@mapNotNull null
+            val unitStr = match.groupValues.getOrNull(2)?.trim().orEmpty().ifBlank { "none" }
+            TapeOutputOption(
+                label = fieldLabel,
+                expression = "${state.method.title}: $fieldLabel",
+                value = numVal,
+                unit = unitStr
+            )
+        }
+    }
 
     if (showTheorySheet) {
         @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -55,15 +78,24 @@ fun ConcentrationCalculatorScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "Concentration Calculator",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Concentration Calculator",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -78,6 +110,18 @@ fun ConcentrationCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = state.method to result.calculatedFields.map { it.first },
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Leave one field empty to solve"
+                )
+            }
         }
     ) { padding ->
         Column(
@@ -85,6 +129,12 @@ fun ConcentrationCalculatorScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            if (importMode) {
+                SmartLabTapeModeBanner(
+                    hint = "Pick a method, leave one field blank to solve, and choose which output to return to Smart Lab Tape.",
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp)
+                )
+            }
             // Method Selector
             Box(modifier = Modifier.padding(16.dp)) {
                 var expanded by remember { mutableStateOf(false) }

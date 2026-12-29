@@ -37,6 +37,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeImportResult
+import com.example.ui.calculators.labtape.formatTapePreviewValue
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.ShareAction
 import java.util.Locale
 
@@ -58,15 +64,25 @@ fun SpeciesConcentrationScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     var showTheoryDialog by remember { mutableStateOf(false) }
 
+    val (exportFormula, exportLabel) = viewModel.getExportFormula(state)
+    val exportUnit = if (state.precursorMode == PrecursorMode.Solid) "g" else "mL"
+    val exportValue = (if (state.precursorMode == PrecursorMode.Solid) {
+        state.requiredCompoundMassGrams
+    } else {
+        state.requiredPipetteVolumeMl
+    })?.takeIf { it.isFinite() && it > 0.0 }
+
     val sendToTapeAction: () -> Unit = {
-        val (formula, label) = viewModel.getExportFormula(state)
-        if (navController?.previousBackStackEntry != null) {
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedFormula", formula)
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedLabel", label)
-            navController.popBackStack()
-        } else if (onSendToTape != null) {
-            onSendToTape.invoke(label, formula)
-        }
+        returnTapeImportResult(
+            navController = navController,
+            onSendToTape = onSendToTape,
+            result = TapeImportResult(
+                label = exportLabel,
+                expression = exportFormula,
+                value = exportValue,
+                unit = exportUnit
+            )
+        )
     }
 
     Scaffold(
@@ -74,20 +90,32 @@ fun SpeciesConcentrationScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = if (importMode) "Species Conc. (Tape Mode)" else "Species Concentration Calculator",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = if (state.precursorMode == PrecursorMode.Solid)
-                                "Solid Salt Precursor • Multi-Element / Polyatomic"
-                            else
-                                "Liquid Stock Solution • Multi-Element / Polyatomic",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (state.precursorMode == PrecursorMode.Solid) EmeraldGreen else PurpleLiquid
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = "Species Concentration",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = if (state.precursorMode == PrecursorMode.Solid)
+                                    "Solid Salt Precursor • Multi-Element"
+                                else
+                                    "Liquid Stock Solution • Multi-Element",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (state.precursorMode == PrecursorMode.Solid) EmeraldGreen else PurpleLiquid,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
                     }
                 },
                 navigationIcon = {
@@ -102,20 +130,6 @@ fun SpeciesConcentrationScreen(
                     }
                 },
                 actions = {
-                    // Send to Smart Lab Tape action
-                    if (importMode || onSendToTape != null) {
-                        IconButton(
-                            onClick = { sendToTapeAction() },
-                            modifier = Modifier.testTag(if (importMode) "action_return_to_tape" else "action_send_to_tape")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ReceiptLong,
-                                contentDescription = if (importMode) "Calculate & Return to Tape" else "Send to Tape",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-
                     IconButton(onClick = { showTheoryDialog = true }) {
                         Icon(Icons.Default.Info, contentDescription = "Stoichiometry Theory")
                     }
@@ -127,6 +141,27 @@ fun SpeciesConcentrationScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 )
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                val targetName = if (state.precursorMode == PrecursorMode.Solid) "Mass" else "Pipette Vol"
+                val preview = if (exportValue != null) {
+                    "$targetName = ${formatTapePreviewValue(exportValue)} $exportUnit"
+                } else {
+                    "Enter target species parameters"
+                }
+                val btnText = if (exportValue != null) {
+                    "Return $targetName (${formatTapePreviewValue(exportValue)} $exportUnit) to Tape"
+                } else {
+                    "Calculate & Return to Tape"
+                }
+                SmartLabTapeReturnBar(
+                    enabled = exportValue != null,
+                    previewText = preview,
+                    onReturn = sendToTapeAction,
+                    buttonText = btnText
+                )
+            }
         }
     ) { innerPadding ->
         SpeciesConcentrationContent(
@@ -200,38 +235,9 @@ fun SpeciesConcentrationContent(
     ) {
         if (importMode) {
             item {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("tape_import_mode_banner"),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ReceiptLong,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Smart Lab Tape Mode",
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = "Configure target species and click 'Calculate & Return to Tape'.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-                }
+                SmartLabTapeModeBanner(
+                    hint = "Configure your target species and precursor to return the exact mass (g) or pipette volume (mL) to Smart Lab Tape."
+                )
             }
         }
 
@@ -1301,23 +1307,6 @@ fun SpeciesConcentrationContent(
             }
         }
 
-        if (importMode || onSendToTapeAction != null) {
-            item {
-                Button(
-                    onClick = { onSendToTapeAction?.invoke() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(if (importMode) "calculate_and_return_to_tape_button" else "button_send_to_tape"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary
-                    )
-                ) {
-                    Icon(Icons.Default.ReceiptLong, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (importMode) "Calculate & Return to Tape" else "Send Context to Smart Lab Tape")
-                }
-            }
-        }
+
     }
 }

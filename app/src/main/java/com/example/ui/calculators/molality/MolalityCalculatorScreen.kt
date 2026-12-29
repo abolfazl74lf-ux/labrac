@@ -36,6 +36,12 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.calculators.normality.calculateMolarMass
 import com.example.ui.components.MolalityTheoryContent
 import com.example.ui.components.ShareAction
@@ -48,7 +54,10 @@ private val DarkTeal = Color(0xFF115E59)
 @Composable
 fun MolalityCalculatorScreen(
     viewModel: MolalityViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -82,6 +91,29 @@ fun MolalityCalculatorScreen(
         if (chemicalFormulaInput.isNotBlank()) calculateMolarMass(chemicalFormulaInput) else null
     }
 
+    val tapeOptions = remember(details, result, chemicalFormulaInput) {
+        if (!details.isValid) emptyList()
+        else buildList {
+            val molalityVal = Regex("""-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?""").find(details.molalityResult)?.value?.toDoubleOrNull()
+                ?: details.let {
+                    if (it.soluteMoles != null && it.solventMassKg != null && it.solventMassKg > 0.0) it.soluteMoles / it.solventMassKg else null
+                }
+            val labelPrefix = if (chemicalFormulaInput.isNotBlank()) "${chemicalFormulaInput.trim()} " else ""
+            if (molalityVal != null && molalityVal.isFinite()) {
+                val expr = if (details.soluteMoles != null && details.solventMassKg != null) {
+                    "${details.soluteMoles} / ${details.solventMassKg}"
+                } else "Molality"
+                add(TapeOutputOption("${labelPrefix}Molality", expr, molalityVal, "mol/kg"))
+            }
+            details.soluteMoles?.takeIf { it.isFinite() }?.let { n ->
+                add(TapeOutputOption("Solute Moles", "n (${chemicalFormulaInput.ifBlank { "Solute" }})", n, "mol"))
+            }
+            details.solventMassKg?.takeIf { it.isFinite() }?.let { kg ->
+                add(TapeOutputOption("Solvent Mass", "m (solvent)", kg, "kg"))
+            }
+        }
+    }
+
     var showTheorySheet by remember { mutableStateOf(false) }
 
     if (showTheorySheet) {
@@ -94,14 +126,23 @@ fun MolalityCalculatorScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "Molality Calculator",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        maxLines = 1
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Molality Calculator",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(
@@ -156,6 +197,18 @@ fun MolalityCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = solventMode,
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Enter solute mass, MW, and solvent amount"
+                )
+            }
         }
     ) { padding ->
         LazyColumn(
@@ -166,6 +219,13 @@ fun MolalityCalculatorScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp)
         ) {
+            if (importMode) {
+                item {
+                    SmartLabTapeModeBanner(
+                        hint = "Enter solute mass, MW, and solvent amount to return molality (mol/kg), solute moles, or solvent mass to Smart Lab Tape."
+                    )
+                }
+            }
             // Section 1: Solute Inputs Card
             item {
                 Card(

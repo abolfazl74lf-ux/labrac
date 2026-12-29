@@ -64,6 +64,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
 import com.example.ui.components.AudioGuidePlaceholderSheet
 import com.example.ui.components.ToolScienceSheet
 import com.example.ui.theme.BackgroundLight
@@ -82,7 +84,8 @@ import com.example.ui.theme.TextDark
 fun KineticExperimentsListScreen(
     viewModel: KineticExperimentsViewModel,
     onBack: () -> Unit,
-    onOpenExperiment: (KineticExperiment) -> Unit
+    onOpenExperiment: (KineticExperiment) -> Unit,
+    importMode: Boolean = false
 ) {
     val context = LocalContext.current
     LaunchedEffect(context) {
@@ -124,6 +127,9 @@ fun KineticExperimentsListScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge(modifier = Modifier.padding(end = 2.dp))
+                        }
                         IconButton(
                             onClick = {
                                 // TODO: Connect audio guide for Kinetics Model Fitter
@@ -185,6 +191,11 @@ fun KineticExperimentsListScreen(
                     .weight(1f),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (importMode) {
+                    SmartLabTapeModeBanner(
+                        hint = "Open or create an experiment, fit a model, then return k, t₁/₂, t₉₀%, or R² directly to Tape."
+                    )
+                }
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { viewModel.setSearchQuery(it) },

@@ -31,12 +31,21 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SerialDilutionCalculatorScreen(
     viewModel: SerialDilutionViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val result by viewModel.result.collectAsStateWithLifecycle()
@@ -47,6 +56,34 @@ fun SerialDilutionCalculatorScreen(
     }
     var outputConcentrationUnit by remember { mutableStateOf("M") }
     val outputConcentrationUnits = remember { listOf("M", "mM", "µM", "nM") }
+
+    val tapeOptions = remember(result, outputConcentrationUnit) {
+        val res = result ?: return@remember emptyList()
+        buildList {
+            res.steps.lastOrNull()?.let { last ->
+                val displayUnit = if (res.isMolarUnit) outputConcentrationUnit else res.startUnitLabel
+                val conc = if (res.isMolarUnit) convertFromMolar(last.concentrationMolar, outputConcentrationUnit) else last.rawConcentration
+                if (conc.isFinite()) {
+                    add(TapeOutputOption("Final Tube ${last.stepNumber}", "Serial dilution Tube ${last.stepNumber} (DF ${res.df}×)", conc, displayUnit))
+                }
+            }
+            val transferMatch = Regex("""(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(.*)$""").find(res.transferVol.trim())
+            transferMatch?.let { m ->
+                val v = m.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() }
+                val u = m.groupValues[2].trim().ifBlank { "mL" }
+                if (v != null) add(TapeOutputOption("Transfer Vol", "Serial dilution transfer volume", v, u))
+            }
+            val diluentMatch = Regex("""(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(.*)$""").find(res.diluentVol.trim())
+            diluentMatch?.let { m ->
+                val v = m.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() }
+                val u = m.groupValues[2].trim().ifBlank { "mL" }
+                if (v != null) add(TapeOutputOption("Diluent Vol", "Serial dilution diluent volume", v, u))
+            }
+            res.df.replace("×", "").replace("x", "").trim().toDoubleOrNull()?.takeIf { it.isFinite() }?.let { dfVal ->
+                add(TapeOutputOption("Dilution Factor", "DF per step", dfVal, "none"))
+            }
+        }
+    }
 
     if (showTheorySheet) {
         @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -59,15 +96,24 @@ fun SerialDilutionCalculatorScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "Serial Dilution Calculator",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Serial Dilution",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -122,6 +168,18 @@ fun SerialDilutionCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = state.method,
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Enter starting concentration and dilution factor"
+                )
+            }
         }
     ) { padding ->
         Column(
@@ -129,6 +187,12 @@ fun SerialDilutionCalculatorScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            if (importMode) {
+                SmartLabTapeModeBanner(
+                    hint = "Configure your serial dilution, then choose the final tube concentration, transfer volume, diluent volume, or DF to return.",
+                    modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 4.dp)
+                )
+            }
             TabRow(selectedTabIndex = state.method) {
                 Tab(
                     selected = state.method == 0,

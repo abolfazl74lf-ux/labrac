@@ -10,13 +10,15 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Atomic local JSON persistence for watched and bookmarked Education tutorials.
+ * Atomic local JSON persistence for watched lesson progress and imported offline course packs.
  */
 class EducationProgressStore(context: Context) {
 
     private data class ProgressPayload(
+        val watchedLessonIds: List<String> = emptyList(),
+        // Legacy field kept readable so previous installs don't lose completion records
         val watchedVideoIds: List<String> = emptyList(),
-        val bookmarkedVideoIds: List<String> = emptyList()
+        val installedPacks: List<InstalledCoursePack> = emptyList()
     )
 
     private val appContext = context.applicationContext
@@ -32,9 +34,16 @@ class EducationProgressStore(context: Context) {
             if (!storageFile.exists()) return EducationProgressState()
             val text = storageFile.readText(Charsets.UTF_8)
             val payload = gson.fromJson(text, ProgressPayload::class.java) ?: return EducationProgressState()
+            val validPacks = payload.installedPacks
+                .filter { pack ->
+                    pack.courseId.isNotBlank() &&
+                        pack.directoryPath.isNotBlank() &&
+                        File(pack.directoryPath).exists()
+                }
+                .associateBy { it.courseId }
             EducationProgressState(
-                watchedVideoIds = payload.watchedVideoIds.toSet(),
-                bookmarkedVideoIds = payload.bookmarkedVideoIds.toSet()
+                watchedLessonIds = (payload.watchedLessonIds + payload.watchedVideoIds).toSet(),
+                installedPacks = validPacks
             )
         }.getOrDefault(EducationProgressState())
     }
@@ -42,8 +51,9 @@ class EducationProgressStore(context: Context) {
     private suspend fun persist(newState: EducationProgressState) = withContext(Dispatchers.IO) {
         runCatching {
             val payload = ProgressPayload(
-                watchedVideoIds = newState.watchedVideoIds.sorted(),
-                bookmarkedVideoIds = newState.bookmarkedVideoIds.sorted()
+                watchedLessonIds = newState.watchedLessonIds.sorted(),
+                watchedVideoIds = emptyList(),
+                installedPacks = newState.installedPacks.values.sortedBy { it.courseId }
             )
             storageFile.parentFile?.mkdirs()
             tempFile.writeText(gson.toJson(payload), Charsets.UTF_8)
@@ -57,32 +67,43 @@ class EducationProgressStore(context: Context) {
         }
     }
 
-    suspend fun toggleWatched(videoId: String) {
+    suspend fun toggleWatched(lessonId: String) {
         val current = _state.value
-        val updated = if (videoId in current.watchedVideoIds) {
-            current.copy(watchedVideoIds = current.watchedVideoIds - videoId)
+        val updatedIds = if (lessonId in current.watchedLessonIds) {
+            current.watchedLessonIds - lessonId
         } else {
-            current.copy(watchedVideoIds = current.watchedVideoIds + videoId)
+            current.watchedLessonIds + lessonId
         }
+        val updated = current.copy(watchedLessonIds = updatedIds)
         _state.value = updated
         persist(updated)
     }
 
-    suspend fun markWatched(videoId: String) {
+    suspend fun markWatched(lessonId: String) {
         val current = _state.value
-        if (videoId in current.watchedVideoIds) return
-        val updated = current.copy(watchedVideoIds = current.watchedVideoIds + videoId)
+        if (lessonId in current.watchedLessonIds) return
+        val updated = current.copy(watchedLessonIds = current.watchedLessonIds + lessonId)
         _state.value = updated
         persist(updated)
     }
 
-    suspend fun toggleBookmarked(videoId: String) {
+    suspend fun saveInstalledPack(pack: InstalledCoursePack) {
         val current = _state.value
-        val updated = if (videoId in current.bookmarkedVideoIds) {
-            current.copy(bookmarkedVideoIds = current.bookmarkedVideoIds - videoId)
-        } else {
-            current.copy(bookmarkedVideoIds = current.bookmarkedVideoIds + videoId)
-        }
+        val updated = current.copy(
+            installedPacks = current.installedPacks + (pack.courseId to pack)
+        )
+        _state.value = updated
+        persist(updated)
+    }
+
+    suspend fun removeInstalledPack(courseId: String) {
+        val current = _state.value
+        val pack = current.installedPacks[courseId] ?: return
+        val packLessonIds = pack.lessons.map { it.id }.toSet()
+        val updated = current.copy(
+            watchedLessonIds = current.watchedLessonIds - packLessonIds,
+            installedPacks = current.installedPacks - courseId
+        )
         _state.value = updated
         persist(updated)
     }

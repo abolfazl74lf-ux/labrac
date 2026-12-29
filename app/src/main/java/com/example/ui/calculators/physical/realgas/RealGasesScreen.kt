@@ -28,6 +28,7 @@ import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
@@ -47,6 +48,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.AudioGuidePlaceholderSheet
 import com.example.ui.components.ToolScienceSheet
 import com.example.ui.theme.BackgroundLight
@@ -57,7 +64,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun RealGasesScreen(
     viewModel: RealGasesViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -110,6 +120,9 @@ fun RealGasesScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge(modifier = Modifier.padding(end = 2.dp))
+                        }
                         IconButton(
                             onClick = {
                                 val summary = viewModel.buildShareSummary()
@@ -155,6 +168,53 @@ fun RealGasesScreen(
                 )
             )
         },
+        bottomBar = {
+            if (importMode) {
+                val options = remember(state) {
+                    buildList {
+                        if (state.selectedTab == 0) {
+                            state.vdwResult?.let { r ->
+                                if (r.mode == VdwSolveMode.PRESSURE) {
+                                    val pu = state.pressureUnit
+                                    add(TapeOutputOption("Real P", "Van der Waals P", pu.fromBar(r.pRealBar), pu.label))
+                                    add(TapeOutputOption("Ideal P", "nRT / V", pu.fromBar(r.pIdealBar), pu.label))
+                                    add(TapeOutputOption("Z", "PV / (nRT)", r.compressibilityZ, "none"))
+                                } else {
+                                    add(TapeOutputOption("Real n", "Van der Waals n", r.nMol, "mol"))
+                                    r.gasMassGrams?.let { add(TapeOutputOption("Gas Mass", "n × MW", it, "g")) }
+                                    add(TapeOutputOption("Z", "PV / (nRT)", r.compressibilityZ, "none"))
+                                }
+                            }
+                        } else {
+                            when (state.ccMode) {
+                                CcMode.VACUUM_BP -> state.ccResult?.let { r ->
+                                    val tu = state.ccTempUnit
+                                    add(TapeOutputOption("T₂ (BP)", "Clausius-Clapeyron T₂", tu.fromKelvin(r.t2K), tu.label))
+                                    add(TapeOutputOption("ΔT Shift", "T₁ − T₂", r.deltaTempC, "°C"))
+                                }
+                                CcMode.TARGET_VACUUM -> state.ccResult?.let { r ->
+                                    val pu = state.ccPressureUnit
+                                    add(TapeOutputOption("P₂ (Vac)", "Clausius-Clapeyron P₂", pu.fromMbar(r.p2Mbar), pu.shortLabel))
+                                    add(TapeOutputOption("T₂", "Target Temp", state.ccTempUnit.fromKelvin(r.t2K), state.ccTempUnit.label))
+                                }
+                                CcMode.FIT_DHVAP -> state.ccFitResult?.let { fit ->
+                                    add(TapeOutputOption("ΔH_vap", "−slope × R", fit.deltaHvapKj, "kJ/mol"))
+                                    add(TapeOutputOption("R²", "Linear fit R²", fit.rSquared, "none"))
+                                    fit.predictedNormalBpC?.let { add(TapeOutputOption("Est. BP", "T at 1 atm", it, "°C")) }
+                                }
+                            }
+                        }
+                    }
+                }
+                SmartLabTapeReturnBar(
+                    options = options,
+                    selectionKey = "${state.selectedTab}_${state.vdwSolveMode}_${state.ccMode}",
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    }
+                )
+            }
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = BackgroundLight
     ) { padding ->
@@ -163,6 +223,15 @@ fun RealGasesScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            if (importMode) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        SmartLabTapeModeBanner(
+                            hint = "Calculate real gas P, n, Z, vacuum BP, or ΔH_vap, then return your chosen output to Tape."
+                        )
+                    }
+                }
+            }
             PrimaryTabRow(
                 selectedTabIndex = state.selectedTab,
                 containerColor = MaterialTheme.colorScheme.surface

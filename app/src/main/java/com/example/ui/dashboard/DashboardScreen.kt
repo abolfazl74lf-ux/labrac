@@ -24,7 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.HourglassBottom
-import androidx.compose.material.icons.outlined.PlayCircleOutline
+import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.*
@@ -563,12 +563,12 @@ val categories = listOf(
     Category(
         id = "education",
         name = "Education",
-        subtitle = "Lab Tutorials, Instrument & App Guides",
-        badge = "Video Guides",
-        icon = Icons.Outlined.PlayCircleOutline,
+        subtitle = "Lab software, research skills & video courses",
+        badge = "Video Courses",
+        icon = Icons.Outlined.School,
         color = Color(0xFFEDE7F6),
         gradientColors = listOf(Color(0xFF6366F1), Color(0xFF9333EA)),
-        countLabel = "${com.example.ui.education.EducationCatalog.videos.size} Videos",
+        countLabel = "${com.example.ui.education.EducationCatalog.courses.size} Courses",
         calculators = emptyList()
     ),
     Category(
@@ -1166,7 +1166,7 @@ fun DashboardScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "LR",
+                                    text = "C",
                                     color = Color.White,
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 14.sp,

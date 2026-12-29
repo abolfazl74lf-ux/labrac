@@ -54,6 +54,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.AudioGuidePlaceholderSheet
 import com.example.ui.components.ToolScienceSheet
 import com.example.ui.theme.BackgroundLight
@@ -65,7 +71,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun ElectrochemistryScreen(
     viewModel: ElectrochemistryViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -126,6 +135,9 @@ fun ElectrochemistryScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge(modifier = Modifier.padding(end = 2.dp))
+                        }
                         IconButton(
                             onClick = {
                                 val summary = viewModel.buildShareSummary()
@@ -174,6 +186,65 @@ fun ElectrochemistryScreen(
                 )
             )
         },
+        bottomBar = {
+            if (importMode) {
+                val options = remember(state) {
+                    buildList {
+                        when (state.selectedTab) {
+                            0 -> state.nernstResult?.let { r ->
+                                add(TapeOutputOption("E_cell", "Nernst E_cell", r.eCell, "V"))
+                                add(TapeOutputOption("ΔG", "−n·F·E_cell", r.deltaGKj, "kJ/mol"))
+                                add(TapeOutputOption("ΔG°", "−n·F·E°_cell", r.deltaG0Kj, "kJ/mol"))
+                                add(TapeOutputOption("log₁₀(Kₑq)", "n·E°/(0.05916)", r.log10Keq, "none"))
+                            }
+                            1 -> state.builtCellResult?.let { b ->
+                                add(TapeOutputOption("E°cell", "E°cathode − E°anode", b.e0Cell, "V"))
+                                add(TapeOutputOption("ΔG°", "−n·F·E°cell", b.deltaG0Kj, "kJ/mol"))
+                                add(TapeOutputOption("n (e⁻)", "Redox LCM electrons", b.nElectrons.toDouble(), "eq"))
+                            }
+                            2 -> state.faradayResult?.let { r ->
+                                when (r.mode) {
+                                    FaradaySolveMode.MASS_THICKNESS -> {
+                                        add(TapeOutputOption("Mass", "η·I·t·M / (n·F)", r.massGrams, "g"))
+                                        add(TapeOutputOption("Charge", "I × t", r.chargeCoulombs, "C"))
+                                        r.thicknessUm?.let {
+                                            if (it < 1.0 && r.thicknessNm != null) {
+                                                add(TapeOutputOption("Thickness", "m / (ρ·A)", r.thicknessNm, "nm"))
+                                            } else {
+                                                add(TapeOutputOption("Thickness", "m / (ρ·A)", it, "µm"))
+                                            }
+                                        }
+                                        r.stpGasVolumeMl?.let { add(TapeOutputOption("Gas Vol (STP)", "n × 22414 mL", it, "mL")) }
+                                    }
+                                    FaradaySolveMode.TIME_REQUIRED -> {
+                                        add(TapeOutputOption("Time (min)", "Q / I", r.timeSeconds / 60.0, "min"))
+                                        add(TapeOutputOption("Time (s)", "Q / I", r.timeSeconds, "s"))
+                                        add(TapeOutputOption("Charge", "m·n·F / (M·η)", r.chargeCoulombs, "C"))
+                                    }
+                                    FaradaySolveMode.CURRENT_REQUIRED -> {
+                                        add(TapeOutputOption("Current", "Q / t", r.currentAmps, "A"))
+                                        add(TapeOutputOption("Charge", "m·n·F / (M·η)", r.chargeCoulombs, "C"))
+                                        r.currentDensityMaCm2?.let { add(TapeOutputOption("j", "I / A", it, "mA/cm²")) }
+                                    }
+                                }
+                            }
+                            else -> state.refConversionResult?.let { r ->
+                                add(TapeOutputOption("E vs ${r.toRef.shortLabel}", "Ref conversion (V)", r.convertedPotentialV, "V"))
+                                add(TapeOutputOption("E (mV)", "Ref conversion (mV)", r.convertedPotentialMv, "mV"))
+                                add(TapeOutputOption("E vs SHE", "vs SHE", r.potentialVsSheV, "V"))
+                            }
+                        }
+                    }
+                }
+                SmartLabTapeReturnBar(
+                    options = options,
+                    selectionKey = "${state.selectedTab}_${state.faradaySolveMode}",
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    }
+                )
+            }
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = BackgroundLight
     ) { padding ->
@@ -182,6 +253,15 @@ fun ElectrochemistryScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            if (importMode) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        SmartLabTapeModeBanner(
+                            hint = "Select E_cell, ΔG, mass, charge, or converted potential below to return directly to Tape."
+                        )
+                    }
+                }
+            }
             PrimaryScrollableTabRow(
                 selectedTabIndex = state.selectedTab,
                 containerColor = MaterialTheme.colorScheme.surface,

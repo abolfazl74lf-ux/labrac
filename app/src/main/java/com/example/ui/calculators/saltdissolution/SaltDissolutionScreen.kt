@@ -26,6 +26,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.SaltDissolutionTheoryContent
 import com.example.ui.theme.BackgroundLight
 import com.example.ui.theme.PrimaryPurple
@@ -35,12 +41,38 @@ import java.util.Locale
 @Composable
 fun SaltDissolutionScreen(
     viewModel: SaltDissolutionViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val inputs by viewModel.inputs.collectAsStateWithLifecycle()
     val result by viewModel.result.collectAsStateWithLifecycle()
 
     var showTheorySheet by remember { mutableStateOf(false) }
+
+    val tapeOptions = remember(result, inputs.mode) {
+        buildList {
+            result.agentVolumeRequired?.takeIf { it.isFinite() && it > 0.0 }?.let { volMl ->
+                add(TapeOutputOption("Agent Vol", "Neutralizing agent volume", volMl, "mL"))
+            }
+            result.agentMassRequired?.takeIf { it.isFinite() && it > 0.0 }?.let { massG ->
+                add(TapeOutputOption("Agent Mass", "Neutralizing agent mass", massG, "g"))
+            }
+            result.saltMassGrams?.takeIf { it.isFinite() && it > 0.0 }?.let { g ->
+                add(TapeOutputOption("Salt Mass", "Formed salt mass", g, "g"))
+            }
+            result.saltMgPerMl?.takeIf { it.isFinite() && it > 0.0 }?.let { c ->
+                add(TapeOutputOption("Salt Conc", "Final salt concentration", c, "mg/mL"))
+            }
+            result.saltPercentWv?.takeIf { it.isFinite() && it > 0.0 }?.let { pct ->
+                add(TapeOutputOption("Salt % (w/v)", "Final salt % (w/v)", pct, "% (w/v)"))
+            }
+            result.targetPh?.takeIf { it.isFinite() }?.let { ph ->
+                add(TapeOutputOption("Target pH", "Salt dissolution target pH", ph, "pH"))
+            }
+        }
+    }
 
     if (showTheorySheet) {
         ModalBottomSheet(onDismissRequest = { showTheorySheet = false }) {
@@ -57,12 +89,21 @@ fun SaltDissolutionScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "Salt Formation & Dissolution",
-                        style = MaterialTheme.typography.titleMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Salt Formation",
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack, modifier = Modifier.testTag("back_button")) {
@@ -76,6 +117,18 @@ fun SaltDissolutionScreen(
                 }
             )
         },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = inputs.mode,
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Enter compound mass, MW, and agent info"
+                )
+            }
+        },
         containerColor = if (isDark) MaterialTheme.colorScheme.background else BackgroundLight
     ) { padding ->
         Column(
@@ -86,6 +139,11 @@ fun SaltDissolutionScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (importMode) {
+                SmartLabTapeModeBanner(
+                    hint = "Pick the required neutralizing agent volume/mass, salt mass, concentration, or target pH to return to Smart Lab Tape."
+                )
+            }
             // Mode Toggle (Acid Dissolution vs Base Dissolution)
             TabRow(
                 selectedTabIndex = if (inputs.mode == DissolutionMode.ACID) 0 else 1,

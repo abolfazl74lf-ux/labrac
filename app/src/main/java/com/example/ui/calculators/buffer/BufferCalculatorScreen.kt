@@ -26,6 +26,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.resolveTapeUnit
 import com.example.ui.components.BufferPhTheoryContent
 import java.util.Locale
 
@@ -35,7 +41,10 @@ fun BufferCalculatorScreen(
     bufferId: String,
     viewModel: BufferViewModel,
     onBack: () -> Unit,
-    onNavigateToPhAdjuster: (isBuffered: Boolean, bufferName: String, pKa: Double, initialPh: Double, bufferMolarity: Double, initialVolumeMl: Double) -> Unit = { _, _, _, _, _, _ -> }
+    onNavigateToPhAdjuster: (isBuffered: Boolean, bufferName: String, pKa: Double, initialPh: Double, bufferMolarity: Double, initialVolumeMl: Double) -> Unit = { _, _, _, _, _, _ -> },
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     LaunchedEffect(bufferId) {
         viewModel.setBuffer(bufferId)
@@ -65,19 +74,107 @@ fun BufferCalculatorScreen(
         else -> "Buffer Preparation Library"
     }
 
+    val tapeOptions = remember(uiState, targetPh, screenTitle) {
+        buildList {
+            fun parseLeadingNumber(text: String): Pair<Double, String>? {
+                val match = Regex("""^\s*(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(.*)$""").find(text.trim()) ?: return null
+                val num = match.groupValues[1].toDoubleOrNull()?.takeIf { it.isFinite() } ?: return null
+                val unit = match.groupValues[2].trim()
+                return num to unit
+            }
+            if (uiState.isComplexBuffer) {
+                val complexRes = uiState.complexResult
+                complexRes?.components?.forEach { comp ->
+                    parseLeadingNumber(comp.primaryAmountFormatted)?.let { (v, u) ->
+                        if (v > 0.0) {
+                            add(
+                                TapeOutputOption(
+                                    label = comp.name.take(22),
+                                    expression = "$screenTitle: ${comp.name}",
+                                    value = v,
+                                    unit = u.ifBlank { "g" }
+                                )
+                            )
+                        }
+                    }
+                }
+                targetPh.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { phVal ->
+                    add(TapeOutputOption("Target pH", "$screenTitle pH", phVal, "pH"))
+                }
+            } else if (uiState.isCalculated) {
+                if (uiState.massA.isNotBlank()) {
+                    parseLeadingNumber(uiState.massA)?.let { (v, u) ->
+                        add(TapeOutputOption("Mass A", "$screenTitle (${uiState.buffer?.componentA ?: "A"})", v, u.ifBlank { "g" }))
+                    }
+                }
+                if (uiState.massB.isNotBlank()) {
+                    parseLeadingNumber(uiState.massB)?.let { (v, u) ->
+                        add(TapeOutputOption("Mass B", "$screenTitle (${uiState.buffer?.componentB ?: "B"})", v, u.ifBlank { "g" }))
+                    }
+                }
+                if (uiState.precursorMass.isNotBlank()) {
+                    parseLeadingNumber(uiState.precursorMass)?.let { (v, u) ->
+                        add(TapeOutputOption("Precursor Mass", "$screenTitle (${uiState.precursorName.ifBlank { "Precursor" }})", v, u.ifBlank { "g" }))
+                    }
+                }
+                if (uiState.titrantVolumeFormatted.isNotBlank()) {
+                    parseLeadingNumber(uiState.titrantVolumeFormatted)?.let { (v, u) ->
+                        add(TapeOutputOption("Titrant Vol", "$screenTitle (${uiState.titrantShortName.ifBlank { "Titrant" }})", v, u.ifBlank { "mL" }))
+                    }
+                }
+                targetPh.toDoubleOrNull()?.takeIf { it.isFinite() }?.let { phVal ->
+                    add(TapeOutputOption("Buffer pH", "$screenTitle pH", phVal, "pH"))
+                }
+            }
+        }
+    }
+
+    val returnBufferOption: (TapeOutputOption) -> Unit = { opt ->
+        val resolvedUnit = resolveTapeUnit(opt.unit, opt.label)
+        val tapeEntry = navController?.let { nc ->
+            runCatching { nc.getBackStackEntry("smart_lab_tape_calculator?tapeId={tapeId}") }.getOrNull()
+                ?: runCatching { nc.getBackStackEntry("smart_lab_tape_calculator/{tapeId}") }.getOrNull()
+        }
+        if (tapeEntry != null && navController != null) {
+            tapeEntry.savedStateHandle.set("importedLabel", opt.label)
+            tapeEntry.savedStateHandle.set("importedUnit", resolvedUnit)
+            tapeEntry.savedStateHandle.set("importedValue", opt.value)
+            tapeEntry.savedStateHandle.set("importedFormula", opt.expression)
+            navController.popBackStack(tapeEntry.destination.id, inclusive = false)
+        } else if (navController?.previousBackStackEntry != null) {
+            val h = navController.previousBackStackEntry?.savedStateHandle
+            h?.set("importedLabel", opt.label)
+            h?.set("importedUnit", resolvedUnit)
+            h?.set("importedValue", opt.value)
+            h?.set("importedFormula", opt.expression)
+            navController.popBackStack()
+        } else {
+            onSendToTape?.invoke(opt.label, opt.expression)
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = screenTitle,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = screenTitle,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -90,6 +187,16 @@ fun BufferCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = uiState.prepMethod to bufferId,
+                    onReturn = returnBufferOption,
+                    emptyHint = "Enter buffer volume, molarity, and target pH"
+                )
+            }
         }
     ) { padding ->
         if (uiState.isComplexBuffer && uiState.complexDefinition != null) {
@@ -103,6 +210,13 @@ fun BufferCalculatorScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (importMode) {
+                    item {
+                        SmartLabTapeModeBanner(
+                            hint = "Pick any calculated buffer component or pH below to return straight to Smart Lab Tape."
+                        )
+                    }
+                }
                 // Header Summary Card
                 item {
                     Card(
@@ -463,6 +577,13 @@ fun BufferCalculatorScreen(
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
+                if (importMode) {
+                    item {
+                        SmartLabTapeModeBanner(
+                            hint = "Calculate reagent masses, titrant volume, or buffer pH, then select an output below to return to Tape."
+                        )
+                    }
+                }
                 // 1. Preparation Method Toggle
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

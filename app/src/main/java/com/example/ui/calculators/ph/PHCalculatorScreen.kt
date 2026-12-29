@@ -45,6 +45,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.ShareAction
 import com.example.ui.dashboard.LocalDashboardViewModel
 import com.example.ui.theme.OutlineColor
@@ -58,7 +64,10 @@ private val BrandBlue = Color(0xFF2563EB)
 @Composable
 fun PHCalculatorScreen(
     viewModel: PHViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
@@ -79,20 +88,41 @@ fun PHCalculatorScreen(
     val (classification, classColorLong) = PHCalculatorEngine.classifyAcidity(activePH, neutralPH)
     val classificationColor = Color(classColorLong)
 
+    val tapeOptions = remember(activePH, activePOH, activeHConc, activeOHConc, selectedTab) {
+        buildList {
+            if (activePH.isFinite()) add(TapeOutputOption("pH", "${selectedTab.title}: pH", activePH, "pH"))
+            if (activePOH.isFinite()) add(TapeOutputOption("pOH", "${selectedTab.title}: pOH", activePOH, "pOH"))
+            if (activeHConc.isFinite() && activeHConc > 0.0) add(TapeOutputOption("[H⁺]", "10^(-pH)", activeHConc, "M"))
+            if (activeOHConc.isFinite() && activeOHConc > 0.0) add(TapeOutputOption("[OH⁻]", "10^(-pOH)", activeOHConc, "M"))
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            "pH & Hydrogen Ion Calculator",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            "pH, pOH, [H⁺], [OH⁻] & Autoionization",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                "pH & [H⁺] Calculator",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                            Text(
+                                "pH, pOH, [H⁺], [OH⁻] & Autoionization",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis
+                            )
+                        }
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
                     }
                 },
                 navigationIcon = {
@@ -119,6 +149,18 @@ fun PHCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = selectedTab,
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Enter valid concentration or pH"
+                )
+            }
         }
     ) { padding ->
         LazyColumn(
@@ -128,6 +170,13 @@ fun PHCalculatorScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (importMode) {
+                item {
+                    SmartLabTapeModeBanner(
+                        hint = "Pick pH, pOH, [H⁺], or [OH⁻] below to return directly into Smart Lab Tape."
+                    )
+                }
+            }
             // Tab Selector
             item {
                 SingleChoiceSegmentedControl(

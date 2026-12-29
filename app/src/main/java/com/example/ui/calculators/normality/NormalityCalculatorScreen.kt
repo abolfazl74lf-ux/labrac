@@ -37,6 +37,13 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.testTag
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeImportResult
+import com.example.ui.calculators.labtape.formatTapePreviewValue
+import com.example.ui.calculators.labtape.resolveTapeUnit
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.ShareAction
 import com.example.ui.dashboard.LocalDashboardViewModel
 import com.example.ui.theme.OutlineColor
@@ -72,25 +79,47 @@ fun NormalityCalculatorScreen(
     var showReagentModal by remember { mutableStateOf(false) }
     var isBreakdownExpanded by remember { mutableStateOf(false) }
 
+    val (exportFormula, exportLabel) = viewModel.getExportFormula()
+    val exportUnit = remember(currentResult.primaryUnit, exportLabel) {
+        resolveTapeUnit(currentResult.primaryUnit.takeIf { it.isNotBlank() }, exportLabel)
+    }
+    val exportValue = remember(currentResult.primaryValue, currentResult.isValid) {
+        if (!currentResult.isValid) null
+        else currentResult.primaryValue.replace(",", "").trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+    }
+
     val sendToTapeAction: () -> Unit = {
-        val (formula, label) = viewModel.getExportFormula()
-        if (navController?.previousBackStackEntry != null) {
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedFormula", formula)
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedLabel", label)
-            navController.popBackStack()
-        } else if (onSendToTape != null) {
-            onSendToTape.invoke(label, formula)
-        }
+        returnTapeImportResult(
+            navController = navController,
+            onSendToTape = onSendToTape,
+            result = TapeImportResult(
+                label = exportLabel,
+                expression = exportFormula,
+                value = exportValue,
+                unit = exportUnit
+            )
+        )
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        if (importMode) "Normality (Tape Mode)" else "Normality Calculator",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Normality Calculator",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -109,22 +138,29 @@ fun NormalityCalculatorScreen(
                         }
                     }
                     ShareAction(text = shareSummary)
-
-                    // Send to Smart Lab Tape action
-                    if (importMode || onSendToTape != null) {
-                        IconButton(
-                            onClick = { sendToTapeAction() },
-                            modifier = Modifier.testTag(if (importMode) "action_return_to_tape" else "action_send_to_tape")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ReceiptLong,
-                                contentDescription = if (importMode) "Calculate & Return to Tape" else "Send to Tape",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                val targetName = exportLabel.substringBefore(" (")
+                val preview = if (exportValue != null) {
+                    "$targetName = ${formatTapePreviewValue(exportValue)} $exportUnit"
+                } else {
+                    "Enter valid reagent values"
+                }
+                val btnText = if (exportValue != null) {
+                    "Return $targetName (${formatTapePreviewValue(exportValue)} $exportUnit) to Tape"
+                } else {
+                    "Calculate & Return to Tape"
+                }
+                SmartLabTapeReturnBar(
+                    enabled = exportValue != null,
+                    previewText = preview,
+                    onReturn = sendToTapeAction,
+                    buttonText = btnText
+                )
+            }
         }
     ) { padding ->
         val modes = NormalityMode.values()
@@ -187,38 +223,9 @@ fun NormalityCalculatorScreen(
             ) {
                 if (importMode) {
                     item {
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("tape_import_mode_banner"),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(14.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ReceiptLong,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
-                                )
-                                Spacer(Modifier.width(12.dp))
-                                Column {
-                                    Text(
-                                        text = "Smart Lab Tape Mode",
-                                        fontWeight = FontWeight.Bold,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    )
-                                    Text(
-                                        text = "Configure parameters and click 'Calculate & Return to Tape'.",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                                    )
-                                }
-                            }
-                        }
+                        SmartLabTapeModeBanner(
+                            hint = "Calculate Normality, required mass, volume, or molarity conversion and return it directly to Smart Lab Tape."
+                        )
                     }
                 }
 
@@ -358,24 +365,7 @@ fun NormalityCalculatorScreen(
                 }
             }
 
-            if (importMode || onSendToTape != null) {
-                item {
-                    Button(
-                        onClick = { sendToTapeAction() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(if (importMode) "calculate_and_return_to_tape_button" else "button_send_to_tape"),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary
-                        )
-                    ) {
-                        Icon(Icons.Default.ReceiptLong, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (importMode) "Calculate & Return to Tape" else "Send Context to Smart Lab Tape")
-                    }
-                }
-            }
+
             }
         }
     }

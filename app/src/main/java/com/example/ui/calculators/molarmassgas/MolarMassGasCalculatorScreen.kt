@@ -20,12 +20,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeImportResult
+import com.example.ui.calculators.labtape.formatTapePreviewValue
+import com.example.ui.calculators.labtape.returnTapeImportResult
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MolarMassGasCalculatorScreen(
     viewModel: MolarMassGasViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val massInput by viewModel.massInput.collectAsStateWithLifecycle()
     val tempInput by viewModel.tempInput.collectAsStateWithLifecycle()
@@ -35,15 +45,33 @@ fun MolarMassGasCalculatorScreen(
     val volUnit by viewModel.volUnit.collectAsStateWithLifecycle()
     val result by viewModel.result.collectAsStateWithLifecycle()
 
-    
+    val numericMw = remember(result) {
+        Regex("""-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?""").find(result)?.value?.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }
+    }
+
     val dashboardViewModel = LocalDashboardViewModel.current
     val favorites by dashboardViewModel.favorites.collectAsStateWithLifecycle()
     val isFavorite = favorites.contains("molar_mass_gas")
-    
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Molar Mass of Gas (Ideal)") },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Molar Mass of Gas",
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -61,6 +89,26 @@ fun MolarMassGasCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                val preview = numericMw?.let { "Gas MW = ${formatTapePreviewValue(it)} g/mol" } ?: "Enter gas mass, T, P, and V"
+                val btnText = numericMw?.let { "Return MW (${formatTapePreviewValue(it)} g/mol) to Tape" } ?: "Calculate & Return to Tape"
+                SmartLabTapeReturnBar(
+                    enabled = numericMw != null,
+                    previewText = preview,
+                    buttonText = btnText,
+                    onReturn = {
+                        numericMw?.let { mw ->
+                            returnTapeImportResult(
+                                navController = navController,
+                                onSendToTape = onSendToTape,
+                                result = TapeImportResult("Gas Molar Mass (g/mol)", "mRT / (PV)", mw, "g/mol")
+                            )
+                        }
+                    }
+                )
+            }
         }
     ) { padding ->
         Column(
@@ -70,6 +118,11 @@ fun MolarMassGasCalculatorScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (importMode) {
+                SmartLabTapeModeBanner(
+                    hint = "Enter mass, temperature, pressure, and volume to return the ideal gas molar mass (g/mol) to Smart Lab Tape."
+                )
+            }
             OutlinedTextField(
                 value = massInput,
                 onValueChange = { viewModel.massInput.value = it },

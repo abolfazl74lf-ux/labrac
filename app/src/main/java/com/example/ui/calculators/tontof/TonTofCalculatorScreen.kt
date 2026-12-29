@@ -30,6 +30,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.ShareAction
 import com.example.ui.dashboard.LocalDashboardViewModel
 import com.example.ui.theme.OutlineColor
@@ -38,7 +44,10 @@ import com.example.ui.theme.OutlineColor
 @Composable
 fun TonTofCalculatorScreen(
     viewModel: TonTofViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val mode by viewModel.mode.collectAsStateWithLifecycle()
     val result by viewModel.result.collectAsStateWithLifecycle()
@@ -78,17 +87,41 @@ fun TonTofCalculatorScreen(
     val favorites by dashboardViewModel.favorites.collectAsStateWithLifecycle()
     val isFavorite = favorites.contains("/reactions/ton-tof") || favorites.contains("ton_tof")
 
+    val tapeOptions = remember(result, tofUnitPerHour) {
+        if (!result.isValid) emptyList()
+        else buildList {
+            if (result.ton.isFinite()) add(TapeOutputOption("TON", "Turnover Number", result.ton, "none"))
+            if (tofUnitPerHour && result.tofPerHour.isFinite()) {
+                add(TapeOutputOption("TOF", "TON / time (h)", result.tofPerHour, "h⁻¹"))
+            } else if (!tofUnitPerHour && result.tofPerSec.isFinite()) {
+                add(TapeOutputOption("TOF", "TON / time (s)", result.tofPerSec, "s⁻¹"))
+            }
+            if (result.catLoadingMolPct.isFinite()) {
+                add(TapeOutputOption("Loading", "Catalyst loading (mol%)", result.catLoadingMolPct, "%"))
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        "Catalyst TON & TOF",
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Catalyst TON & TOF",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(
@@ -133,6 +166,18 @@ fun TonTofCalculatorScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 )
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = mode to tofUnitPerHour,
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Enter valid substrate, catalyst, and time values"
+                )
+            }
         }
     ) { padding ->
         val scrollState = rememberScrollState()
@@ -145,6 +190,11 @@ fun TonTofCalculatorScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (importMode) {
+                SmartLabTapeModeBanner(
+                    hint = "Pick TON, TOF, or catalyst loading (%) below to return directly into Smart Lab Tape."
+                )
+            }
             // Hero Intro Header
             TonTofHeaderCard(onShowFormulas = { showFormulaSheet = true })
 

@@ -18,16 +18,20 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
@@ -39,7 +43,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.Biotech
-import androidx.compose.material.icons.filled.Build
 import androidx.compose.material.icons.filled.Calculate
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
@@ -48,17 +51,18 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Folder
-import androidx.compose.material.icons.filled.Grain
-import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Scale
 import androidx.compose.material.icons.filled.Science
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Transform
 import androidx.compose.material.icons.filled.WaterDrop
+import androidx.compose.material.icons.outlined.ErrorOutline
+import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
@@ -101,7 +105,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -112,22 +115,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.ui.theme.LocalIsDarkTheme
 import kotlinx.coroutines.launch
-
-// High-contrast Scientific Dark Theme Colors
-private val BgDark = Color(0xFF121820)
-private val SurfaceDark = Color(0xFF17202B)
-private val CardBgDark = Color(0xFF1E2632)
-private val CardBgActive = Color(0xFF253140)
-private val AccentCyan = Color(0xFF00D2D3)
-private val AccentCyanDim = Color(0x2A00D2D3)
-private val TextPrimary = Color(0xFFF8FAFC)
-private val TextSecondary = Color(0xFFCBD5E1)
-private val TextMuted = Color(0xFF8395A7)
-private val DangerColor = Color(0xFFFF6B6B)
-private val KeyOpBg = Color(0xFF1F2B3B)
-private val KeyFnBg = Color(0xFF192330)
-private val KeyNumBg = Color(0xFF222C3A)
 
 /**
  * Model representing standalone lab tools available in the bottom sheet.
@@ -142,8 +131,15 @@ data class StandaloneLabTool(
     val category: String = "Solutions"
 )
 
+val STANDALONE_LAB_TOOL_SECTIONS = listOf(
+    "Solutions & pH",
+    "Stoichiometry & Reactions",
+    "Physical Chemistry & Optics",
+    "Unit Conversion"
+)
+
 val STANDALONE_LAB_TOOLS = listOf(
-    // 1. Solutions (12 tools)
+    // 1. Solutions & pH (13 calculators)
     StandaloneLabTool(
         id = "molarity",
         title = "Molarity Calculator",
@@ -151,16 +147,16 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "molarity_calculator?importMode=true",
         icon = Icons.Default.Science,
         testTag = "tool_item_molarity",
-        category = "Solutions"
+        category = "Solutions & pH"
     ),
     StandaloneLabTool(
         id = "dilution",
         title = "Solution Dilution (C1V1 = C2V2)",
-        subtitle = "Concentration & volume serial/stock dilution",
+        subtitle = "Concentration & volume stock dilution",
         route = "solution_dilution?importMode=true",
         icon = Icons.Default.WaterDrop,
         testTag = "tool_item_dilution",
-        category = "Solutions"
+        category = "Solutions & pH"
     ),
     StandaloneLabTool(
         id = "species_conc",
@@ -169,7 +165,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "species_concentration?importMode=true",
         icon = Icons.Default.Biotech,
         testTag = "tool_item_species_conc",
-        category = "Solutions"
+        category = "Solutions & pH"
     ),
     StandaloneLabTool(
         id = "normality",
@@ -178,7 +174,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "normality?importMode=true",
         icon = Icons.Default.Scale,
         testTag = "tool_item_normality",
-        category = "Solutions"
+        category = "Solutions & pH"
     ),
     StandaloneLabTool(
         id = "concentration",
@@ -187,162 +183,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "concentration?importMode=true",
         icon = Icons.Default.Transform,
         testTag = "tool_item_concentration",
-        category = "Solutions"
-    ),
-    StandaloneLabTool(
-        id = "buffer_ph",
-        title = "Buffer pH Calculator",
-        subtitle = "Henderson-Hasselbalch buffer calculations",
-        route = "buffer_ph?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_buffer_ph",
-        category = "Solutions"
-    ),
-    StandaloneLabTool(
-        id = "molality",
-        title = "Molality Calculator",
-        subtitle = "Moles of solute per kilogram solvent",
-        route = "molality?importMode=true",
-        icon = Icons.Default.Scale,
-        testTag = "tool_item_molality",
-        category = "Solutions"
-    ),
-    StandaloneLabTool(
-        id = "salt_dissolution",
-        title = "Salt Formation & Dissolution",
-        subtitle = "Calculate stoichiometric base for acid neutralization & final salt concentration",
-        route = "salt_dissolution?importMode=true",
-        icon = com.example.ui.dashboard.SaltFormationDissolutionVectorIcon,
-        testTag = "tool_item_salt_dissolution",
-        category = "Solutions"
-    ),
-    StandaloneLabTool(
-        id = "solubility_predictor",
-        title = "Solubility Predictor",
-        subtitle = "Predict salt solubility and view precipitation rules",
-        route = "solubility_predictor?importMode=true",
-        icon = com.example.ui.dashboard.SolubilityPredictorVectorIcon,
-        testTag = "tool_item_solubility_predictor",
-        category = "Solutions"
-    ),
-    StandaloneLabTool(
-        id = "target_ph_adjuster",
-        title = "Target pH Adjuster",
-        subtitle = "Calculate stock volume to reach target pH",
-        route = "target_ph_adjuster?importMode=true",
-        icon = Icons.Default.Colorize,
-        testTag = "tool_item_target_ph_adjuster",
-        category = "Solutions"
-    ),
-    StandaloneLabTool(
-        id = "ph_h_ion",
-        title = "pH & H+ Ion Concentration",
-        subtitle = "pH, pOH, [H+], and [OH-] calculations",
-        route = "ph_h_ion?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_ph_h_ion",
-        category = "Solutions"
-    ),
-    StandaloneLabTool(
-        id = "pka",
-        title = "pKa Calculator",
-        subtitle = "Acid dissociation constants Ka and pKa",
-        route = "pka?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_pka",
-        category = "Spectroscopy"
-    ),
-    StandaloneLabTool(
-        id = "serial_dilution",
-        title = "Serial Dilution Calculator",
-        subtitle = "Geometric series & microplate dilution",
-        route = "serial_dilution?importMode=true",
-        icon = Icons.Default.Transform,
-        testTag = "tool_item_serial_dilution",
-        category = "Solutions"
-    ),
-
-    // 2. Reactions (10 tools)
-    StandaloneLabTool(
-        id = "universal_stoichiometry",
-        title = "Universal Stoichiometry",
-        subtitle = "Grams, moles, atoms stoichiometric conversion",
-        route = "universal_stoichiometry?importMode=true",
-        icon = Icons.Default.AutoMode,
-        testTag = "tool_item_stoichiometry",
-        category = "Reactions"
-    ),
-    StandaloneLabTool(
-        id = "molar_mass",
-        title = "Molar Mass Calculator",
-        subtitle = "Formula weight & elemental breakdown",
-        route = "molar_mass?importMode=true",
-        icon = Icons.Default.Calculate,
-        testTag = "tool_item_molar_mass",
-        category = "Reactions"
-    ),
-    StandaloneLabTool(
-        id = "titration",
-        title = "Titration Calculator",
-        subtitle = "Equivalence point & neutralization volume",
-        route = "titration?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_titration",
-        category = "Reactions"
-    ),
-    StandaloneLabTool(
-        id = "percent_yield",
-        title = "Percent Yield Calculator",
-        subtitle = "Theoretical yield & limiting reactant",
-        route = "percent_yield?importMode=true",
-        icon = Icons.Default.Scale,
-        testTag = "tool_item_percent_yield",
-        category = "Reactions"
-    ),
-    StandaloneLabTool(
-        id = "chemical_equation_balancer",
-        title = "Equation Balancer",
-        subtitle = "Balance stoichiometric coefficients",
-        route = "chemical_equation_balancer?importMode=true",
-        icon = Icons.Default.AutoMode,
-        testTag = "tool_item_chemical_equation_balancer",
-        category = "Reactions"
-    ),
-    StandaloneLabTool(
-        id = "molar_mass_gas",
-        title = "Molar Mass of Gas",
-        subtitle = "Ideal gas law PV=nRT density and MW",
-        route = "molar_mass_gas?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_molar_mass_gas",
-        category = "Reactions"
-    ),
-    StandaloneLabTool(
-        id = "atom_economy",
-        title = "Atom Economy Calculator",
-        subtitle = "Green chemistry atom utilization metric",
-        route = "atom_economy?importMode=true",
-        icon = Icons.Default.AutoMode,
-        testTag = "tool_item_atom_economy",
-        category = "Reactions"
-    ),
-    StandaloneLabTool(
-        id = "ton_tof",
-        title = "Catalyst TON & TOF",
-        subtitle = "Turnover number and frequency",
-        route = "ton_tof?importMode=true",
-        icon = Icons.Default.AutoMode,
-        testTag = "tool_item_ton_tof",
-        category = "Reactions"
-    ),
-    StandaloneLabTool(
-        id = "limiting_reactant",
-        title = "Limiting Reactant Finder",
-        subtitle = "Identify excess and limiting reagents",
-        route = "percent_yield?importMode=true",
-        icon = Icons.Default.Scale,
-        testTag = "tool_item_limiting_reactant",
-        category = "Reactions"
+        category = "Solutions & pH"
     ),
     StandaloneLabTool(
         id = "ppm_molarity",
@@ -351,18 +192,155 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "ppm_molarity?importMode=true",
         icon = Icons.Default.Transform,
         testTag = "tool_item_ppm_molarity",
-        category = "Reactions"
+        category = "Solutions & pH"
+    ),
+    StandaloneLabTool(
+        id = "molality",
+        title = "Molality Calculator",
+        subtitle = "Moles of solute per kilogram solvent",
+        route = "molality?importMode=true",
+        icon = Icons.Default.Scale,
+        testTag = "tool_item_molality",
+        category = "Solutions & pH"
+    ),
+    StandaloneLabTool(
+        id = "buffer_ph",
+        title = "Buffer pH Calculator",
+        subtitle = "Henderson-Hasselbalch buffer calculations",
+        route = "buffer_ph?importMode=true",
+        icon = Icons.Default.Science,
+        testTag = "tool_item_buffer_ph",
+        category = "Solutions & pH"
+    ),
+    StandaloneLabTool(
+        id = "target_ph_adjuster",
+        title = "Target pH Adjuster",
+        subtitle = "Calculate stock volume to reach target pH",
+        route = "target_ph_adjuster?importMode=true",
+        icon = Icons.Default.Colorize,
+        testTag = "tool_item_target_ph_adjuster",
+        category = "Solutions & pH"
+    ),
+    StandaloneLabTool(
+        id = "ph_h_ion",
+        title = "pH & H+ Ion Concentration",
+        subtitle = "pH, pOH, [H+], and [OH-] calculations",
+        route = "ph_h_ion?importMode=true",
+        icon = Icons.Default.Science,
+        testTag = "tool_item_ph_h_ion",
+        category = "Solutions & pH"
+    ),
+    StandaloneLabTool(
+        id = "pka",
+        title = "pKa Calculator",
+        subtitle = "Acid dissociation constants Ka and pKa",
+        route = "pka?importMode=true",
+        icon = Icons.Default.Science,
+        testTag = "tool_item_pka",
+        category = "Solutions & pH"
+    ),
+    StandaloneLabTool(
+        id = "serial_dilution",
+        title = "Serial Dilution Calculator",
+        subtitle = "Geometric series & microplate dilution",
+        route = "serial_dilution?importMode=true",
+        icon = Icons.Default.Transform,
+        testTag = "tool_item_serial_dilution",
+        category = "Solutions & pH"
+    ),
+    StandaloneLabTool(
+        id = "salt_dissolution",
+        title = "Salt Formation & Dissolution",
+        subtitle = "Stoichiometric neutralization & final salt concentration",
+        route = "salt_dissolution?importMode=true",
+        icon = com.example.ui.dashboard.SaltFormationDissolutionVectorIcon,
+        testTag = "tool_item_salt_dissolution",
+        category = "Solutions & pH"
     ),
 
-    // 3. Physical Chemistry (8 tools)
+    // 2. Stoichiometry & Reactions (8 calculators)
     StandaloneLabTool(
-        id = "chemical_kinetics",
-        title = "Chemical Kinetics",
-        subtitle = "Arrhenius equation, rate laws & half-life",
-        route = "chemical_kinetics?importMode=true",
+        id = "molar_mass",
+        title = "Molar Mass Calculator",
+        subtitle = "Formula weight & elemental breakdown",
+        route = "molar_mass?importMode=true",
+        icon = Icons.Default.Calculate,
+        testTag = "tool_item_molar_mass",
+        category = "Stoichiometry & Reactions"
+    ),
+    StandaloneLabTool(
+        id = "universal_stoichiometry",
+        title = "Universal Stoichiometry",
+        subtitle = "Grams, moles, atoms stoichiometric conversion",
+        route = "universal_stoichiometry?importMode=true",
         icon = Icons.Default.AutoMode,
-        testTag = "tool_item_chemical_kinetics",
-        category = "Physical"
+        testTag = "tool_item_stoichiometry",
+        category = "Stoichiometry & Reactions"
+    ),
+    StandaloneLabTool(
+        id = "titration",
+        title = "Titration Calculator",
+        subtitle = "Equivalence point & neutralization volume",
+        route = "titration?importMode=true",
+        icon = Icons.Default.Science,
+        testTag = "tool_item_titration",
+        category = "Stoichiometry & Reactions"
+    ),
+    StandaloneLabTool(
+        id = "percent_yield",
+        title = "Percent Yield Calculator",
+        subtitle = "Theoretical yield & percent recovery",
+        route = "percent_yield?importMode=true",
+        icon = Icons.Default.Scale,
+        testTag = "tool_item_percent_yield",
+        category = "Stoichiometry & Reactions"
+    ),
+    StandaloneLabTool(
+        id = "limiting_reactant",
+        title = "Limiting Reactant Finder",
+        subtitle = "Identify excess and limiting reagents",
+        route = "percent_yield?importMode=true",
+        icon = Icons.Default.Scale,
+        testTag = "tool_item_limiting_reactant",
+        category = "Stoichiometry & Reactions"
+    ),
+    StandaloneLabTool(
+        id = "molar_mass_gas",
+        title = "Molar Mass of Gas",
+        subtitle = "Ideal gas law PV = nRT density and MW",
+        route = "molar_mass_gas?importMode=true",
+        icon = Icons.Default.Science,
+        testTag = "tool_item_molar_mass_gas",
+        category = "Stoichiometry & Reactions"
+    ),
+    StandaloneLabTool(
+        id = "atom_economy",
+        title = "Atom Economy Calculator",
+        subtitle = "Green chemistry atom utilization metric",
+        route = "atom_economy?importMode=true",
+        icon = Icons.Default.AutoMode,
+        testTag = "tool_item_atom_economy",
+        category = "Stoichiometry & Reactions"
+    ),
+    StandaloneLabTool(
+        id = "ton_tof",
+        title = "Catalyst TON & TOF",
+        subtitle = "Turnover number and frequency",
+        route = "ton_tof?importMode=true",
+        icon = Icons.Default.AutoMode,
+        testTag = "tool_item_ton_tof",
+        category = "Stoichiometry & Reactions"
+    ),
+
+    // 3. Physical Chemistry & Optics (7 calculators)
+    StandaloneLabTool(
+        id = "beer_lambert",
+        title = "Beer-Lambert Law",
+        subtitle = "Absorbance, path length & molar extinction",
+        route = "beer_lambert?importMode=true",
+        icon = Icons.Default.Science,
+        testTag = "tool_item_beer_lambert",
+        category = "Physical Chemistry & Optics"
     ),
     StandaloneLabTool(
         id = "thermodynamics",
@@ -371,7 +349,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "thermodynamics?importMode=true",
         icon = Icons.Default.Science,
         testTag = "tool_item_thermodynamics",
-        category = "Physical"
+        category = "Physical Chemistry & Optics"
     ),
     StandaloneLabTool(
         id = "colligative_properties",
@@ -380,16 +358,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "colligative_properties?importMode=true",
         icon = Icons.Default.WaterDrop,
         testTag = "tool_item_colligative_properties",
-        category = "Physical"
-    ),
-    StandaloneLabTool(
-        id = "beer_lambert",
-        title = "Beer-Lambert Law",
-        subtitle = "Absorbance, path length & molar extinction",
-        route = "beer_lambert?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_beer_lambert",
-        category = "Physical"
+        category = "Physical Chemistry & Optics"
     ),
     StandaloneLabTool(
         id = "electrochemistry",
@@ -398,7 +367,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "electrochemistry?importMode=true",
         icon = Icons.Default.AutoMode,
         testTag = "tool_item_electrochemistry",
-        category = "Physical"
+        category = "Physical Chemistry & Optics"
     ),
     StandaloneLabTool(
         id = "real_gases",
@@ -407,16 +376,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "real_gases?importMode=true",
         icon = Icons.Default.Science,
         testTag = "tool_item_real_gases",
-        category = "Physical"
-    ),
-    StandaloneLabTool(
-        id = "osmotic_pressure",
-        title = "Osmotic Pressure Calculator",
-        subtitle = "van 't Hoff equation for solution pressure",
-        route = "colligative_properties?importMode=true",
-        icon = Icons.Default.WaterDrop,
-        testTag = "tool_item_osmotic_pressure",
-        category = "Physical"
+        category = "Physical Chemistry & Optics"
     ),
     StandaloneLabTool(
         id = "kinetics_arrhenius",
@@ -425,185 +385,19 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "chemical_kinetics?importMode=true",
         icon = Icons.Default.AutoMode,
         testTag = "tool_item_kinetics_arrhenius",
-        category = "Physical"
+        category = "Physical Chemistry & Optics"
+    ),
+    StandaloneLabTool(
+        id = "chemical_kinetics",
+        title = "Chemical Kinetics",
+        subtitle = "Arrhenius equation, rate laws & half-life",
+        route = "chemical_kinetics?importMode=true",
+        icon = Icons.Default.AutoMode,
+        testTag = "tool_item_chemical_kinetics",
+        category = "Physical Chemistry & Optics"
     ),
 
-    // 4. Spectroscopy & Analysis (11 tools)
-    StandaloneLabTool(
-        id = "tlc_analyzer",
-        title = "TLC Analyzer",
-        subtitle = "Thin-Layer Chromatography Rf, polarity ranking & reaction timeline",
-        route = "tlc_analyzer?importMode=true",
-        icon = Icons.Default.Biotech,
-        testTag = "tool_item_tlc_analyzer",
-        category = "Spectroscopy"
-    ),
-    StandaloneLabTool(
-        id = "nmr_analyzer",
-        title = "¹H-NMR Peak Analyzer",
-        subtitle = "Proton chemical shift & multiplet assignment",
-        route = "nmr_analyzer?importMode=true",
-        icon = Icons.Default.Biotech,
-        testTag = "tool_item_nmr_analyzer",
-        category = "Spectroscopy"
-    ),
-    StandaloneLabTool(
-        id = "carbon_nmr_analyzer",
-        title = "13C NMR Analyzer",
-        subtitle = "Carbon-13 chemical shift tables & DEPT",
-        route = "carbon_nmr_analyzer?importMode=true",
-        icon = Icons.Default.Biotech,
-        testTag = "tool_item_carbon_nmr_analyzer",
-        category = "Spectroscopy"
-    ),
-    StandaloneLabTool(
-        id = "heteroatom_nmr_analyzer",
-        title = "31P & 19F NMR Analyzer",
-        subtitle = "Heteroatom chemical shifts & coupling",
-        route = "heteroatom_nmr_analyzer?importMode=true",
-        icon = Icons.Default.Biotech,
-        testTag = "tool_item_heteroatom_nmr_analyzer",
-        category = "Spectroscopy"
-    ),
-    StandaloneLabTool(
-        id = "ir_lookup",
-        title = "FT-IR Spectrum Analyzer",
-        subtitle = "Vibrational functional group frequencies",
-        route = "ir_lookup?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_ir_lookup",
-        category = "Spectroscopy"
-    ),
-    StandaloneLabTool(
-        id = "raman_analyzer",
-        title = "Raman Peak Analyzer",
-        subtitle = "Raman vibrational shift database",
-        route = "raman_analyzer?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_raman_analyzer",
-        category = "Spectroscopy"
-    ),
-    StandaloneLabTool(
-        id = "structure_analyzer",
-        title = "ChemSketch Structure Analyzer",
-        subtitle = "2D molecule drawing, SMILES & PubChem lookup",
-        route = "structure_analyzer?importMode=true",
-        icon = Icons.Default.Edit,
-        testTag = "tool_item_structure_analyzer",
-        category = "Spectroscopy"
-    ),
-    StandaloneLabTool(
-        id = "eds_analyzer",
-        title = "EDS Peak Analyzer",
-        subtitle = "Energy-dispersive X-ray & overlap resolver",
-        route = "eds_analyzer?importMode=true",
-        icon = Icons.Default.Biotech,
-        testTag = "tool_item_eds_analyzer",
-        category = "Spectroscopy"
-    ),
-    StandaloneLabTool(
-        id = "solvent_miscibility",
-        title = "Solvent Miscibility & Polarity",
-        subtitle = "Dielectric constant & phase compatibility",
-        route = "solvent_miscibility?importMode=true",
-        icon = Icons.Default.WaterDrop,
-        testTag = "tool_item_solvent_miscibility",
-        category = "Spectroscopy"
-    ),
-    StandaloneLabTool(
-        id = "material_analysis",
-        title = "Material Characterization Recommender",
-        subtitle = "XRD, TEM, SEM, AFM, TGA selection guide",
-        route = "material_analysis?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_material_analysis",
-        category = "Spectroscopy"
-    ),
-    StandaloneLabTool(
-        id = "chemical_databases",
-        title = "Chemical Databases Hub",
-        subtitle = "PubChem, ChemSpider, NIST quick access",
-        route = "chemical_databases?importMode=true",
-        icon = Icons.Default.Folder,
-        testTag = "tool_item_chemical_databases",
-        category = "Spectroscopy"
-    ),
-
-    // 5. Safety (8 tools)
-    StandaloneLabTool(
-        id = "offline_sds",
-        title = "Offline SDS Library",
-        subtitle = "Safety Data Sheets & hazard statements",
-        route = "offline_sds?importMode=true",
-        icon = Icons.Default.Folder,
-        testTag = "tool_item_offline_sds",
-        category = "Safety"
-    ),
-    StandaloneLabTool(
-        id = "chemical_incompatibility",
-        title = "Chemical Incompatibility Matrix",
-        subtitle = "Hazardous mixing matrix & storage segregation",
-        route = "chemical_incompatibility?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_chemical_incompatibility",
-        category = "Safety"
-    ),
-    StandaloneLabTool(
-        id = "emergency_first_aid",
-        title = "Emergency First Aid Guide",
-        subtitle = "Chemical burns, splashes & eyewash steps",
-        route = "emergency_first_aid?importMode=true",
-        icon = Icons.Default.Biotech,
-        testTag = "tool_item_emergency_first_aid",
-        category = "Safety"
-    ),
-    StandaloneLabTool(
-        id = "nfpa_704",
-        title = "NFPA 704 Diamond Guide",
-        subtitle = "Health, flammability & instability codes",
-        route = "nfpa_704?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_nfpa_704",
-        category = "Safety"
-    ),
-    StandaloneLabTool(
-        id = "ghs_symbols",
-        title = "GHS Hazard Symbols",
-        subtitle = "Standard pictograms & risk phrases",
-        route = "ghs_symbols?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_ghs_symbols",
-        category = "Safety"
-    ),
-    StandaloneLabTool(
-        id = "labware_cleaning",
-        title = "Labware Cleaning Protocols",
-        subtitle = "Acid bath, base bath & piranha safety",
-        route = "labware_cleaning_guide?importMode=true",
-        icon = Icons.Default.Clear,
-        testTag = "tool_item_labware_cleaning",
-        category = "Safety"
-    ),
-    StandaloneLabTool(
-        id = "waste_disposal",
-        title = "Hazardous Waste Classification",
-        subtitle = "Aqueous, halogenated & heavy metal waste",
-        route = "chemical_incompatibility?importMode=true",
-        icon = Icons.Default.Delete,
-        testTag = "tool_item_waste_disposal",
-        category = "Safety"
-    ),
-    StandaloneLabTool(
-        id = "spill_neutralization",
-        title = "Chemical Spill Neutralization",
-        subtitle = "Neutralizing acid and base spills safely",
-        route = "emergency_first_aid?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_spill_neutralization",
-        category = "Safety"
-    ),
-
-    // 6. Hardware & Reference (9 tools)
+    // 4. Unit Conversion (1 calculator)
     StandaloneLabTool(
         id = "unit_converter",
         title = "Scientific Unit Converter",
@@ -611,144 +405,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "unit_converter?importMode=true",
         icon = Icons.Default.Transform,
         testTag = "tool_item_unit_converter",
-        category = "Hardware & Ref"
-    ),
-    StandaloneLabTool(
-        id = "periodic_table",
-        title = "Interactive Periodic Table",
-        subtitle = "Elements, electron configurations & weights",
-        route = "periodic_table?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_periodic_table",
-        category = "Hardware & Ref"
-    ),
-    StandaloneLabTool(
-        id = "lab_calc_sheet",
-        title = "Lab Calc Sheet",
-        subtitle = "Mini laboratory spreadsheet and CSV export",
-        route = "lab_calc_sheet?importMode=true",
-        icon = Icons.Default.Calculate,
-        testTag = "tool_item_lab_calc_sheet",
-        category = "Hardware & Ref"
-    ),
-    StandaloneLabTool(
-        id = "ph_strip_analyzer",
-        title = "4-Row pH Strip Analyzer",
-        subtitle = "Camera colorimetric pH estimation",
-        route = "ph_strip_analyzer?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_ph_strip_analyzer",
-        category = "Hardware & Ref"
-    ),
-    StandaloneLabTool(
-        id = "color_meter",
-        title = "Colorimeter & Color Extractor",
-        subtitle = "RGB, CIELAB & absorbance extraction",
-        route = "color_meter?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_color_meter",
-        category = "Hardware & Ref"
-    ),
-    StandaloneLabTool(
-        id = "color_difference",
-        title = "Color Difference (Delta E)",
-        subtitle = "CIELAB Delta E comparison for sample QC",
-        route = "color_difference?importMode=true",
-        icon = Icons.Default.Science,
-        testTag = "tool_item_color_difference",
-        category = "Hardware & Ref"
-    ),
-    StandaloneLabTool(
-        id = "calibration_curve",
-        title = "Calibration Curve Regression",
-        subtitle = "Linear regression slope, intercept & LOD/LOQ",
-        route = "calibration_curve?importMode=true",
-        icon = Icons.Default.Calculate,
-        testTag = "tool_item_calibration_curve",
-        category = "Hardware & Ref"
-    ),
-    StandaloneLabTool(
-        id = "stopwatch",
-        title = "Multi-Step Lab Stopwatch",
-        subtitle = "Precision reaction timing and lap recording",
-        route = "stopwatch?importMode=true",
-        icon = Icons.Default.History,
-        testTag = "tool_item_stopwatch",
-        category = "Hardware & Ref"
-    ),
-    StandaloneLabTool(
-        id = "multitimer",
-        title = "Lab Multi-Timer",
-        subtitle = "Simultaneous reaction and incubation alerts",
-        route = "multitimer?importMode=true",
-        icon = Icons.Default.History,
-        testTag = "tool_item_multitimer",
-        category = "Hardware & Ref"
-    ),
-
-    // 7. Research Tools (6 tools)
-    StandaloneLabTool(
-        id = "digital_ruler",
-        title = "Digital Ruler & Particle Size",
-        subtitle = "Physical screen caliper, TEM/SEM nanoparticle auto-measurement & CSV data export",
-        route = "digital_ruler?importMode=true",
-        icon = Icons.Default.Scale,
-        testTag = "tool_item_digital_ruler",
-        category = "Research Tools"
-    ),
-    StandaloneLabTool(
-        id = "nanoparticle_analyzer",
-        title = "TEM/SEM Nanoparticle Analyzer",
-        subtitle = "Cluster separation & size distribution CV",
-        route = "nanoparticle_analyzer?importMode=true",
-        icon = Icons.Default.Grain,
-        testTag = "tool_item_nanoparticle_analyzer",
-        category = "Research Tools"
-    ),
-    StandaloneLabTool(
-        id = "my_materials",
-        title = "My Materials Chemical Inventory",
-        subtitle = "Offline inventory with PubChem CAS auto-fill",
-        route = "my_materials?importMode=true",
-        icon = Icons.Default.Folder,
-        testTag = "tool_item_my_materials",
-        category = "Research Tools"
-    ),
-    StandaloneLabTool(
-        id = "notebook",
-        title = "Electronic Lab Notebook (ELN)",
-        subtitle = "Markdown records, observations & protocol logs",
-        route = "notebook?importMode=true",
-        icon = Icons.Default.Edit,
-        testTag = "tool_item_notebook",
-        category = "Research Tools"
-    ),
-    StandaloneLabTool(
-        id = "project_workflow",
-        title = "Project Workflow Mind Map",
-        subtitle = "Visual flowchart protocol milestones & canvas",
-        route = "project_workflow?importMode=true",
-        icon = Icons.Default.AutoMode,
-        testTag = "tool_item_project_workflow",
-        category = "Research Tools"
-    ),
-    StandaloneLabTool(
-        id = "scientific_reference_center",
-        title = "Scientific Reference Center",
-        subtitle = "PDF ingestion, DOI search & citation manager",
-        route = "scientific_reference_center?importMode=true",
-        icon = Icons.Default.Folder,
-        testTag = "tool_item_reference_center",
-        category = "Research Tools"
-    ),
-    StandaloneLabTool(
-        id = "chem_sketch",
-        title = "ChemSketch Studio",
-        subtitle = "92+ glassware, equipment & schematic canvas",
-        route = "chem_sketch?importMode=true",
-        icon = Icons.Default.Build,
-        testTag = "tool_item_chem_sketch",
-        category = "Reference"
+        category = "Unit Conversion"
     )
 )
 
@@ -842,33 +499,26 @@ fun SmartTapeCalculatorScreen(
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
-            .background(BgDark)
             .testTag("smart_tape_calculator_screen"),
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Smart Lab Tape",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = uiState.sessionTitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = AccentCyan,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
+                    Column {
+                        Text(
+                            text = "Smart Lab Tape",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = uiState.sessionTitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 },
                 navigationIcon = {
@@ -878,123 +528,181 @@ fun SmartTapeCalculatorScreen(
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back",
-                            tint = TextPrimary
+                            contentDescription = "Back"
                         )
                     }
                 },
                 actions = {
                     var showOverflowMenu by remember { mutableStateOf(false) }
 
-                    // 0. Saved Tapes Archive / History
-                    IconButton(
-                        onClick = { showSavedTapesSheet = true },
-                        modifier = Modifier.testTag("smart_tape_archive_button")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Folder,
-                            contentDescription = "Saved Tapes Archive",
-                            tint = AccentCyan
-                        )
-                    }
-
-                    // 1. Primary Action: Save Calculation Tape
-                    IconButton(
-                        onClick = { viewModel.promptSaveTape() },
-                        modifier = Modifier.testTag("smart_tape_save_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Save,
-                            contentDescription = "Save Calculations",
-                            tint = AccentCyan
-                        )
-                    }
-
-                    // 2. Primary Action: Share / Export Tape
-                    IconButton(
-                        onClick = { viewModel.openExportDialog() },
-                        modifier = Modifier.testTag("smart_tape_export_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = "Export Tape",
-                            tint = TextSecondary
-                        )
-                    }
-
-                    // 3. Overflow 3-dot Menu (DropdownMenu)
-                    Box {
+                        // 1. Audio Guide (?)
                         IconButton(
-                            onClick = { showOverflowMenu = true },
-                            modifier = Modifier.testTag("smart_tape_overflow_menu_button")
+                            onClick = {
+                                // TODO: Connect audio guide for Smart Lab Tape
+                            },
+                            modifier = Modifier.testTag("smart_tape_audio_guide_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.MoreVert,
-                                contentDescription = "More Options",
-                                tint = TextSecondary
+                                imageVector = Icons.Outlined.HelpOutline,
+                                contentDescription = "Audio Guide"
                             )
                         }
 
-                        DropdownMenu(
-                            expanded = showOverflowMenu,
-                            onDismissRequest = { showOverflowMenu = false },
-                            modifier = Modifier.background(SurfaceDark)
+                        // 2. Science Info (!)
+                        IconButton(
+                            onClick = {
+                                // TODO: Connect science info dialog/sheet for Smart Lab Tape
+                            },
+                            modifier = Modifier.testTag("smart_tape_science_info_button")
                         ) {
-                            // Edit Name
-                            DropdownMenuItem(
-                                text = { Text("Edit Title", color = TextPrimary) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Edit,
-                                        contentDescription = null,
-                                        tint = TextSecondary
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showTitleEditDialog = true
-                                },
-                                modifier = Modifier.testTag("smart_tape_edit_title_button")
+                            Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = "About Smart Lab Tape"
                             )
+                        }
 
-                            // Add Item / New Session
-                            DropdownMenuItem(
-                                text = { Text("New Session", color = TextPrimary) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = null,
-                                        tint = TextSecondary
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showNewSessionConfirmDialog = true
-                                },
-                                modifier = Modifier.testTag("smart_tape_new_session_button")
-                            )
+                        // 3. Overflow 3-dot Menu (DropdownMenu)
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.testTag("smart_tape_overflow_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "More Options"
+                                )
+                            }
 
-                            // Delete Tape / Clear All
-                            DropdownMenuItem(
-                                text = { Text("Clear All", color = DangerColor) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = null,
-                                        tint = DangerColor
-                                    )
-                                },
-                                onClick = {
-                                    showOverflowMenu = false
-                                    showClearConfirmDialog = true
-                                },
-                                modifier = Modifier.testTag("smart_tape_clear_all_button")
-                            )
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false },
+                                containerColor = MaterialTheme.colorScheme.surface
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Save Session", color = MaterialTheme.colorScheme.onSurface) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Save,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.promptSaveTape()
+                                    },
+                                    modifier = Modifier.testTag("smart_tape_save_button")
+                                )
+
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Saved Calculations Archive",
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Folder,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showSavedTapesSheet = true
+                                    },
+                                    modifier = Modifier.testTag("smart_tape_archive_button")
+                                )
+
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Share / Export Tape",
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Share,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        viewModel.openExportDialog()
+                                    },
+                                    modifier = Modifier.testTag("smart_tape_export_button")
+                                )
+
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                DropdownMenuItem(
+                                    text = { Text("Edit Title", color = MaterialTheme.colorScheme.onSurface) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Edit,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showTitleEditDialog = true
+                                    },
+                                    modifier = Modifier.testTag("smart_tape_edit_title_button")
+                                )
+
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            "Load Stoichiometry Template",
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showNewSessionConfirmDialog = true
+                                    },
+                                    modifier = Modifier.testTag("smart_tape_new_session_button")
+                                )
+
+                                DropdownMenuItem(
+                                    text = { Text("Clear All", color = MaterialTheme.colorScheme.error) },
+                                    leadingIcon = {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showClearConfirmDialog = true
+                                    },
+                                    modifier = Modifier.testTag("smart_tape_clear_all_button")
+                                )
+                            }
                         }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = SurfaceDark
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    titleContentColor = MaterialTheme.colorScheme.onSurface,
+                    navigationIconContentColor = MaterialTheme.colorScheme.onSurface,
+                    actionIconContentColor = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             )
         }
@@ -1003,7 +711,7 @@ fun SmartTapeCalculatorScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
-                .background(BgDark)
+                .background(MaterialTheme.colorScheme.background)
         ) {
             // Receipt Tape (Scrollable list of calculation steps)
             Box(
@@ -1069,10 +777,10 @@ fun SmartTapeCalculatorScreen(
     if (showToolsBottomSheet) {
         ModalBottomSheet(
             onDismissRequest = { showToolsBottomSheet = false },
-            containerColor = SurfaceDark,
-            tonalElevation = 16.dp,
+            containerColor = MaterialTheme.colorScheme.surface,
+            tonalElevation = 6.dp,
             dragHandle = {
-                BottomSheetDefaults.DragHandle(color = TextSecondary.copy(alpha = 0.5f))
+                BottomSheetDefaults.DragHandle(color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
             }
         ) {
             LabToolsBottomSheetContent(
@@ -1120,12 +828,18 @@ fun SmartTapeCalculatorScreen(
         var tapeTitleInput by remember(uiState.sessionTitle) { mutableStateOf(uiState.sessionTitle) }
         AlertDialog(
             onDismissRequest = { viewModel.dismissSavePrompt() },
-            title = { Text("Save Calculation Tape", color = TextPrimary, fontWeight = FontWeight.Bold) },
+            title = {
+                Text(
+                    "Save Calculation Tape",
+                    color = MaterialTheme.colorScheme.onSurface,
+                    fontWeight = FontWeight.Bold
+                )
+            },
             text = {
                 Column {
                     Text(
                         text = "Enter a title for this calculation session to save it to your lab archive:",
-                        color = TextSecondary,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         style = MaterialTheme.typography.bodySmall
                     )
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1135,12 +849,14 @@ fun SmartTapeCalculatorScreen(
                         singleLine = true,
                         label = { Text("Calculation Session Title") },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary,
-                            focusedBorderColor = AccentCyan,
-                            unfocusedBorderColor = TextSecondary.copy(alpha = 0.5f)
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
                         ),
-                        modifier = Modifier.fillMaxWidth().testTag("save_tape_title_input")
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("save_tape_title_input")
                     )
                 }
             },
@@ -1149,18 +865,21 @@ fun SmartTapeCalculatorScreen(
                     onClick = {
                         viewModel.saveCurrentTape(tapeTitleInput)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
                     modifier = Modifier.testTag("save_tape_confirm_button")
                 ) {
-                    Text("Save to Archive", color = BgDark, fontWeight = FontWeight.Bold)
+                    Text("Save to Archive", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.dismissSavePrompt() }) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
-            containerColor = SurfaceDark
+            containerColor = MaterialTheme.colorScheme.surface
         )
     }
 
@@ -1169,7 +888,7 @@ fun SmartTapeCalculatorScreen(
         var tempTitle by remember { mutableStateOf(uiState.sessionTitle) }
         AlertDialog(
             onDismissRequest = { showTitleEditDialog = false },
-            title = { Text("Experiment Title", color = TextPrimary) },
+            title = { Text("Experiment Title", color = MaterialTheme.colorScheme.onSurface) },
             text = {
                 OutlinedTextField(
                     value = tempTitle,
@@ -1177,9 +896,10 @@ fun SmartTapeCalculatorScreen(
                     singleLine = true,
                     label = { Text("Experiment title or note") },
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary,
-                        focusedBorderColor = AccentCyan
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
                     )
                 )
             },
@@ -1189,17 +909,20 @@ fun SmartTapeCalculatorScreen(
                         viewModel.setSessionTitle(tempTitle)
                         showTitleEditDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
-                    Text("Save", color = BgDark, fontWeight = FontWeight.Bold)
+                    Text("Save", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showTitleEditDialog = false }) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
-            containerColor = SurfaceDark
+            containerColor = MaterialTheme.colorScheme.surface
         )
     }
 
@@ -1210,7 +933,12 @@ fun SmartTapeCalculatorScreen(
             var stepTitleText by remember { mutableStateOf(step.title) }
             AlertDialog(
                 onDismissRequest = { stepTitleEditingIndex = null },
-                title = { Text("Title for Step ${step.variableName}", color = TextPrimary) },
+                title = {
+                    Text(
+                        "Title for Step ${step.variableName}",
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                },
                 text = {
                     OutlinedTextField(
                         value = stepTitleText,
@@ -1218,9 +946,10 @@ fun SmartTapeCalculatorScreen(
                         singleLine = true,
                         label = { Text("Step description (e.g. Molar Mass)") },
                         colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = TextPrimary,
-                            unfocusedTextColor = TextPrimary,
-                            focusedBorderColor = AccentCyan
+                            focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
                         )
                     )
                 },
@@ -1230,17 +959,20 @@ fun SmartTapeCalculatorScreen(
                             viewModel.updateStepTitle(editIdx, stepTitleText)
                             stepTitleEditingIndex = null
                         },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
                     ) {
-                        Text("Apply", color = BgDark, fontWeight = FontWeight.Bold)
+                        Text("Apply", fontWeight = FontWeight.Bold)
                     }
                 },
                 dismissButton = {
                     TextButton(onClick = { stepTitleEditingIndex = null }) {
-                        Text("Cancel", color = TextSecondary)
+                        Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 },
-                containerColor = SurfaceDark
+                containerColor = MaterialTheme.colorScheme.surface
             )
         }
     }
@@ -1249,25 +981,33 @@ fun SmartTapeCalculatorScreen(
     if (showClearConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showClearConfirmDialog = false },
-            title = { Text("Clear Calculation Tape", color = TextPrimary) },
-            text = { Text("All current calculation steps will be cleared. Are you sure?", color = TextSecondary) },
+            title = { Text("Clear Calculation Tape", color = MaterialTheme.colorScheme.onSurface) },
+            text = {
+                Text(
+                    "All current calculation steps will be cleared. Are you sure?",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
                         viewModel.clearAll()
                         showClearConfirmDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = DangerColor)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    )
                 ) {
-                    Text("Clear All", color = Color.White)
+                    Text("Clear All", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showClearConfirmDialog = false }) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
-            containerColor = SurfaceDark
+            containerColor = MaterialTheme.colorScheme.surface
         )
     }
 
@@ -1275,25 +1015,33 @@ fun SmartTapeCalculatorScreen(
     if (showNewSessionConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showNewSessionConfirmDialog = false },
-            title = { Text("New Laboratory Session", color = TextPrimary) },
-            text = { Text("Start a fresh calculation session?", color = TextSecondary) },
+            title = { Text("New Laboratory Session", color = MaterialTheme.colorScheme.onSurface) },
+            text = {
+                Text(
+                    "Start a fresh calculation session with the stoichiometry template?",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
             confirmButton = {
                 Button(
                     onClick = {
                         viewModel.newSession()
                         showNewSessionConfirmDialog = false
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
-                    Text("Start New Session", color = BgDark, fontWeight = FontWeight.Bold)
+                    Text("Start New Session", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { showNewSessionConfirmDialog = false }) {
-                    Text("Cancel", color = TextSecondary)
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             },
-            containerColor = SurfaceDark
+            containerColor = MaterialTheme.colorScheme.surface
         )
     }
 
@@ -1334,19 +1082,27 @@ private fun TapeStepCard(
             .clip(RoundedCornerShape(12.dp))
             .border(
                 width = if (isSelected) 2.dp else 1.dp,
-                color = if (isSelected) AccentCyan else Color(0x22FFFFFF),
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.outlineVariant
+                },
                 shape = RoundedCornerShape(12.dp)
             )
             .clickable { onCardClick() }
             .testTag("tape_step_card_${step.variableName}"),
         colors = CardDefaults.cardColors(
-            containerColor = if (isSelected) CardBgActive else CardBgDark
+            containerColor = if (isSelected) {
+                MaterialTheme.colorScheme.surfaceContainer
+            } else {
+                MaterialTheme.colorScheme.surfaceContainerLow
+            }
         )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp)
+                .padding(start = 14.dp, top = 8.dp, bottom = 14.dp, end = 6.dp)
         ) {
             // Header Row: Variable badge, Title, Unit badge, Active indicator, Delete
             Row(
@@ -1357,7 +1113,13 @@ private fun TapeStepCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (isSelected) AccentCyan else Color(0x3300D2D3))
+                        .background(
+                            if (isSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer
+                            }
+                        )
                         .clickable { onVariableBadgeClick() }
                         .padding(horizontal = 8.dp, vertical = 3.dp),
                     contentAlignment = Alignment.Center
@@ -1365,7 +1127,11 @@ private fun TapeStepCard(
                     Text(
                         text = step.variableName,
                         fontWeight = FontWeight.Bold,
-                        color = if (isSelected) BgDark else AccentCyan,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        },
                         fontSize = 12.sp
                     )
                 }
@@ -1377,16 +1143,19 @@ private fun TapeStepCard(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(Color(0xFFFECA57).copy(alpha = 0.2f))
-                            .border(1.dp, Color(0xFFFECA57), RoundedCornerShape(4.dp))
+                            .background(MaterialTheme.colorScheme.tertiaryContainer)
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.tertiary,
+                                RoundedCornerShape(4.dp)
+                            )
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
                             text = "LIVE EDITING",
-                            color = Color(0xFFFECA57),
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            fontWeight = FontWeight.Bold
                         )
                     }
                     Spacer(modifier = Modifier.width(8.dp))
@@ -1402,7 +1171,11 @@ private fun TapeStepCard(
                     text = titleText,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (step.title.isNotEmpty()) TextPrimary else TextMuted,
+                    color = if (step.title.isNotEmpty()) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
@@ -1414,37 +1187,33 @@ private fun TapeStepCard(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color(0x1A00D2D3))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
                         .clickable { onUnitClick() }
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
                     Text(
                         text = if (step.unit != "none") step.unit else "No unit",
-                        color = AccentCyan,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Medium
                     )
                 }
 
-                Spacer(modifier = Modifier.width(6.dp))
-
-                // Delete button
+                // Delete button (full 48.dp touch target)
                 IconButton(
                     onClick = onDeleteClick,
-                    modifier = Modifier
-                        .size(28.dp)
-                        .testTag("delete_step_${step.variableName}")
+                    modifier = Modifier.testTag("delete_step_${step.variableName}")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
                         contentDescription = "Delete Step",
-                        tint = TextMuted,
-                        modifier = Modifier.size(16.dp)
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             // Expression line: LIVE in-place editing display with no line limits and natural wrapping
             val expressionDisplay = if (step.expression.isNotEmpty()) {
@@ -1458,14 +1227,14 @@ private fun TapeStepCard(
             Text(
                 text = expressionDisplay,
                 style = MaterialTheme.typography.bodyLarge.copy(
-                    fontFamily = FontFamily.Monospace,
                     fontWeight = if (isSelected) FontWeight.Medium else FontWeight.Normal,
                     fontSize = 15.sp,
                     lineHeight = 22.sp,
+                    fontFeatureSettings = "tnum",
                     color = when {
-                        step.expression.isEmpty() -> TextMuted
-                        isSelected -> Color(0xFFE2E8F0)
-                        else -> TextSecondary
+                        step.expression.isEmpty() -> MaterialTheme.colorScheme.onSurfaceVariant
+                        isSelected -> MaterialTheme.colorScheme.onSurface
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                 ),
                 maxLines = Int.MAX_VALUE,
@@ -1473,6 +1242,7 @@ private fun TapeStepCard(
                 overflow = TextOverflow.Clip,
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(end = 8.dp)
                     .testTag("tape_step_expression_${step.variableName}")
             )
 
@@ -1480,14 +1250,16 @@ private fun TapeStepCard(
 
             // Result line: Real-time evaluated result displayed dynamically inside the active card
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(end = 8.dp),
                 horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.Bottom
             ) {
                 Text(
                     text = "=",
                     style = MaterialTheme.typography.titleLarge,
-                    color = AccentCyan,
+                    color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.Light,
                     modifier = Modifier.padding(end = 6.dp)
                 )
@@ -1506,8 +1278,12 @@ private fun TapeStepCard(
                         text = displayResult,
                         style = MaterialTheme.typography.titleLarge.copy(
                             fontWeight = FontWeight.Bold,
-                            color = if (displayResult == "...") TextMuted else TextPrimary,
-                            fontFamily = FontFamily.Monospace
+                            fontFeatureSettings = "tnum",
+                            color = if (displayResult == "...") {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
                         ),
                         modifier = Modifier.testTag("tape_step_result_${step.variableName}")
                     )
@@ -1515,7 +1291,7 @@ private fun TapeStepCard(
                         Text(
                             text = " ${step.unit}",
                             style = MaterialTheme.typography.bodyMedium,
-                            color = AccentCyan,
+                            color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.padding(start = 4.dp, bottom = 2.dp)
                         )
                     }
@@ -1523,7 +1299,11 @@ private fun TapeStepCard(
                     Text(
                         text = if (isSelected) "..." else (step.errorMessage ?: "Calculation Error"),
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (isSelected) TextMuted else DangerColor,
+                        color = if (isSelected) {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        } else {
+                            MaterialTheme.colorScheme.error
+                        },
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.testTag("tape_step_error_${step.variableName}")
                     )
@@ -1551,19 +1331,28 @@ private fun BottomDockedKeypadPanel(
     onAnsClick: () -> Unit,
     onCancelEdit: () -> Unit
 ) {
+    val isDark = LocalIsDarkTheme.current
+    val colorScheme = MaterialTheme.colorScheme
+    val keyNumBg = if (isDark) colorScheme.surfaceContainerHigh else colorScheme.surface
+    val keyNumBorder = BorderStroke(0.75.dp, colorScheme.outlineVariant)
+    val keyOpBg = colorScheme.secondaryContainer
+    val keyFnBg = colorScheme.surfaceContainerHighest
+    val keyAccentText = colorScheme.primary
+    val keySecondaryText = colorScheme.onSecondaryContainer
+
     Surface(
         modifier = Modifier.fillMaxWidth(),
-        color = SurfaceDark,
-        tonalElevation = 8.dp
+        color = colorScheme.surfaceContainerLow,
+        tonalElevation = 2.dp
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(color = Color(0x1FFFFFFF), thickness = 1.dp)
+            HorizontalDivider(color = colorScheme.outlineVariant, thickness = 1.dp)
 
             // Simplified Indicator & Action Bar (Formula text display removed; handled in-place in active card)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val isEditing = uiState.activeStepId != null || uiState.activeStepIndex != null
@@ -1573,10 +1362,10 @@ private fun BottomDockedKeypadPanel(
                 // Simplified Indicator: Tag saying "Editing R1" (or "Editing R{n}" / "New Step R{n}")
                 Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = if (isEditing) Color(0xFFFECA57).copy(alpha = 0.2f) else AccentCyanDim,
+                    color = if (isEditing) colorScheme.tertiaryContainer else colorScheme.primaryContainer,
                     border = BorderStroke(
                         width = 1.dp,
-                        color = if (isEditing) Color(0xFFFECA57) else AccentCyan.copy(alpha = 0.5f)
+                        color = if (isEditing) colorScheme.tertiary else colorScheme.primary.copy(alpha = 0.5f)
                     ),
                     modifier = Modifier.testTag("tape_editing_indicator_tag")
                 ) {
@@ -1588,7 +1377,7 @@ private fun BottomDockedKeypadPanel(
                             modifier = Modifier
                                 .size(6.dp)
                                 .clip(CircleShape)
-                                .background(if (isEditing) Color(0xFFFECA57) else AccentCyan)
+                                .background(if (isEditing) colorScheme.tertiary else colorScheme.primary)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         val indicatorLabel = if (activeStep != null) {
@@ -1598,27 +1387,23 @@ private fun BottomDockedKeypadPanel(
                         }
                         Text(
                             text = indicatorLabel,
-                            color = if (isEditing) Color(0xFFFECA57) else AccentCyan,
+                            color = if (isEditing) colorScheme.onTertiaryContainer else colorScheme.onPrimaryContainer,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            fontFamily = FontFamily.Monospace
+                            fontSize = 12.sp
                         )
                     }
                 }
 
                 if (isEditing) {
-                    Spacer(modifier = Modifier.width(4.dp))
                     IconButton(
                         onClick = onCancelEdit,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("cancel_edit_indicator_button")
+                        modifier = Modifier.testTag("cancel_edit_indicator_button")
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "Cancel Editing",
-                            tint = TextMuted,
-                            modifier = Modifier.size(16.dp)
+                            tint = colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -1628,32 +1413,30 @@ private fun BottomDockedKeypadPanel(
                 // Dedicated Tools Button (Flask icon)
                 IconButton(
                     onClick = onOpenTools,
-                    modifier = Modifier
-                        .size(36.dp)
-                        .testTag("smart_tape_tools_icon_button")
+                    modifier = Modifier.testTag("smart_tape_tools_icon_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Science,
                         contentDescription = "Open Standalone Tools",
-                        tint = AccentCyan,
+                        tint = colorScheme.primary,
                         modifier = Modifier.size(20.dp)
                     )
                 }
 
-                Spacer(modifier = Modifier.width(4.dp))
-
                 // Toggle keypad button
                 IconButton(
                     onClick = onToggleKeypad,
-                    modifier = Modifier
-                        .size(32.dp)
-                        .testTag("toggle_keypad_button")
+                    modifier = Modifier.testTag("toggle_keypad_button")
                 ) {
                     Icon(
-                        imageVector = if (uiState.isKeypadExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                        imageVector = if (uiState.isKeypadExpanded) {
+                            Icons.Default.KeyboardArrowDown
+                        } else {
+                            Icons.Default.KeyboardArrowUp
+                        },
                         contentDescription = "Toggle Keypad",
-                        tint = TextSecondary,
-                        modifier = Modifier.size(20.dp)
+                        tint = colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -1678,29 +1461,32 @@ private fun BottomDockedKeypadPanel(
                         KeypadButton(
                             text = "Unit",
                             subText = uiState.activeUnit.take(4),
-                            bg = KeyFnBg,
+                            bg = keyFnBg,
+                            textColor = colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
                             onClick = onUnitPickerClick
                         )
                         KeypadButton(
                             text = "Const",
                             subText = "Values",
-                            bg = KeyFnBg,
+                            bg = keyFnBg,
+                            textColor = colorScheme.onSurface,
                             modifier = Modifier.weight(1f),
                             onClick = onConstantsPickerClick
                         )
                         KeypadButton(
                             text = "C",
                             subText = "Clear",
-                            bg = Color(0xFF3B252C),
-                            textColor = DangerColor,
+                            bg = colorScheme.errorContainer,
+                            textColor = colorScheme.onErrorContainer,
+                            subTextColor = colorScheme.onErrorContainer.copy(alpha = 0.8f),
                             modifier = Modifier.weight(1f),
                             onClick = onClearClick
                         )
                         KeypadButton(
                             text = "⌫",
-                            bg = KeyOpBg,
-                            textColor = AccentCyan,
+                            bg = keyOpBg,
+                            textColor = keyAccentText,
                             modifier = Modifier.weight(1f),
                             onClick = onBackspaceClick
                         )
@@ -1711,11 +1497,11 @@ private fun BottomDockedKeypadPanel(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        KeypadButton(text = "(", bg = KeyOpBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("(") })
-                        KeypadButton(text = ")", bg = KeyOpBg, modifier = Modifier.weight(1f), onClick = { onTokenClick(")") })
-                        KeypadButton(text = "^", bg = KeyOpBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("^") })
-                        KeypadButton(text = "√", bg = KeyOpBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("sqrt(") })
-                        KeypadButton(text = "÷", bg = KeyOpBg, textColor = AccentCyan, modifier = Modifier.weight(1f), onClick = { onTokenClick(" / ") })
+                        KeypadButton(text = "(", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("(") })
+                        KeypadButton(text = ")", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick(")") })
+                        KeypadButton(text = "^", bg = keyOpBg, textColor = keySecondaryText, modifier = Modifier.weight(1f), onClick = { onTokenClick("^") })
+                        KeypadButton(text = "√", bg = keyOpBg, textColor = keySecondaryText, modifier = Modifier.weight(1f), onClick = { onTokenClick("sqrt(") })
+                        KeypadButton(text = "÷", bg = keyOpBg, textColor = keyAccentText, modifier = Modifier.weight(1f), onClick = { onTokenClick(" / ") })
                     }
 
                     // Row 3: 7, 8, 9, Multiply, Log
@@ -1723,11 +1509,11 @@ private fun BottomDockedKeypadPanel(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        KeypadButton(text = "7", bg = KeyNumBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("7") })
-                        KeypadButton(text = "8", bg = KeyNumBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("8") })
-                        KeypadButton(text = "9", bg = KeyNumBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("9") })
-                        KeypadButton(text = "×", bg = KeyOpBg, textColor = AccentCyan, modifier = Modifier.weight(1f), onClick = { onTokenClick(" * ") })
-                        KeypadButton(text = "log", subText = "log10", bg = KeyFnBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("log(") })
+                        KeypadButton(text = "7", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("7") })
+                        KeypadButton(text = "8", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("8") })
+                        KeypadButton(text = "9", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("9") })
+                        KeypadButton(text = "×", bg = keyOpBg, textColor = keyAccentText, modifier = Modifier.weight(1f), onClick = { onTokenClick(" * ") })
+                        KeypadButton(text = "log", subText = "log10", bg = keyFnBg, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("log(") })
                     }
 
                     // Row 4: 4, 5, 6, Subtract, Ln
@@ -1735,11 +1521,11 @@ private fun BottomDockedKeypadPanel(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        KeypadButton(text = "4", bg = KeyNumBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("4") })
-                        KeypadButton(text = "5", bg = KeyNumBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("5") })
-                        KeypadButton(text = "6", bg = KeyNumBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("6") })
-                        KeypadButton(text = "−", bg = KeyOpBg, textColor = AccentCyan, modifier = Modifier.weight(1f), onClick = { onTokenClick(" - ") })
-                        KeypadButton(text = "ln", subText = "loge", bg = KeyFnBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("ln(") })
+                        KeypadButton(text = "4", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("4") })
+                        KeypadButton(text = "5", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("5") })
+                        KeypadButton(text = "6", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("6") })
+                        KeypadButton(text = "−", bg = keyOpBg, textColor = keyAccentText, modifier = Modifier.weight(1f), onClick = { onTokenClick(" - ") })
+                        KeypadButton(text = "ln", subText = "loge", bg = keyFnBg, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("ln(") })
                     }
 
                     // Row 5: 1, 2, 3, Add, Previous Result (ANS)
@@ -1747,11 +1533,11 @@ private fun BottomDockedKeypadPanel(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        KeypadButton(text = "1", bg = KeyNumBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("1") })
-                        KeypadButton(text = "2", bg = KeyNumBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("2") })
-                        KeypadButton(text = "3", bg = KeyNumBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("3") })
-                        KeypadButton(text = "+", bg = KeyOpBg, textColor = AccentCyan, modifier = Modifier.weight(1f), onClick = { onTokenClick(" + ") })
-                        KeypadButton(text = "ANS", subText = "R_prev", bg = KeyFnBg, textColor = AccentCyan, modifier = Modifier.weight(1f), onClick = onAnsClick)
+                        KeypadButton(text = "1", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("1") })
+                        KeypadButton(text = "2", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("2") })
+                        KeypadButton(text = "3", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("3") })
+                        KeypadButton(text = "+", bg = keyOpBg, textColor = keyAccentText, modifier = Modifier.weight(1f), onClick = { onTokenClick(" + ") })
+                        KeypadButton(text = "ANS", subText = "R_prev", bg = keyFnBg, textColor = keyAccentText, modifier = Modifier.weight(1f), onClick = onAnsClick)
                     }
 
                     // Row 6: 0, Dot, Negate, Equal (Calculate)
@@ -1759,20 +1545,20 @@ private fun BottomDockedKeypadPanel(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        KeypadButton(text = "0", bg = KeyNumBg, modifier = Modifier.weight(1f), onClick = { onTokenClick("0") })
-                        KeypadButton(text = ".", bg = KeyNumBg, modifier = Modifier.weight(1f), onClick = { onTokenClick(".") })
-                        KeypadButton(text = "±", bg = KeyOpBg, modifier = Modifier.weight(1f), onClick = onNegateClick)
+                        KeypadButton(text = "0", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick("0") })
+                        KeypadButton(text = ".", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = { onTokenClick(".") })
+                        KeypadButton(text = "±", bg = keyNumBg, border = keyNumBorder, textColor = colorScheme.onSurface, modifier = Modifier.weight(1f), onClick = onNegateClick)
                         KeypadButton(
                             text = "= Calculate",
-                            bg = AccentCyan,
-                            textColor = BgDark,
+                            bg = colorScheme.primary,
+                            textColor = colorScheme.onPrimary,
                             isPrimary = true,
                             modifier = Modifier.weight(2f),
                             onClick = onCalculateClick
                         )
                     }
 
-                    Spacer(modifier = Modifier.height(4.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
                 }
             }
         }
@@ -1787,35 +1573,40 @@ private fun KeypadButton(
     text: String,
     modifier: Modifier = Modifier,
     subText: String? = null,
-    bg: Color = KeyNumBg,
-    textColor: Color = TextPrimary,
+    bg: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    textColor: Color = MaterialTheme.colorScheme.onSurface,
+    subTextColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    border: BorderStroke? = null,
     isPrimary: Boolean = false,
     onClick: () -> Unit
 ) {
-    Box(
-        modifier = modifier
-            .height(48.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
-            .clickable { onClick() },
-        contentAlignment = Alignment.Center
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = bg,
+        border = border,
+        modifier = modifier.height(48.dp)
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            Text(
-                text = text,
-                fontWeight = if (isPrimary) FontWeight.Bold else FontWeight.Medium,
-                fontSize = if (isPrimary) 15.sp else 16.sp,
-                color = textColor
-            )
-            if (subText != null) {
+        Box(contentAlignment = Alignment.Center) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
                 Text(
-                    text = subText,
-                    fontSize = 9.sp,
-                    color = if (isPrimary) BgDark.copy(alpha = 0.7f) else TextMuted
+                    text = text,
+                    fontWeight = if (isPrimary) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = if (isPrimary) 15.sp else 16.sp,
+                    color = textColor,
+                    maxLines = 1
                 )
+                if (subText != null) {
+                    Text(
+                        text = subText,
+                        fontSize = 9.sp,
+                        color = if (isPrimary) textColor.copy(alpha = 0.8f) else subTextColor,
+                        maxLines = 1
+                    )
+                }
             }
         }
     }
@@ -1839,13 +1630,13 @@ private fun EmptyTapePlaceholder(
             modifier = Modifier
                 .size(72.dp)
                 .clip(CircleShape)
-                .background(AccentCyanDim),
+                .background(MaterialTheme.colorScheme.primaryContainer),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Default.Science,
                 contentDescription = null,
-                tint = AccentCyan,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 modifier = Modifier.size(36.dp)
             )
         }
@@ -1856,7 +1647,7 @@ private fun EmptyTapePlaceholder(
             text = "The calculation tape is empty",
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            color = TextPrimary
+            color = MaterialTheme.colorScheme.onSurface
         )
 
         Spacer(modifier = Modifier.height(6.dp))
@@ -1864,7 +1655,7 @@ private fun EmptyTapePlaceholder(
         Text(
             text = "Use the keypad below to write formulas and steps. Sequential results are accessible via R1, R2... in subsequent steps.",
             style = MaterialTheme.typography.bodyMedium,
-            color = TextMuted,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
         )
 
@@ -1872,83 +1663,141 @@ private fun EmptyTapePlaceholder(
 
         Button(
             onClick = onStartSample,
-            colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+            colors = ButtonDefaults.buttonColors(
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary
+            )
         ) {
-            Text("Load Stoichiometry Template", color = BgDark, fontWeight = FontWeight.Bold)
+            Text("Load Stoichiometry Template", fontWeight = FontWeight.Bold)
         }
     }
 }
 
 /**
- * Unit Selection Dialog.
+ * Unit Selection ModalBottomSheet with wrapping FlowRow chips.
  */
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun UnitPickerDialog(
     currentUnit: String,
     onUnitSelected: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Select Laboratory Unit",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = TextPrimary
+        containerColor = MaterialTheme.colorScheme.surface,
+        tonalElevation = 4.dp,
+        dragHandle = {
+            BottomSheetDefaults.DragHandle(
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
             )
-        },
-        text = {
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 24.dp)
+                .testTag("unit_picker_bottom_sheet")
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Select Laboratory Unit",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "Assign a unit badge to the active calculation step",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onDismiss) {
+                    Text(
+                        text = "Done",
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant,
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(360.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .heightIn(max = 420.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+                contentPadding = PaddingValues(bottom = 12.dp)
             ) {
-                SmartTapeViewModel.UNIT_CATEGORIES.forEach { (catName, units) ->
-                    item {
+                items(SmartTapeViewModel.UNIT_CATEGORIES) { (catName, units) ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
                             text = catName,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = AccentCyan,
-                            modifier = Modifier.padding(vertical = 4.dp)
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
                         )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             units.forEach { unit ->
                                 val isSelected = currentUnit == unit
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (isSelected) AccentCyan else Color(0x1FFFFFFF))
-                                        .clickable { onUnitSelected(unit) }
-                                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                                Surface(
+                                    onClick = { onUnitSelected(unit) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainerLow
+                                    },
+                                    border = if (isSelected) {
+                                        null
+                                    } else {
+                                        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    },
+                                    modifier = Modifier.heightIn(min = 40.dp)
                                 ) {
-                                    Text(
-                                        text = unit,
-                                        color = if (isSelected) BgDark else TextPrimary,
-                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                        fontSize = 13.sp
-                                    )
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                    ) {
+                                        Text(
+                                            text = if (unit == "none") "No unit" else unit,
+                                            color = if (isSelected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            },
+                                            style = MaterialTheme.typography.labelLarge,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Close", color = AccentCyan)
-            }
-        },
-        containerColor = SurfaceDark
-    )
+        }
+    }
 }
 
 /**
@@ -1977,7 +1826,7 @@ private fun ConstantsPickerDialog(
                 text = "Scientific Constants",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
-                color = TextPrimary
+                color = MaterialTheme.colorScheme.onSurface
             )
         },
         text = {
@@ -1993,7 +1842,10 @@ private fun ConstantsPickerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable { onConstantSelected(key) },
-                        colors = CardDefaults.cardColors(containerColor = CardBgDark)
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLow
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                     ) {
                         Row(
                             modifier = Modifier
@@ -2003,10 +1855,24 @@ private fun ConstantsPickerDialog(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column {
-                                Text(text = key, fontWeight = FontWeight.Bold, color = AccentCyan)
-                                Text(text = name, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                                Text(
+                                    text = key,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = name,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
-                            Text(text = value, style = MaterialTheme.typography.bodySmall, color = TextMuted)
+                            Text(
+                                text = value,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
@@ -2014,10 +1880,10 @@ private fun ConstantsPickerDialog(
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Close", color = AccentCyan)
+                Text("Close", color = MaterialTheme.colorScheme.primary)
             }
         },
-        containerColor = SurfaceDark
+        containerColor = MaterialTheme.colorScheme.surface
     )
 }
 
@@ -2050,7 +1916,11 @@ private fun ExportTapeDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Text("Export Calculation Tape", color = TextPrimary, fontWeight = FontWeight.Bold)
+            Text(
+                "Export Calculation Tape",
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold
+            )
         },
         text = {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -2061,11 +1931,12 @@ private fun ExportTapeDialog(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(260.dp),
-                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                    textStyle = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = TextPrimary,
-                        unfocusedTextColor = TextPrimary,
-                        focusedBorderColor = AccentCyan
+                        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
                     )
                 )
             }
@@ -2076,130 +1947,270 @@ private fun ExportTapeDialog(
                     onCopy(reportText)
                     copied = true
                 },
-                colors = ButtonDefaults.buttonColors(containerColor = AccentCyan)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
             ) {
                 Icon(
                     imageVector = Icons.Default.ContentCopy,
                     contentDescription = null,
-                    tint = BgDark,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = if (copied) "Copied! ✓" else "Copy to Clipboard",
-                    color = BgDark,
                     fontWeight = FontWeight.Bold
                 )
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Close", color = TextSecondary)
+                Text("Close", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         },
-        containerColor = SurfaceDark
+        containerColor = MaterialTheme.colorScheme.surface
     )
 }
 
 /**
- * Clean ModalBottomSheet content displaying standalone chemistry tools and calculators.
+ * Clean ModalBottomSheet content displaying curated quantitative chemistry calculators
+ * organized into 4 sections with a live search bar.
  */
 @Composable
 private fun LabToolsBottomSheetContent(
     onSelectTool: (String) -> Unit
 ) {
+    var searchQuery by remember { mutableStateOf("") }
+
+    val groupedTools = remember(searchQuery) {
+        val q = searchQuery.trim()
+        val filtered = if (q.isEmpty()) {
+            STANDALONE_LAB_TOOLS
+        } else {
+            STANDALONE_LAB_TOOLS.filter { tool ->
+                tool.title.contains(q, ignoreCase = true) ||
+                    tool.subtitle.contains(q, ignoreCase = true) ||
+                    tool.category.contains(q, ignoreCase = true)
+            }
+        }
+        STANDALONE_LAB_TOOL_SECTIONS.mapNotNull { section ->
+            val sectionTools = filtered.filter { it.category == section }
+            if (sectionTools.isEmpty()) null else section to sectionTools
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp, vertical = 8.dp)
+            .padding(horizontal = 20.dp)
+            .padding(top = 4.dp, bottom = 16.dp)
             .testTag("lab_tools_bottom_sheet")
     ) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             modifier = Modifier.padding(bottom = 12.dp)
         ) {
-            Icon(
-                imageVector = Icons.Default.Science,
-                contentDescription = null,
-                tint = AccentCyan,
-                modifier = Modifier.size(28.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.primaryContainer),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Science,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
             Spacer(modifier = Modifier.width(12.dp))
             Column {
                 Text(
                     text = "Chemistry Tools & Calculators",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
-                    color = TextPrimary
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = "Calculate in standalone tool and import formula directly to Tape",
                     style = MaterialTheme.typography.bodySmall,
-                    color = TextSecondary
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        HorizontalDivider(color = Color(0x1FFFFFFF), modifier = Modifier.padding(bottom = 12.dp))
-
-        androidx.compose.foundation.lazy.LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 32.dp)
-        ) {
-            items(STANDALONE_LAB_TOOLS.size) { index ->
-                val tool = STANDALONE_LAB_TOOLS[index]
-                Surface(
-                    onClick = { onSelectTool(tool.route) },
-                    shape = RoundedCornerShape(12.dp),
-                    color = CardBgDark,
-                    border = androidx.compose.foundation.BorderStroke(1.dp, Color(0x22FFFFFF)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag(tool.testTag)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(AccentCyanDim),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = tool.icon,
-                                contentDescription = null,
-                                tint = AccentCyan,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.width(14.dp))
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = tool.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = TextPrimary
-                            )
-                            Text(
-                                text = tool.subtitle,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = TextMuted
-                            )
-                        }
-
+        // Live Search Bar
+        OutlinedTextField(
+            value = searchQuery,
+            onValueChange = { searchQuery = it },
+            placeholder = {
+                Text(
+                    text = "Search calculators...",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            leadingIcon = {
+                Icon(
+                    imageVector = Icons.Default.Search,
+                    contentDescription = "Search calculators",
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            trailingIcon = {
+                if (searchQuery.isNotEmpty()) {
+                    IconButton(onClick = { searchQuery = "" }) {
                         Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = null,
-                            tint = TextMuted,
-                            modifier = Modifier.size(18.dp)
+                            imageVector = Icons.Default.Clear,
+                            contentDescription = "Clear search",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                }
+            },
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                focusedBorderColor = MaterialTheme.colorScheme.primary,
+                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                focusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 12.dp)
+                .testTag("lab_tools_search_input")
+        )
+
+        if (groupedTools.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 36.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(
+                        imageVector = Icons.Default.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "No matching calculators",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Try a different keyword like \"molarity\", \"pH\", or \"gas\".",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 24.dp)
+            ) {
+                groupedTools.forEach { (sectionTitle, tools) ->
+                    item(key = "section_header_$sectionTitle") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 8.dp, bottom = 2.dp, start = 2.dp, end = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = sectionTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "${tools.size}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    items(items = tools, key = { it.id }) { tool ->
+                        Surface(
+                            onClick = { onSelectTool(tool.route) },
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag(tool.testTag)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = tool.icon,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(14.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tool.title,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = tool.subtitle,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }

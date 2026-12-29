@@ -1,81 +1,77 @@
 package com.example.ui.education
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 /**
- * ViewModel powering the Education Video Tutorials Hub.
+ * ViewModel powering the 2-level LabRAC Education section (`EducationScreen` -> `CourseDetailScreen`).
  */
 class EducationViewModel(application: Application) : AndroidViewModel(application) {
 
     private val progressStore = EducationProgressStore.getInstance(application)
 
-    val allVideos: List<EducationVideo> = EducationCatalog.videos
-
-    private val _searchQuery = MutableStateFlow("")
-    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
-
-    private val _selectedFilter = MutableStateFlow(EducationFilter.ALL)
-    val selectedFilter: StateFlow<EducationFilter> = _selectedFilter.asStateFlow()
+    val allCourses: List<EducationCourse> = EducationCatalog.courses
 
     val progressState: StateFlow<EducationProgressState> = progressStore.state
 
-    val filteredVideos: StateFlow<List<EducationVideo>> = combine(
-        _searchQuery,
-        _selectedFilter,
-        progressStore.state
-    ) { query, filter, progress ->
-        val normalizedQuery = query.trim().lowercase()
-        allVideos.filter { video ->
-            val matchesFilter = when (filter) {
-                EducationFilter.ALL -> true
-                EducationFilter.BOOKMARKED -> video.id in progress.bookmarkedVideoIds
-                else -> video.category == filter.category
+    private val _importState = MutableStateFlow<CoursePackImportState>(CoursePackImportState.Idle)
+    val importState: StateFlow<CoursePackImportState> = _importState.asStateFlow()
+
+    fun getCourse(courseId: String): EducationCourse? = EducationCatalog.findCourseById(courseId)
+
+    fun toggleLessonWatched(lessonId: String) {
+        viewModelScope.launch {
+            progressStore.toggleWatched(lessonId)
+        }
+    }
+
+    fun markLessonWatched(lessonId: String) {
+        viewModelScope.launch {
+            progressStore.markWatched(lessonId)
+        }
+    }
+
+    fun importCoursePack(courseId: String, uri: Uri) {
+        if (_importState.value is CoursePackImportState.Importing) return
+        _importState.value = CoursePackImportState.Importing(courseId)
+
+        viewModelScope.launch {
+            val result = CoursePackManager.importCoursePack(
+                context = getApplication(),
+                courseId = courseId,
+                sourceUri = uri
+            )
+            result.onSuccess { pack ->
+                progressStore.saveInstalledPack(pack)
+                val subCount = pack.lessons.count { !it.subtitleFileName.isNullOrBlank() }
+                _importState.value = CoursePackImportState.Success(
+                    courseId = courseId,
+                    lessonCount = pack.lessons.size,
+                    subtitleCount = subCount
+                )
+            }.onFailure { err ->
+                _importState.value = CoursePackImportState.Error(
+                    courseId = courseId,
+                    message = err.message ?: "Failed to import this course pack."
+                )
             }
-            if (!matchesFilter) return@filter false
-            if (normalizedQuery.isEmpty()) return@filter true
-            video.title.lowercase().contains(normalizedQuery) ||
-                video.description.lowercase().contains(normalizedQuery) ||
-                video.category.label.lowercase().contains(normalizedQuery) ||
-                video.level.lowercase().contains(normalizedQuery)
         }
-    }.stateIn(
-        scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5_000),
-        initialValue = allVideos
-    )
-
-    fun onSearchQueryChange(newQuery: String) {
-        _searchQuery.value = newQuery
     }
 
-    fun onSelectFilter(filter: EducationFilter) {
-        _selectedFilter.value = filter
-    }
-
-    fun toggleWatched(videoId: String) {
+    fun removeCoursePack(courseId: String) {
         viewModelScope.launch {
-            progressStore.toggleWatched(videoId)
+            CoursePackManager.deleteCoursePack(getApplication(), courseId)
+            progressStore.removeInstalledPack(courseId)
         }
     }
 
-    fun markWatched(videoId: String) {
-        viewModelScope.launch {
-            progressStore.markWatched(videoId)
-        }
-    }
-
-    fun toggleBookmarked(videoId: String) {
-        viewModelScope.launch {
-            progressStore.toggleBookmarked(videoId)
-        }
+    fun clearImportState() {
+        _importState.value = CoursePackImportState.Idle
     }
 }

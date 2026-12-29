@@ -80,9 +80,16 @@ fun SmartLabTapeScreen(
                 // If this block runs twice rapidly due to recomposition, the second remove() returns null, preventing a double-add.
                 val consumedFormula = targetHandle.remove<String>("importedFormula")
                 val consumedLabel = targetHandle.remove<String>("importedLabel")
+                val consumedUnit = targetHandle.remove<String>("importedUnit")
+                val consumedValue = targetHandle.remove<Double>("importedValue")
 
                 if (consumedFormula != null) {
-                    viewModel.addImportedStep(label = consumedLabel ?: "Tool", formula = consumedFormula)
+                    viewModel.addImportedStep(
+                        label = consumedLabel ?: "Tool",
+                        formula = consumedFormula,
+                        unit = consumedUnit,
+                        value = consumedValue
+                    )
                 }
             }
         }

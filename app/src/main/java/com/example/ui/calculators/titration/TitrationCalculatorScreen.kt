@@ -32,6 +32,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.ShareAction
 import com.example.ui.components.TitrationTheoryContent
 import com.example.ui.dashboard.LocalDashboardViewModel
@@ -42,9 +48,16 @@ import com.example.ui.theme.PrimaryPurple
 @Composable
 fun TitrationCalculatorScreen(
     viewModel: TitrationViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val selectedMode by viewModel.selectedMode.collectAsStateWithLifecycle()
+    val modeARes by viewModel.modeAResult.collectAsStateWithLifecycle()
+    val modeBRes by viewModel.modeBResult.collectAsStateWithLifecycle()
+    val presetRes by viewModel.presetResult.collectAsStateWithLifecycle()
+    val modeDRes by viewModel.modeDResult.collectAsStateWithLifecycle()
     val dashboardViewModel = LocalDashboardViewModel.current
     val favorites by dashboardViewModel.favorites.collectAsStateWithLifecycle()
     val isFavorite = favorites.contains("titration")
@@ -52,21 +65,63 @@ fun TitrationCalculatorScreen(
     var showTheorySheet by remember { mutableStateOf(false) }
     var showWorkingsSheet by remember { mutableStateOf(false) }
 
+    val tapeOptions = remember(selectedMode, modeARes, modeBRes, presetRes, modeDRes) {
+        when (selectedMode) {
+            TitrationMode.UNIVERSAL -> if (!modeARes.isValid) emptyList() else buildList {
+                if (modeARes.analyteMolarity.isFinite()) add(TapeOutputOption("Analyte M", "Titration analyte molarity", modeARes.analyteMolarity, "M"))
+                if (modeARes.analyteNormality.isFinite()) add(TapeOutputOption("Analyte N", "Titration analyte normality", modeARes.analyteNormality, "N"))
+                if (modeARes.analyteMmol.isFinite()) add(TapeOutputOption("Analyte mmol", "Titration analyte amount", modeARes.analyteMmol, "mmol"))
+            }
+            TitrationMode.ASSAY_PURITY -> if (!modeBRes.isValid) emptyList() else buildList {
+                if (modeBRes.assayPercent.isFinite()) add(TapeOutputOption("Assay %", "Titration purity assay", modeBRes.assayPercent, "%"))
+                if (modeBRes.pureAnalyteMg.isFinite()) add(TapeOutputOption("Pure Analyte", "Titration pure analyte", modeBRes.pureAnalyteMg, "mg"))
+                if (modeBRes.concentrationGL.isFinite()) add(TapeOutputOption("Conc (g/L)", "Titration concentration", modeBRes.concentrationGL, "g/L"))
+                if (modeBRes.concentrationPpm.isFinite()) add(TapeOutputOption("Conc (ppm)", "Titration concentration", modeBRes.concentrationPpm, "ppm"))
+            }
+            TitrationMode.STANDARD_PRESETS -> if (!presetRes.isValid) emptyList() else buildList {
+                val match = Regex("""(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(.*)$""").find(presetRes.primaryMetricValue.trim())
+                val v = match?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.takeIf { it.isFinite() }
+                val u = match?.groupValues?.getOrNull(2)?.trim().orEmpty().ifBlank { "none" }
+                if (v != null) add(TapeOutputOption(presetRes.primaryMetricLabel.take(20).ifBlank { "Assay" }, presetRes.primaryMetricLabel, v, u))
+                if (presetRes.pureAnalyteMg.isFinite() && presetRes.pureAnalyteMg > 0.0) {
+                    add(TapeOutputOption("Pure Analyte", "Titration pure analyte", presetRes.pureAnalyteMg, "mg"))
+                }
+            }
+            TitrationMode.BACK_TITRATION -> if (!modeDRes.isValid) emptyList() else buildList {
+                if (modeDRes.assayPercent.isFinite()) add(TapeOutputOption("Assay %", "Back titration assay", modeDRes.assayPercent, "%"))
+                if (modeDRes.pureAnalyteMg.isFinite()) add(TapeOutputOption("Pure Analyte", "Back titration pure analyte", modeDRes.pureAnalyteMg, "mg"))
+                if (modeDRes.consumedAnalyteMmol.isFinite()) add(TapeOutputOption("Analyte mmol", "Consumed analyte mmol", modeDRes.consumedAnalyteMmol, "mmol"))
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = "Titration & Assay Suite",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = selectedMode.title,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = "Titration & Assay Suite",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = selectedMode.title,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
                     }
                 },
                 navigationIcon = {
@@ -110,6 +165,18 @@ fun TitrationCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = selectedMode,
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Enter valid titrant and sample values"
+                )
+            }
         }
     ) { padding ->
         Column(
@@ -117,6 +184,12 @@ fun TitrationCalculatorScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            if (importMode) {
+                SmartLabTapeModeBanner(
+                    hint = "Pick the calculated molarity, normality, assay %, or analyte mass below to return to Smart Lab Tape.",
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
             // Mode Navigation Tabs
             ScrollableTabRow(
                 selectedTabIndex = selectedMode.ordinal,

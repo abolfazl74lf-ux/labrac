@@ -27,6 +27,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.ShareAction
 import com.example.ui.components.UnitConverterTheoryContent
 import com.example.ui.dashboard.DashboardViewModel
@@ -40,6 +46,9 @@ import com.example.ui.theme.TextDark
 fun UnitConverterScreen(
     viewModel: UnitConverterViewModel,
     onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((String, String) -> Unit)? = null,
     @Suppress("UNUSED_PARAMETER") dashboardViewModel: DashboardViewModel = LocalDashboardViewModel.current
 ) {
     val selectedCategory by viewModel.selectedCategory.collectAsStateWithLifecycle()
@@ -137,6 +146,9 @@ fun UnitConverterScreen(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
                         ShareAction(text = shareText)
 
                         IconButton(
@@ -167,6 +179,60 @@ fun UnitConverterScreen(
                 )
             )
         },
+        bottomBar = {
+            if (importMode) {
+                val options = remember(
+                    converterMode,
+                    inputValue,
+                    fromUnit,
+                    toUnit,
+                    activeSet,
+                    multiUnitDisplayValues,
+                    selectedCategory
+                ) {
+                    buildList {
+                        if (converterMode == UnitConverterMode.STANDARD) {
+                            val parsed = inputValue.trim().toDoubleOrNull()
+                            if (parsed != null && parsed.isFinite()) {
+                                val converted = UnitConversionEngine.convert(parsed, fromUnit, toUnit)
+                                if (converted.isFinite()) {
+                                    add(
+                                        TapeOutputOption(
+                                            label = toUnit.symbol,
+                                            expression = "$inputValue ${fromUnit.symbol} → ${toUnit.symbol}",
+                                            value = converted,
+                                            unit = toUnit.symbol
+                                        )
+                                    )
+                                }
+                            }
+                        } else {
+                            activeSet?.unitSymbols?.forEach { sym ->
+                                val raw = multiUnitDisplayValues[sym]?.replace(",", "")?.trim()
+                                val num = raw?.toDoubleOrNull()
+                                if (num != null && num.isFinite()) {
+                                    add(
+                                        TapeOutputOption(
+                                            label = sym,
+                                            expression = "Converted to $sym (${selectedCategory.categoryName})",
+                                            value = num,
+                                            unit = sym
+                                        )
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                SmartLabTapeReturnBar(
+                    options = options,
+                    selectionKey = "${converterMode}_${selectedCategory.categoryName}_${toUnit.symbol}",
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    }
+                )
+            }
+        },
         containerColor = BackgroundLight
     ) { padding ->
         Column(
@@ -174,6 +240,15 @@ fun UnitConverterScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            if (importMode) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        SmartLabTapeModeBanner(
+                            hint = "Convert any lab value and return the converted result with its exact target unit to Tape."
+                        )
+                    }
+                }
+            }
             // Category Selector: Horizontally scrollable tab row
             ScrollableTabRow(
                 selectedTabIndex = viewModel.categories.indexOf(selectedCategory).coerceAtLeast(0),

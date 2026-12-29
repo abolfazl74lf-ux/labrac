@@ -42,13 +42,22 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PpmToMolarityCalculatorScreen(
     viewModel: PpmToMolarityViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val focusManager = LocalFocusManager.current
@@ -64,6 +73,22 @@ fun PpmToMolarityCalculatorScreen(
 
     val parsedFormulaMw = remember(uiState.compoundFormula) {
         if (uiState.compoundFormula.isNotBlank()) calculateMolarMass(uiState.compoundFormula) else null
+    }
+
+    val tapeOptions = remember(uiState) {
+        val list = mutableListOf<TapeOutputOption>()
+        fun addIfValid(label: String, field: FieldState, unit: String, prioritize: Boolean = false) {
+            val v = field.text.toDoubleOrNull()?.takeIf { it.isFinite() } ?: return
+            val opt = TapeOutputOption(label = label, expression = "$label (${uiState.compoundFormula.ifBlank { "Solute" }})", value = v, unit = unit)
+            if (prioritize) list.add(0, opt) else list.add(opt)
+        }
+        addIfValid("Molarity", uiState.molarity, uiState.molarityUnit.label, prioritize = uiState.molarity.isCalculated)
+        addIfValid("Trace", uiState.trace, uiState.traceUnit.label, prioritize = uiState.trace.isCalculated)
+        addIfValid("% (w/v)", uiState.wv, "% (w/v)", prioritize = uiState.wv.isCalculated)
+        addIfValid("% (w/w)", uiState.ww, "% (w/w)", prioritize = uiState.ww.isCalculated)
+        addIfValid("% (v/v)", uiState.vv, "% (v/v)", prioritize = uiState.vv.isCalculated)
+        addIfValid("Molar Mass", uiState.mm, uiState.mmUnit.label, prioritize = false)
+        list
     }
 
     val shareText = remember(uiState, parsedFormulaMw) {
@@ -97,15 +122,24 @@ fun PpmToMolarityCalculatorScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "Concentration Converter",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "PPM to Molarity",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -122,6 +156,18 @@ fun PpmToMolarityCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = listOf(uiState.molarity.isCalculated, uiState.trace.isCalculated, uiState.wv.isCalculated),
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Enter PPM or Molarity and MW to convert"
+                )
+            }
         }
     ) { padding ->
         LazyColumn(
@@ -134,6 +180,13 @@ fun PpmToMolarityCalculatorScreen(
             contentPadding = PaddingValues(top = 16.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (importMode) {
+                item {
+                    SmartLabTapeModeBanner(
+                        hint = "Enter PPM, Molarity, or % with MW/density, then pick which converted concentration to return to Smart Lab Tape."
+                    )
+                }
+            }
             // 1. Top Input Field: Chemical Formula / Compound
             item {
                 OutlinedTextField(

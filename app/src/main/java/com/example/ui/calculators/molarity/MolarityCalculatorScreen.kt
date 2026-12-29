@@ -37,6 +37,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeImportResult
+import com.example.ui.calculators.labtape.formatTapePreviewValue
+import com.example.ui.calculators.labtape.returnTapeImportResult
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -51,16 +57,33 @@ fun MolarityCalculatorScreen(
 
     var showTheorySheet by remember { mutableStateOf(false) }
 
-    val sendToTapeAction = {
-        val (formula, label) = viewModel.getExportFormula(uiState)
+    val resolvedUnit = when {
+        uiState.mass.isCalculated -> "g"
+        uiState.volume.isCalculated -> "L"
+        uiState.mw.isCalculated -> "g/mol"
+        uiState.conc.isCalculated && !uiState.molarity.isCalculated -> "g/L"
+        else -> "M"
+    }
+    val (exportFormula, exportLabel) = viewModel.getExportFormula(uiState)
+    val resolvedValue: Double? = when {
+        uiState.mass.isCalculated -> uiState.mass.text.toDoubleOrNull()?.times(uiState.massUnit.multiplier)
+        uiState.volume.isCalculated -> uiState.volume.text.toDoubleOrNull()?.times(uiState.volUnit.multiplier)
+        uiState.mw.isCalculated -> uiState.mw.text.toDoubleOrNull()?.times(uiState.mwUnit.multiplier)
+        uiState.conc.isCalculated && !uiState.molarity.isCalculated -> uiState.conc.text.toDoubleOrNull()?.times(uiState.concUnit.multiplier)
+        else -> uiState.molarity.text.toDoubleOrNull()?.times(uiState.molarityUnit.multiplier)
+    }?.takeIf { it.isFinite() }
 
-        if (navController?.previousBackStackEntry != null) {
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedFormula", formula)
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedLabel", label)
-            navController.popBackStack()
-        } else if (onSendToTape != null) {
-            onSendToTape.invoke(label, formula)
-        }
+    val sendToTapeAction = {
+        returnTapeImportResult(
+            navController = navController,
+            onSendToTape = onSendToTape,
+            result = TapeImportResult(
+                label = exportLabel,
+                expression = exportFormula,
+                value = resolvedValue,
+                unit = resolvedUnit
+            )
+        )
     }
 
     if (showTheorySheet) {
@@ -74,15 +97,24 @@ fun MolarityCalculatorScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = if (importMode) "Molarity (Tape Mode)" else "Molarity Calculator",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Molarity Calculator",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
                 },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
@@ -93,20 +125,6 @@ fun MolarityCalculatorScreen(
                     val shareText = "Molarity Calculator\n\nMass: ${uiState.mass.text} ${uiState.massUnit.label}\nMolar Mass: ${uiState.mw.text} ${uiState.mwUnit.label}\nVolume: ${uiState.volume.text} ${uiState.volUnit.label}\nConcentration: ${uiState.conc.text} ${uiState.concUnit.label}\nMolarity: ${uiState.molarity.text} ${uiState.molarityUnit.label}"
                     ShareAction(text = shareText)
 
-                    // Send to Smart Lab Tape action
-                    if (importMode || onSendToTape != null) {
-                        IconButton(
-                            onClick = { sendToTapeAction() },
-                            modifier = Modifier.testTag(if (importMode) "action_return_to_tape" else "action_send_to_tape")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ReceiptLong,
-                                contentDescription = if (importMode) "Calculate & Return to Tape" else "Send to Tape",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-
                     IconButton(onClick = { showTheorySheet = true }) {
                         Icon(androidx.compose.material.icons.Icons.Outlined.Info, contentDescription = "Theory")
                     }
@@ -116,6 +134,27 @@ fun MolarityCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                val targetName = exportLabel.substringBefore(" (")
+                val preview = if (resolvedValue != null) {
+                    "$exportLabel = ${formatTapePreviewValue(resolvedValue)} $resolvedUnit"
+                } else {
+                    "Enter known values to calculate"
+                }
+                val btnText = if (resolvedValue != null) {
+                    "Return $targetName (${formatTapePreviewValue(resolvedValue)} $resolvedUnit) to Tape"
+                } else {
+                    "Calculate & Return to Tape"
+                }
+                SmartLabTapeReturnBar(
+                    enabled = resolvedValue != null,
+                    previewText = preview,
+                    onReturn = sendToTapeAction,
+                    buttonText = btnText
+                )
+            }
         }
     ) { padding ->
         LazyColumn(
@@ -127,38 +166,9 @@ fun MolarityCalculatorScreen(
         ) {
             if (importMode) {
                 item {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("tape_import_mode_banner"),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ReceiptLong,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(
-                                    text = "Smart Lab Tape Mode",
-                                    fontWeight = FontWeight.Bold,
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    text = "Adjust Mass, MW, or Volume and click 'Calculate & Return to Tape'.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                                )
-                            }
-                        }
-                    }
+                    SmartLabTapeModeBanner(
+                        hint = "Leave any field empty to solve for it, then return the exact formula and unit to Smart Lab Tape."
+                    )
                 }
             }
 
@@ -239,24 +249,7 @@ fun MolarityCalculatorScreen(
                 )
             }
 
-            if (importMode || onSendToTape != null) {
-                item {
-                    Button(
-                        onClick = { sendToTapeAction() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(if (importMode) "calculate_and_return_to_tape_button" else "button_send_to_tape"),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary
-                        )
-                    ) {
-                        Icon(Icons.Default.ReceiptLong, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (importMode) "Calculate & Return to Tape" else "Send Context to Smart Lab Tape")
-                    }
-                }
-            }
+
         }
     }
 }

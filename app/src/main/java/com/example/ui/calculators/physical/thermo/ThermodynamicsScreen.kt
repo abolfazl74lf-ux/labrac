@@ -79,6 +79,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.AudioGuidePlaceholderSheet
 import com.example.ui.components.ToolScienceSheet
 import com.example.ui.theme.BackgroundLight
@@ -92,7 +98,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun ThermodynamicsScreen(
     viewModel: ThermodynamicsViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -163,6 +172,9 @@ fun ThermodynamicsScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge(modifier = Modifier.padding(end = 2.dp))
+                        }
                         IconButton(
                             onClick = {
                                 val (subject, report) = ThermodynamicsEngine.buildShareReport(state)
@@ -211,6 +223,70 @@ fun ThermodynamicsScreen(
                 )
             )
         },
+        bottomBar = {
+            if (importMode) {
+                val eu = state.energyUnit
+                val tu = state.tempUnit
+                val options = remember(state) {
+                    buildList {
+                        when (state.selectedTab) {
+                            0 -> {
+                                state.gibbsResult?.let { g ->
+                                    val dg = eu.fromKj(g.deltaGKj)
+                                    add(TapeOutputOption("ΔG", "ΔH − T·ΔS", dg, eu.enthalpyLabel))
+                                    g.crossoverTempK?.let { teq ->
+                                        add(TapeOutputOption("Tₑq", "ΔH / ΔS", tu.fromKelvin(teq), tu.label))
+                                    }
+                                }
+                            }
+                            1 -> {
+                                state.keqResult?.let { k ->
+                                    if (k.keq.isFinite()) {
+                                        add(TapeOutputOption("Kₑq", "exp(−ΔG°/RT)", k.keq, "none"))
+                                    }
+                                    add(TapeOutputOption("ΔG°", "−RT·ln(Kₑq)", eu.fromKj(k.deltaG0Kj), eu.enthalpyLabel))
+                                    add(TapeOutputOption("pK", "−log₁₀(Kₑq)", k.pK, "none"))
+                                    k.actualDeltaGKj?.let { dgAct ->
+                                        add(TapeOutputOption("Actual ΔG", "ΔG° + RT·ln(Q)", eu.fromKj(dgAct), eu.enthalpyLabel))
+                                    }
+                                }
+                            }
+                            else -> {
+                                when (state.vanTHoffMode) {
+                                    VanTHoffMode.MULTI_POINT -> state.vanTHoffResult?.let { r ->
+                                        add(TapeOutputOption("ΔH°", "Van 't Hoff slope", eu.fromKj(r.deltaHKj), eu.enthalpyLabel))
+                                        add(TapeOutputOption("ΔS°", "Van 't Hoff intercept", eu.entropyFromJ(r.deltaSJ), eu.entropyLabel))
+                                        add(TapeOutputOption("ΔG°(Tref)", "ΔH° − Tref·ΔS°", eu.fromKj(r.deltaGRefKj), eu.enthalpyLabel))
+                                        add(TapeOutputOption("R²", "Van 't Hoff fit R²", r.rSquared, "none"))
+                                    }
+                                    VanTHoffMode.TWO_POINT -> when (state.twoPointSubMode) {
+                                        VanTHoffTwoPointSubMode.PREDICT_K2 -> state.predictK2Result?.let { r ->
+                                            if (r.k2.isFinite()) {
+                                                add(TapeOutputOption("K₂", "Van 't Hoff K₂", r.k2, "none"))
+                                            }
+                                            if (r.foldChange.isFinite()) {
+                                                add(TapeOutputOption("Fold K₂/K₁", "exp(ln K₂/K₁)", r.foldChange, "none"))
+                                            }
+                                        }
+                                        VanTHoffTwoPointSubMode.SOLVE_DELTA_H -> state.twoPointSolveResult?.let { r ->
+                                            add(TapeOutputOption("ΔH°", "2-pt Van 't Hoff ΔH°", eu.fromKj(r.deltaHKj), eu.enthalpyLabel))
+                                            add(TapeOutputOption("ΔS°", "2-pt Van 't Hoff ΔS°", eu.entropyFromJ(r.deltaSJ), eu.entropyLabel))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                SmartLabTapeReturnBar(
+                    options = options,
+                    selectionKey = "${state.selectedTab}_${state.vanTHoffMode}_${state.twoPointSubMode}",
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    }
+                )
+            }
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = BackgroundLight
     ) { padding ->
@@ -219,6 +295,13 @@ fun ThermodynamicsScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            if (importMode) {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    SmartLabTapeModeBanner(
+                        hint = "Compute ΔG, Keq, ΔH°, or ΔS° on any tab, pick an output below, and return it to Tape."
+                    )
+                }
+            }
             PrimaryTabRow(
                 selectedTabIndex = state.selectedTab,
                 containerColor = MaterialTheme.colorScheme.surface

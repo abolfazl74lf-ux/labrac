@@ -36,17 +36,45 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TargetPhAdjusterScreen(
     viewModel: TargetPhAdjusterViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val isDark = isSystemInDarkTheme()
+
+    val tapeOptions = remember(state.result) {
+        val res = state.result
+        if (res == null || res.errorMessage != null) emptyList()
+        else buildList {
+            val agentName = if (res.agentType == PhAdjustmentAgentType.NONE) "Stock" else res.agentType.label
+            if (res.volumeMl > 0.0 && res.volumeMl < 1.0) {
+                add(TapeOutputOption("$agentName Vol", "Target pH ${res.targetPh} ($agentName)", res.volumeUl, "µL"))
+            } else {
+                add(TapeOutputOption("$agentName Vol", "Target pH ${res.targetPh} ($agentName)", res.volumeMl, "mL"))
+            }
+            if (res.finalVolumeMl.isFinite() && res.finalVolumeMl > 0.0) {
+                add(TapeOutputOption("Final Vol", "Initial + $agentName", res.finalVolumeMl, "mL"))
+            }
+            if (res.targetPh.isFinite()) {
+                add(TapeOutputOption("Target pH", "Adjusted pH", res.targetPh, "pH"))
+            }
+        }
+    }
 
     LaunchedEffect(Unit) {
         viewModel.attachPreferences(context)
@@ -86,7 +114,7 @@ fun TargetPhAdjusterScreen(
                             }
                         }
                         Spacer(modifier = Modifier.width(12.dp))
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Target pH Adjuster",
                                 style = MaterialTheme.typography.titleMedium,
@@ -101,6 +129,10 @@ fun TargetPhAdjusterScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                        }
+                        if (importMode) {
+                            Spacer(Modifier.width(8.dp))
+                            SmartLabTapeTopBarBadge()
                         }
                     }
                 },
@@ -136,6 +168,18 @@ fun TargetPhAdjusterScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = state.isBuffered to (state.result?.agentType),
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Enter initial/target pH and stock molarity"
+                )
+            }
         }
     ) { paddingValues ->
         Column(
@@ -146,6 +190,11 @@ fun TargetPhAdjusterScreen(
                 .padding(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (importMode) {
+                SmartLabTapeModeBanner(
+                    hint = "Set initial and target pH plus stock molarity, then return the exact acid/base volume (µL or mL) to Smart Lab Tape."
+                )
+            }
             // Buffer Name Banner if arriving from Buffer Screen
             if (state.isBuffered && !state.bufferName.isNullOrBlank()) {
                 Surface(

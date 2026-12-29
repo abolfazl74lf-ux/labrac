@@ -43,6 +43,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.ui.components.ChemicalCanvasView
@@ -54,6 +55,12 @@ import androidx.compose.material.icons.filled.Delete
 
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeImportResult
+import com.example.ui.calculators.labtape.formatTapePreviewValue
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -75,22 +82,36 @@ fun MolarMassCalculatorScreen(
     val favorites by dashboardViewModel.favorites.collectAsStateWithLifecycle()
     val isFavorite = favorites.contains("molar_mass")
 
+    val hasValidMass = state.totalMass.isFinite() && state.totalMass > 0.0 && !state.isError
     val sendToTapeAction = {
-        val mwVal = if (state.totalMass > 0) String.format(Locale.US, "%.4f", state.totalMass) else "0"
+        val mwVal = if (hasValidMass) String.format(Locale.US, "%.4f", state.totalMass) else "0"
         val label = if (state.formula.isNotBlank()) "MW(${state.formula})" else "Molar Mass"
-        if (navController?.previousBackStackEntry != null) {
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedFormula", mwVal)
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedLabel", label)
-            navController.popBackStack()
-        } else if (onSendToTape != null) {
-            onSendToTape.invoke(label, mwVal)
-        }
+        returnTapeImportResult(
+            navController = navController,
+            onSendToTape = onSendToTape,
+            result = TapeImportResult(label, mwVal, state.totalMass.takeIf { hasValidMass }, "g/mol")
+        )
     }
 
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(if (importMode) "Molar Mass (Tape Mode)" else "Molar Mass Calculator") },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Molar Mass Calculator",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -99,19 +120,6 @@ fun MolarMassCalculatorScreen(
                 actions = {
                     val shareText = "Molar Mass Calculator\n\nFormula: ${state.formula}\nMolar Mass: ${if (state.totalMass > 0) String.format("%.4f", state.totalMass) else "0.0000"} g/mol\n\nComposition:\n" + state.elements.joinToString("\n") { "- ${it.symbol}: ${it.count} x ${it.atomicWeight} = ${String.format("%.4f", it.mass)} (${String.format("%.2f", it.percentage)}%)" }
                     if (state.totalMass > 0) { ShareAction(text = shareText) }
-
-                    if (importMode || onSendToTape != null) {
-                        IconButton(
-                            onClick = { sendToTapeAction() },
-                            modifier = Modifier.testTag(if (importMode) "action_return_to_tape" else "action_send_to_tape")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ReceiptLong,
-                                contentDescription = if (importMode) "Calculate & Return to Tape" else "Send to Tape",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
 
                     IconButton(onClick = { dashboardViewModel.toggleFavorite("molar_mass") }) {
                         Icon(
@@ -122,6 +130,26 @@ fun MolarMassCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                val preview = if (hasValidMass) {
+                    "MW = ${formatTapePreviewValue(state.totalMass)} g/mol"
+                } else {
+                    "Enter a chemical formula"
+                }
+                val btnText = if (hasValidMass) {
+                    "Return MW (${formatTapePreviewValue(state.totalMass)} g/mol) to Tape"
+                } else {
+                    "Calculate & Return to Tape"
+                }
+                SmartLabTapeReturnBar(
+                    enabled = hasValidMass,
+                    previewText = preview,
+                    buttonText = btnText,
+                    onReturn = sendToTapeAction
+                )
+            }
         }
     ) { padding ->
         Column(
@@ -130,39 +158,10 @@ fun MolarMassCalculatorScreen(
                 .padding(padding)
         ) {
             if (importMode) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp)
-                        .testTag("tape_import_mode_banner"),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ReceiptLong,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(
-                                text = "Smart Lab Tape Mode",
-                                fontWeight = FontWeight.Bold,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
-                            Text(
-                                text = "Enter chemical formula and tap 'Calculate & Return to Tape'.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-                }
+                SmartLabTapeModeBanner(
+                    hint = "Enter a chemical formula (e.g. NaCl or CuSO4*5H2O) to return its molar mass (g/mol) to Smart Lab Tape.",
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
             }
             // Header Info & Input
             Column(
@@ -263,20 +262,7 @@ fun MolarMassCalculatorScreen(
                 }
             }
 
-            if (importMode || onSendToTape != null) {
-                Button(
-                    onClick = { sendToTapeAction() },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
-                        .testTag(if (importMode) "calculate_and_return_to_tape_button" else "button_send_to_tape"),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.ReceiptLong, contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text(if (importMode) "Calculate & Return to Tape" else "Send Context to Smart Lab Tape")
-                }
-            }
+
 
             HorizontalDivider()
 

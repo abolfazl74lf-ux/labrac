@@ -1,63 +1,65 @@
 package com.example.ui.education
 
-/**
- * High-level tutorial categories for the LabRAC Education hub.
- */
-enum class EducationCategory(val label: String) {
-    ALL("All"),
-    GETTING_STARTED("Getting Started"),
-    SPECTROSCOPY("Spectroscopy"),
-    SOLUTIONS_MATH("Solutions & Math"),
-    KINETICS_STABILITY("Kinetics & Stability"),
-    LAB_TECHNIQUES("Lab Techniques")
-}
+import androidx.compose.ui.graphics.vector.ImageVector
 
 /**
- * Playback source strategy for an [EducationVideo].
+ * Single playable lesson inside an imported course pack.
  */
-enum class VideoSourceType {
-    /** Direct `.mp4` / streaming URL played natively in-app. */
-    DIRECT_MP4,
-    /** YouTube / Aparat / Vimeo URL opened in an embedded WebView with external fallback. */
-    WEB_EMBED,
-    /** Optional bundled offline video resource name inside `res/raw/`. */
-    LOCAL_RAW
-}
+data class LessonItem(
+    val id: String,
+    val order: Int,
+    val title: String,
+    val durationLabel: String = "",
+    val videoFileName: String,
+    val subtitleFileName: String? = null
+)
 
 /**
- * Immutable tutorial entry displayed in the LabRAC Education Video Tutorials Hub.
+ * Top-level course displayed in the LabRAC Education category list.
  */
-data class EducationVideo(
+data class EducationCourse(
     val id: String,
     val title: String,
-    val description: String,
-    val category: EducationCategory,
-    val durationLabel: String,
-    val level: String,
-    val sourceType: VideoSourceType,
-    val videoUrl: String,
-    val thumbnailUrl: String? = null,
-    val linkedToolId: String? = null,
-    val isFeatured: Boolean = false
+    val subtitle: String,
+    val icon: ImageVector,
+    val languageBadge: String = "Persian Audio • EN Subtitles",
+    val downloadPageUrl: String = "",
+    val lessons: List<LessonItem> = emptyList()
 )
 
 /**
- * Filter pill selection on the Education hub screen.
+ * Timed subtitle cue parsed from an `.srt` or `.vtt` file.
  */
-enum class EducationFilter(val label: String, val category: EducationCategory? = null) {
-    ALL("All", EducationCategory.ALL),
-    BOOKMARKED("Bookmarked", null),
-    GETTING_STARTED("Getting Started", EducationCategory.GETTING_STARTED),
-    SPECTROSCOPY("Spectroscopy", EducationCategory.SPECTROSCOPY),
-    SOLUTIONS_MATH("Solutions & Math", EducationCategory.SOLUTIONS_MATH),
-    KINETICS_STABILITY("Kinetics & Stability", EducationCategory.KINETICS_STABILITY),
-    LAB_TECHNIQUES("Lab Techniques", EducationCategory.LAB_TECHNIQUES)
-}
+data class SubtitleCue(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String
+)
 
 /**
- * Persisted learner progress snapshot.
+ * Locally extracted offline course pack metadata.
+ */
+data class InstalledCoursePack(
+    val courseId: String,
+    val directoryPath: String,
+    val lessons: List<LessonItem> = emptyList(),
+    val importedAtMs: Long = 0L
+)
+
+/**
+ * Persisted learner progress and imported offline course packs.
  */
 data class EducationProgressState(
-    val watchedVideoIds: Set<String> = emptySet(),
-    val bookmarkedVideoIds: Set<String> = emptySet()
+    val watchedLessonIds: Set<String> = emptySet(),
+    val installedPacks: Map<String, InstalledCoursePack> = emptyMap()
 )
+
+/**
+ * Transient import status emitted when unpacking a `.zip` / `.labrac` course pack.
+ */
+sealed interface CoursePackImportState {
+    data object Idle : CoursePackImportState
+    data class Importing(val courseId: String, val message: String = "Importing course pack...") : CoursePackImportState
+    data class Success(val courseId: String, val lessonCount: Int, val subtitleCount: Int) : CoursePackImportState
+    data class Error(val courseId: String, val message: String) : CoursePackImportState
+}

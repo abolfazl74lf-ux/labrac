@@ -20,26 +20,59 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeImportResult
+import com.example.ui.calculators.labtape.formatTapePreviewValue
+import com.example.ui.calculators.labtape.returnTapeImportResult
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AtomEconomyCalculatorScreen(
     viewModel: AtomEconomyViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val desiredProductMass by viewModel.desiredProductMass.collectAsStateWithLifecycle()
     val totalReactantsMass by viewModel.totalReactantsMass.collectAsStateWithLifecycle()
     val result by viewModel.result.collectAsStateWithLifecycle()
 
-    
+    val numericPct = remember(result) {
+        Regex("""-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?""").find(result)?.value?.toDoubleOrNull()?.takeIf { it.isFinite() }
+    }
+    val formulaExpr = remember(desiredProductMass, totalReactantsMass) {
+        if (desiredProductMass.isNotBlank() && totalReactantsMass.isNotBlank()) {
+            "($desiredProductMass / $totalReactantsMass) * 100"
+        } else "Atom Economy"
+    }
+
     val dashboardViewModel = LocalDashboardViewModel.current
     val favorites by dashboardViewModel.favorites.collectAsStateWithLifecycle()
     val isFavorite = favorites.contains("atom_economy")
-    
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Atom Economy") },
+                title = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            "Atom Economy",
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -57,6 +90,26 @@ fun AtomEconomyCalculatorScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                val preview = numericPct?.let { "Atom Economy = ${formatTapePreviewValue(it)} %" } ?: "Enter product and reactant molar masses"
+                val btnText = numericPct?.let { "Return Atom Economy (${formatTapePreviewValue(it)} %) to Tape" } ?: "Calculate & Return to Tape"
+                SmartLabTapeReturnBar(
+                    enabled = numericPct != null,
+                    previewText = preview,
+                    buttonText = btnText,
+                    onReturn = {
+                        numericPct?.let { pct ->
+                            returnTapeImportResult(
+                                navController = navController,
+                                onSendToTape = onSendToTape,
+                                result = TapeImportResult("Atom Economy (%)", formulaExpr, pct, "%")
+                            )
+                        }
+                    }
+                )
+            }
         }
     ) { padding ->
         Column(
@@ -66,6 +119,11 @@ fun AtomEconomyCalculatorScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (importMode) {
+                SmartLabTapeModeBanner(
+                    hint = "Enter desired product and total reactant molar masses to return Atom Economy (%) to Smart Lab Tape."
+                )
+            }
             OutlinedTextField(
                 value = desiredProductMass,
                 onValueChange = { viewModel.desiredProductMass.value = it },

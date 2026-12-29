@@ -39,6 +39,8 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
 import java.util.Locale
 import kotlin.math.sin
 
@@ -52,7 +54,8 @@ private enum class BufferLibraryFilter(val label: String) {
 @Composable
 fun BufferLibraryScreen(
     onNavigateToCalculator: (String) -> Unit,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false
 ) {
     var showTheorySheet by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
@@ -111,23 +114,31 @@ fun BufferLibraryScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = "Buffer Preparation Library",
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Henderson-Hasselbalch & Complex Biological Buffers",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = "Buffer Preparation Library",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Henderson-Hasselbalch & Complex Biological Buffers",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
                     }
                 },
                 navigationIcon = {
@@ -151,6 +162,13 @@ fun BufferLibraryScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            if (importMode) {
+                item {
+                    SmartLabTapeModeBanner(
+                        hint = "Select any buffer system below to calculate component masses or titrant volume and return to Smart Lab Tape."
+                    )
+                }
+            }
             // Search & Quick Category Filter Card
             item {
                 Card(

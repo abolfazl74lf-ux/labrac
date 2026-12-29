@@ -1,31 +1,48 @@
 package com.example
 
 import com.example.ui.calculators.labtape.STANDALONE_LAB_TOOLS
+import com.example.ui.calculators.labtape.STANDALONE_LAB_TOOL_SECTIONS
+import com.example.ui.calculators.labtape.resolveTapeUnit
 import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneLabToolsTest {
 
     @Test
-    fun testStandaloneLabToolsPopulated() {
-        assertTrue("Standalone lab tools should not be empty", STANDALONE_LAB_TOOLS.isNotEmpty())
-        assertTrue("Standalone lab tools should contain at least 60 tools, found ${STANDALONE_LAB_TOOLS.size}", STANDALONE_LAB_TOOLS.size >= 60)
+    fun testStandaloneLabToolsCuratedToScalarCalculators() {
+        assertEquals("Should contain exactly 29 quantitative calculators", 29, STANDALONE_LAB_TOOLS.size)
 
-        // Verify all required chemistry disciplines exist
-        val categories = STANDALONE_LAB_TOOLS.map { it.category }.distinct()
-        assertTrue("Should contain Solutions category", categories.contains("Solutions"))
-        assertTrue("Should contain Reactions category", categories.contains("Reactions"))
-        assertTrue("Should contain Physical category", categories.contains("Physical"))
-        assertTrue("Should contain Spectroscopy category", categories.contains("Spectroscopy"))
-        assertTrue("Should contain Safety category", categories.contains("Safety"))
-        assertTrue("Should contain Hardware & Ref category", categories.contains("Hardware & Ref"))
-        assertTrue("Should contain Research & AI category", categories.contains("Research & AI"))
+        val expectedCategories = listOf(
+            "Solutions & pH",
+            "Stoichiometry & Reactions",
+            "Physical Chemistry & Optics",
+            "Unit Conversion"
+        )
+        assertEquals(expectedCategories, STANDALONE_LAB_TOOL_SECTIONS)
+        assertEquals(expectedCategories, STANDALONE_LAB_TOOLS.map { it.category }.distinct())
 
         // Verify IDs are all unique
         val ids = STANDALONE_LAB_TOOLS.map { it.id }
         assertEquals("All tool IDs should be unique", ids.size, ids.distinct().size)
 
-        // Verify test tags and routes are non-empty
+        // Verify non-formula / drawing / safety / digitizer / duplicate tools are removed
+        val removedIds = listOf(
+            "chem_sketch", "structure_analyzer", "project_workflow",
+            "tlc_analyzer", "nmr_analyzer", "carbon_nmr_analyzer", "heteroatom_nmr_analyzer",
+            "ir_lookup", "raman_analyzer", "eds_analyzer", "ph_strip_analyzer",
+            "color_meter", "color_difference", "calibration_curve", "digital_ruler",
+            "nanoparticle_analyzer", "solubility_predictor", "chemical_equation_balancer",
+            "solvent_miscibility", "material_analysis", "chemical_databases",
+            "offline_sds", "chemical_incompatibility", "emergency_first_aid", "nfpa_704",
+            "ghs_symbols", "labware_cleaning", "waste_disposal", "spill_neutralization",
+            "periodic_table", "lab_calc_sheet", "stopwatch", "multitimer",
+            "my_materials", "notebook", "scientific_reference_center", "osmotic_pressure"
+        )
+        removedIds.forEach { removed ->
+            assertFalse("Non-scalar tool '$removed' must be removed", ids.contains(removed))
+        }
+
+        // Verify test tags and routes are valid
         STANDALONE_LAB_TOOLS.forEach { tool ->
             assertTrue("Tool ${tool.id} has empty title", tool.title.isNotBlank())
             assertTrue("Tool ${tool.id} has empty subtitle", tool.subtitle.isNotBlank())
@@ -36,48 +53,27 @@ class StandaloneLabToolsTest {
     }
 
     @Test
-    fun testKeyChemistryCalculatorsPresentInTapeList() {
-        val toolsMap = STANDALONE_LAB_TOOLS.associateBy { it.id }
-
-        // Solutions
-        assertNotNull("Molarity should be present", toolsMap["molarity"])
-        assertNotNull("Dilution should be present", toolsMap["dilution"])
-        assertNotNull("Species Conc should be present", toolsMap["species_conc"])
-        assertNotNull("Normality should be present", toolsMap["normality"])
-        assertNotNull("Buffer pH should be present", toolsMap["buffer_ph"])
-        assertNotNull("Molality should be present", toolsMap["molality"])
-
-        // Reactions
-        assertNotNull("Stoichiometry should be present", toolsMap["universal_stoichiometry"])
-        assertNotNull("Molar mass should be present", toolsMap["molar_mass"])
-        assertNotNull("Titration should be present", toolsMap["titration"])
-        assertNotNull("Yield should be present", toolsMap["percent_yield"])
-        assertNotNull("Balancer should be present", toolsMap["chemical_equation_balancer"])
-
-        // Physical
-        assertNotNull("Kinetics should be present", toolsMap["chemical_kinetics"])
-        assertNotNull("Thermo should be present", toolsMap["thermodynamics"])
-        assertNotNull("Colligative should be present", toolsMap["colligative_properties"])
-        assertNotNull("Beer-Lambert should be present", toolsMap["beer_lambert"])
-
-        // Spectroscopy
-        assertNotNull("1H NMR should be present", toolsMap["nmr_analyzer"])
-        assertNotNull("13C NMR should be present", toolsMap["carbon_nmr_analyzer"])
-        assertNotNull("IR should be present", toolsMap["ir_lookup"])
-        assertNotNull("Raman should be present", toolsMap["raman_analyzer"])
-        assertNotNull("JSME Structure should be present", toolsMap["structure_analyzer"])
-
-        // Safety
-        assertNotNull("Offline SDS should be present", toolsMap["offline_sds"])
-        assertNotNull("Incompatibility should be present", toolsMap["chemical_incompatibility"])
-        assertNotNull("First Aid should be present", toolsMap["emergency_first_aid"])
-        assertNotNull("NFPA should be present", toolsMap["nfpa_704"])
-
-        // Hardware & Ref
-        assertNotNull("Unit converter should be present", toolsMap["unit_converter"])
-        assertNotNull("Periodic table should be present", toolsMap["periodic_table"])
-        assertNotNull("Lab Calc sheet should be present", toolsMap["lab_calc_sheet"])
-        assertNotNull("pH strip should be present", toolsMap["ph_strip_analyzer"])
-        assertNotNull("Colorimeter should be present", toolsMap["color_meter"])
+    fun testResolveTapeUnitExplicitAndFallback() {
+        assertEquals("M", resolveTapeUnit("M", "Molarity"))
+        assertEquals("m", resolveTapeUnit("m", "Length"))
+        assertEquals("mL", resolveTapeUnit("mL", "Volume"))
+        assertEquals("g/mol", resolveTapeUnit("g/mol", "MW(H2O)"))
+        assertEquals("kJ/mol", resolveTapeUnit("kJ/mol", "Delta G"))
+        assertEquals("M", resolveTapeUnit(null, "Molarity (M)"))
+        assertEquals("g", resolveTapeUnit("", "Mass of NaCl (g)"))
+        assertEquals("g/mol", resolveTapeUnit("none", "Molar Mass (g/mol)"))
+        assertEquals("mL", resolveTapeUnit(null, "Stock Vol of HCl for 1 N (mL)"))
+        assertEquals("none", resolveTapeUnit(null, "MW(H2O)"))
+        assertEquals("none", resolveTapeUnit(null, "Calculation"))
+        assertEquals("pKa", resolveTapeUnit("pKa", "Acid pKa"))
+        assertEquals("s⁻¹", resolveTapeUnit("s⁻¹", "Rate constant k"))
+        assertEquals("h⁻¹", resolveTapeUnit("h⁻¹", "Decay rate"))
+        assertEquals("C", resolveTapeUnit("C", "Charge Q"))
+        assertEquals("mol/kg", resolveTapeUnit("mol/kg", "Molality"))
+        assertEquals("M⁻¹·cm⁻¹", resolveTapeUnit("M⁻¹·cm⁻¹", "Molar absorptivity"))
+        assertEquals("kDa", resolveTapeUnit("kDa", "Protein MW"))
+        assertEquals("mOsm/L", resolveTapeUnit("mOsm/L", "Osmolarity"))
+        assertEquals("eq", resolveTapeUnit("eq", "Electrons transferred"))
+        assertEquals("M⁻¹·cm⁻¹", resolveTapeUnit(null, "Epsilon (M⁻¹·cm⁻¹)"))
     }
 }

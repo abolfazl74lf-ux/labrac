@@ -23,6 +23,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.calculators.physical.kinetics.ResultItemRow
 import com.example.ui.theme.*
 import kotlinx.coroutines.launch
@@ -31,7 +37,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun BeerLambertScreen(
     viewModel: BeerLambertViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((String, String) -> Unit)? = null
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
@@ -61,6 +70,9 @@ fun BeerLambertScreen(
                     }
                 },
                 actions = {
+                    if (importMode) {
+                        SmartLabTapeTopBarBadge(modifier = Modifier.padding(end = 4.dp))
+                    }
                     IconButton(onClick = {
                         viewModel.resetInputs()
                         scope.launch { snackbarHostState.showSnackbar("Values reset to default") }
@@ -69,6 +81,49 @@ fun BeerLambertScreen(
                     }
                 }
             )
+        },
+        bottomBar = {
+            if (importMode) {
+                val options = remember(state) {
+                    val solved = state.solvedValue
+                    if (solved == null || !solved.isFinite()) emptyList()
+                    else when (state.solveTarget) {
+                        BeerLambertSolveTarget.ABSORBANCE -> buildList {
+                            state.calculatedAbsorbance?.let {
+                                add(TapeOutputOption("Absorbance A", "A = ε·b·c = ${"%.4f".format(it)}", it, "none"))
+                            }
+                            state.calculatedTransmittancePct?.let {
+                                add(TapeOutputOption("Transmittance %T", "100·10^(-A) = ${"%.2f".format(it)}", it, "%"))
+                            }
+                        }
+                        BeerLambertSolveTarget.CONCENTRATION -> buildList {
+                            state.concentrationMolar?.let {
+                                add(TapeOutputOption("Conc. c", "A / (ε·b) = ${"%.4e".format(it)}", it, "M"))
+                            }
+                            state.concentrationMillimolar?.let {
+                                add(TapeOutputOption("Conc. c (mM)", "c × 1000 = ${"%.4f".format(it)}", it, "mM"))
+                            }
+                            state.concentrationMicromolar?.let {
+                                add(TapeOutputOption("Conc. c (µM)", "c × 10^6 = ${"%.2f".format(it)}", it, "µM"))
+                            }
+                        }
+                        BeerLambertSolveTarget.EPSILON -> listOf(
+                            TapeOutputOption("Absorptivity ε", "A / (b·c) = ${"%.2f".format(solved)}", solved, "M⁻¹·cm⁻¹")
+                        )
+                        BeerLambertSolveTarget.PATH_LENGTH -> listOf(
+                            TapeOutputOption("Path Length b", "A / (ε·c) = ${"%.4f".format(solved)}", solved, "cm"),
+                            TapeOutputOption("Path Length b (mm)", "b × 10 = ${"%.2f".format(solved * 10.0)}", solved * 10.0, "mm")
+                        )
+                    }
+                }
+                SmartLabTapeReturnBar(
+                    options = options,
+                    selectionKey = state.solveTarget,
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    }
+                )
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = BackgroundLight
@@ -81,6 +136,11 @@ fun BeerLambertScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            if (importMode) {
+                SmartLabTapeModeBanner(
+                    hint = "Select A, c, ε, or b to solve with Beer-Lambert Law, then return the computed value and unit to Tape."
+                )
+            }
             // Solve Target Chips
             Card(
                 modifier = Modifier.fillMaxWidth(),

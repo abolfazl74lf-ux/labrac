@@ -38,6 +38,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.AudioGuidePlaceholderSheet
 import com.example.ui.components.ShareAction
 import com.example.ui.components.ToolScienceSheet
@@ -57,7 +63,10 @@ private val AccentRose = Color(0xFFF43F5E)
 @Composable
 fun PKaCalculatorScreen(
     viewModel: PKaViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((stepLabel: String, formula: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val selectedMethod by viewModel.selectedMethod.collectAsStateWithLifecycle()
@@ -94,24 +103,43 @@ fun PKaCalculatorScreen(
         PKaMethod.THERMODYNAMIC -> Pair(thermoResult?.pKa, thermoResult?.Ka)
     }
 
+    val tapeOptions = remember(currentPkaKa, selectedMethod, subMode) {
+        buildList {
+            currentPkaKa.first?.takeIf { it.isFinite() }?.let { pkaVal ->
+                add(TapeOutputOption("pKₐ", "${selectedMethod.title}: pKₐ", pkaVal, "pKa"))
+            }
+            currentPkaKa.second?.takeIf { it.isFinite() && it > 0.0 }?.let { kaVal ->
+                add(TapeOutputOption("Kₐ", "10^(-pKₐ)", kaVal, "M"))
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = "pKa Calculator",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Potentiometric, UV-Vis, Conductometric & ΔG°",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = "pKa Calculator",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Potentiometric, UV-Vis, Conductometric & ΔG°",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
                     }
                 },
                 navigationIcon = {
@@ -164,6 +192,18 @@ fun PKaCalculatorScreen(
                     containerColor = MaterialTheme.colorScheme.surface
                 )
             )
+        },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = selectedMethod to subMode,
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Enter valid experimental data to determine pKₐ"
+                )
+            }
         }
     ) { padding ->
         Box(
@@ -179,6 +219,13 @@ fun PKaCalculatorScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                if (importMode) {
+                    item {
+                        SmartLabTapeModeBanner(
+                            hint = "Determine pKₐ using any method below, then return pKₐ or Kₐ directly to Smart Lab Tape."
+                        )
+                    }
+                }
                 // Method Tab Selector (Material vector icons + crisp single-line labels)
                 item {
                     MethodSegmentedTabs(

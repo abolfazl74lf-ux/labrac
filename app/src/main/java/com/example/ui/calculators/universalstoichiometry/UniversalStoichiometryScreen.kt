@@ -33,11 +33,17 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.dashboard.DashboardViewModel
 import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import androidx.compose.material.icons.filled.ReceiptLong
 import kotlinx.coroutines.launch
 
@@ -63,20 +69,21 @@ fun UniversalStoichiometryScreen(
     val favorites = dashboardViewModel?.favorites?.collectAsStateWithLifecycle()?.value ?: emptySet()
     val isFavorite = favorites.contains("universal_stoichiometry")
 
-    val sendToTapeAction = {
-        val formula = when {
-            state.molesText.isNotBlank() && state.molesText.toDoubleOrNull() != null -> state.molesText
-            state.massText.isNotBlank() && state.massText.toDoubleOrNull() != null -> state.massText
-            state.gasVolumeText.isNotBlank() && state.gasVolumeText.toDoubleOrNull() != null -> state.gasVolumeText
-            else -> "1"
-        }
-        val label = if (state.molesText.isNotBlank()) "Stoichiometry (Moles: ${state.molesText})" else "Stoichiometry (Mass: ${state.massText} g)"
-        if (navController?.previousBackStackEntry != null) {
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedFormula", formula)
-            navController.previousBackStackEntry?.savedStateHandle?.set("importedLabel", label)
-            navController.popBackStack()
-        } else if (onSendToTape != null) {
-            onSendToTape.invoke(label, formula)
+    val tapeOptions = remember(state.molesText, state.massText, state.gasVolumeText, state.molarMass, state.formula) {
+        val fLabel = state.formula.trim().ifBlank { "Substance" }
+        buildList {
+            state.molesText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let { mol ->
+                add(TapeOutputOption("Moles", "$fLabel moles", mol, "mol"))
+            }
+            state.massText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let { g ->
+                add(TapeOutputOption("Mass", "$fLabel mass", g, "g"))
+            }
+            state.gasVolumeText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let { l ->
+                add(TapeOutputOption("Gas Vol", "$fLabel gas volume", l, "L"))
+            }
+            if (state.molarMass.isFinite() && state.molarMass > 0.0) {
+                add(TapeOutputOption("MW", "MW($fLabel)", state.molarMass, "g/mol"))
+            }
         }
     }
 
@@ -91,17 +98,29 @@ fun UniversalStoichiometryScreen(
         topBar = {
             TopAppBar(
                 title = {
-                    Column {
-                        Text(
-                            text = if (importMode) "Stoichiometry (Tape Mode)" else "Universal Stoichiometry",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "Live Omnidirectional Converter",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f, fill = false)) {
+                            Text(
+                                text = "Universal Stoichiometry",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Live Omnidirectional Converter",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge()
+                        }
                     }
                 },
                 navigationIcon = {
@@ -110,18 +129,6 @@ fun UniversalStoichiometryScreen(
                     }
                 },
                 actions = {
-                    if (importMode || onSendToTape != null) {
-                        IconButton(
-                            onClick = { sendToTapeAction() },
-                            modifier = Modifier.testTag(if (importMode) "action_return_to_tape" else "action_send_to_tape")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ReceiptLong,
-                                contentDescription = if (importMode) "Calculate & Return to Tape" else "Send to Tape",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
                     IconButton(
                         onClick = {
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -159,6 +166,18 @@ fun UniversalStoichiometryScreen(
                 )
             )
         },
+        bottomBar = {
+            if (importMode || onSendToTape != null) {
+                SmartLabTapeReturnBar(
+                    options = tapeOptions,
+                    selectionKey = state.formula,
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    },
+                    emptyHint = "Enter moles, mass, or gas volume"
+                )
+            }
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background
     ) { padding ->
@@ -170,19 +189,11 @@ fun UniversalStoichiometryScreen(
             verticalArrangement = Arrangement.spacedBy(16.dp),
             contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp)
         ) {
-            if (importMode || onSendToTape != null) {
+            if (importMode) {
                 item {
-                    Button(
-                        onClick = { sendToTapeAction() },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag(if (importMode) "calculate_and_return_to_tape_button" else "button_send_to_tape"),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.ReceiptLong, contentDescription = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(if (importMode) "Calculate & Return to Tape" else "Send Context to Smart Lab Tape")
-                    }
+                    SmartLabTapeModeBanner(
+                        hint = "Enter any amount below, then pick Moles (mol), Mass (g), Gas Vol (L), or MW (g/mol) to return to Smart Lab Tape."
+                    )
                 }
             }
 

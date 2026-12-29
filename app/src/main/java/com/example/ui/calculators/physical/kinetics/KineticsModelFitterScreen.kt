@@ -86,6 +86,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
+import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
+import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.returnTapeImportResult
 import com.example.ui.components.AudioGuidePlaceholderSheet
 import com.example.ui.components.ToolScienceSheet
 import com.example.ui.theme.BackgroundLight
@@ -106,7 +112,10 @@ fun KineticsModelFitterScreen(
     viewModel: KineticExperimentsViewModel,
     experimentId: String,
     onBack: () -> Unit,
-    onOpenArrhenius: () -> Unit = {}
+    onOpenArrhenius: () -> Unit = {},
+    importMode: Boolean = false,
+    navController: NavController? = null,
+    onSendToTape: ((String, String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
@@ -179,6 +188,9 @@ fun KineticsModelFitterScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        if (importMode) {
+                            SmartLabTapeTopBarBadge(modifier = Modifier.padding(end = 2.dp))
+                        }
                         IconButton(
                             onClick = {
                                 val currentExp = experiment
@@ -244,6 +256,49 @@ fun KineticsModelFitterScreen(
                 )
             )
         },
+        bottomBar = {
+            if (importMode) {
+                val success = fitResult as? KineticFitSuiteResult.Success
+                val model = success?.let { s ->
+                    s.modelsRankedByAicc.find { it.modelType == selectedModelForInspection } ?: s.bestModel
+                }
+                val timeUnitLabel = experiment?.timeUnit?.label ?: "min"
+                val options = remember(model, timeUnitLabel) {
+                    if (model == null) emptyList()
+                    else buildList {
+                        model.parameters.forEach { param ->
+                            if (param.value.isFinite()) {
+                                add(
+                                    TapeOutputOption(
+                                        label = "${param.symbol} (${model.modelType.shortName})",
+                                        expression = "${model.modelType.shortName} ${param.name}",
+                                        value = param.value,
+                                        unit = param.unit.ifBlank { "none" }
+                                    )
+                                )
+                            }
+                        }
+                        model.halfLife?.takeIf { it.isFinite() }?.let { hl ->
+                            add(TapeOutputOption("t₁/₂", "${model.modelType.shortName} half-life", hl, timeUnitLabel))
+                        }
+                        model.t90?.takeIf { it.isFinite() }?.let { t90 ->
+                            add(TapeOutputOption("t₉₀%", "${model.modelType.shortName} t90%", t90, timeUnitLabel))
+                        }
+                        if (model.rSquared.isFinite()) {
+                            add(TapeOutputOption("R²", "${model.modelType.shortName} fit R²", model.rSquared, "none"))
+                        }
+                    }
+                }
+                SmartLabTapeReturnBar(
+                    options = options,
+                    selectionKey = "${model?.modelType}_${experiment?.id}",
+                    emptyHint = "Fit dataset on Tab 2 to select k, t₁/₂, or R²",
+                    onReturn = { opt ->
+                        returnTapeImportResult(navController, onSendToTape, opt.toImportResult())
+                    }
+                )
+            }
+        },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = BackgroundLight
     ) { padding ->
@@ -252,6 +307,15 @@ fun KineticsModelFitterScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
+            if (importMode) {
+                Surface(color = MaterialTheme.colorScheme.surface) {
+                    Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        SmartLabTapeModeBanner(
+                            hint = "Fit your kinetic dataset on Fit & AIC, then choose a rate constant, t₁/₂, or R² below to return to Tape."
+                        )
+                    }
+                }
+            }
             PrimaryTabRow(
                 selectedTabIndex = selectedTab,
                 containerColor = MaterialTheme.colorScheme.surface
