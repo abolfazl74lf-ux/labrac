@@ -147,59 +147,160 @@ class MolarityViewModel : ViewModel() {
             conc = makeField(input.conc, c, input.concUnit.multiplier),
             concUnit = input.concUnit,
             molarity = makeField(input.molarity, mol, input.molarityUnit.multiplier),
-            molarityUnit = input.molarityUnit
+            molarityUnit = input.molarityUnit,
+            rawMassBaseG = m,
+            rawMwBaseGMol = mw,
+            rawVolBaseL = v,
+            rawConcBaseGL = c,
+            rawMolarityBaseM = mol
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), MolarityUiState())
 
     private fun format(value: Double): String {
         if (value == 0.0) return "0"
         val abs = kotlin.math.abs(value)
-        return if (abs < 1e-4 || abs > 1e6) {
+        return if (abs < 1e-3 || abs >= 1e5) {
             String.format(java.util.Locale.US, "%.4e", value)
+                .replace("e+0", "e")
+                .replace("e+", "e")
         } else {
             String.format(java.util.Locale.US, "%.4f", value).trimEnd('0').trimEnd('.')
         }
     }
 
+    private fun formatExactFormulaNumber(baseVal: Double): String {
+        if (baseVal == 0.0) return "0"
+        val absVal = kotlin.math.abs(baseVal)
+        return if (baseVal % 1.0 == 0.0 && absVal < 1e9) {
+            baseVal.toLong().toString()
+        } else {
+            val s = String.format(java.util.Locale.US, "%.8g", baseVal)
+            if (s.contains(".") && !s.contains("e", ignoreCase = true)) {
+                s.trimEnd('0').trimEnd('.')
+            } else {
+                s.replace("e+0", "e").replace("e+", "e")
+            }
+        }
+    }
+
     /**
-     * Dynamically constructs the mathematical formula and step label based on
+     * Builds a full-precision [TapeImportResult] respecting the solved field's active unit dropdown
+     * and embedding the exact unit conversion factor directly in the Smart Lab Tape expression.
+     */
+    fun getTapeImportResult(uiState: MolarityUiState): com.example.ui.calculators.labtape.TapeImportResult? {
+        val mBase = uiState.rawMassBaseG ?: uiState.mass.text.toDoubleOrNull()?.times(uiState.massUnit.multiplier)
+        val mwBase = uiState.rawMwBaseGMol ?: uiState.mw.text.toDoubleOrNull()?.times(uiState.mwUnit.multiplier)
+        val vBase = uiState.rawVolBaseL ?: uiState.volume.text.toDoubleOrNull()?.times(uiState.volUnit.multiplier)
+        val cBase = uiState.rawConcBaseGL ?: uiState.conc.text.toDoubleOrNull()?.times(uiState.concUnit.multiplier)
+        val molBase = uiState.rawMolarityBaseM ?: uiState.molarity.text.toDoubleOrNull()?.times(uiState.molarityUnit.multiplier)
+
+        val factorFromBase: (Double) -> Double = { unitMultiplier -> 1.0 / unitMultiplier }
+
+        return when {
+            uiState.mass.isCalculated && mBase != null && mBase.isFinite() -> {
+                val factor = factorFromBase(uiState.massUnit.multiplier)
+                val baseExpr = when {
+                    molBase != null && mwBase != null && vBase != null ->
+                        "${formatExactFormulaNumber(molBase)} * ${formatExactFormulaNumber(mwBase)} * ${formatExactFormulaNumber(vBase)}"
+                    cBase != null && vBase != null ->
+                        "${formatExactFormulaNumber(cBase)} * ${formatExactFormulaNumber(vBase)}"
+                    else -> formatExactFormulaNumber(mBase)
+                }
+                val expr = com.example.ui.calculators.labtape.TapeUnitConverter.wrapWithFactor(baseExpr, factor)
+                com.example.ui.calculators.labtape.TapeImportResult(
+                    label = "Mass",
+                    expression = expr,
+                    value = mBase * factor,
+                    unit = uiState.massUnit.label
+                )
+            }
+            uiState.volume.isCalculated && vBase != null && vBase.isFinite() -> {
+                val factor = factorFromBase(uiState.volUnit.multiplier)
+                val baseExpr = when {
+                    mBase != null && mwBase != null && molBase != null ->
+                        "${formatExactFormulaNumber(mBase)} / (${formatExactFormulaNumber(mwBase)} * ${formatExactFormulaNumber(molBase)})"
+                    mBase != null && cBase != null ->
+                        "${formatExactFormulaNumber(mBase)} / ${formatExactFormulaNumber(cBase)}"
+                    else -> formatExactFormulaNumber(vBase)
+                }
+                val expr = com.example.ui.calculators.labtape.TapeUnitConverter.wrapWithFactor(baseExpr, factor)
+                com.example.ui.calculators.labtape.TapeImportResult(
+                    label = "Volume",
+                    expression = expr,
+                    value = vBase * factor,
+                    unit = uiState.volUnit.label
+                )
+            }
+            uiState.mw.isCalculated && mwBase != null && mwBase.isFinite() -> {
+                val factor = factorFromBase(uiState.mwUnit.multiplier)
+                val baseExpr = when {
+                    mBase != null && molBase != null && vBase != null ->
+                        "${formatExactFormulaNumber(mBase)} / (${formatExactFormulaNumber(molBase)} * ${formatExactFormulaNumber(vBase)})"
+                    cBase != null && molBase != null ->
+                        "${formatExactFormulaNumber(cBase)} / ${formatExactFormulaNumber(molBase)}"
+                    else -> formatExactFormulaNumber(mwBase)
+                }
+                val expr = com.example.ui.calculators.labtape.TapeUnitConverter.wrapWithFactor(baseExpr, factor)
+                com.example.ui.calculators.labtape.TapeImportResult(
+                    label = "Molar Mass",
+                    expression = expr,
+                    value = mwBase * factor,
+                    unit = uiState.mwUnit.label
+                )
+            }
+            uiState.conc.isCalculated && !uiState.molarity.isCalculated && cBase != null && cBase.isFinite() -> {
+                val factor = factorFromBase(uiState.concUnit.multiplier)
+                val baseExpr = when {
+                    mBase != null && vBase != null ->
+                        "${formatExactFormulaNumber(mBase)} / ${formatExactFormulaNumber(vBase)}"
+                    molBase != null && mwBase != null ->
+                        "${formatExactFormulaNumber(molBase)} * ${formatExactFormulaNumber(mwBase)}"
+                    else -> formatExactFormulaNumber(cBase)
+                }
+                val expr = com.example.ui.calculators.labtape.TapeUnitConverter.wrapWithFactor(baseExpr, factor)
+                com.example.ui.calculators.labtape.TapeImportResult(
+                    label = "Concentration",
+                    expression = expr,
+                    value = cBase * factor,
+                    unit = uiState.concUnit.label
+                )
+            }
+            uiState.molarity.isCalculated && molBase != null && molBase.isFinite() -> {
+                val factor = factorFromBase(uiState.molarityUnit.multiplier)
+                val baseExpr = when {
+                    mBase != null && mwBase != null && vBase != null ->
+                        "${formatExactFormulaNumber(mBase)} / (${formatExactFormulaNumber(mwBase)} * ${formatExactFormulaNumber(vBase)})"
+                    cBase != null && mwBase != null ->
+                        "${formatExactFormulaNumber(cBase)} / ${formatExactFormulaNumber(mwBase)}"
+                    else -> formatExactFormulaNumber(molBase)
+                }
+                val expr = com.example.ui.calculators.labtape.TapeUnitConverter.wrapWithFactor(baseExpr, factor)
+                com.example.ui.calculators.labtape.TapeImportResult(
+                    label = "Molarity",
+                    expression = expr,
+                    value = molBase * factor,
+                    unit = uiState.molarityUnit.label
+                )
+            }
+            else -> null
+        }
+    }
+
+    /**
+     * Dynamically constructs the mathematical formula and clean step label based on
      * which field in the omni-directional calculator was calculated/targeted.
      */
     fun getExportFormula(uiState: MolarityUiState): Pair<String, String> {
-        fun toBase(rawText: String, multiplier: Double, defaultVal: Double): String {
-            val num = rawText.toDoubleOrNull() ?: defaultVal
-            val baseVal = num * multiplier
-            return if (baseVal == 0.0) "0"
-            else if (baseVal % 1.0 == 0.0 && kotlin.math.abs(baseVal) < 1e9) baseVal.toLong().toString()
-            else {
-                val s = String.format(java.util.Locale.US, "%.6g", baseVal)
-                if (s.contains(".") && !s.contains("e", ignoreCase = true)) s.trimEnd('0').trimEnd('.') else s
-            }
+        val result = getTapeImportResult(uiState)
+        if (result != null) {
+            return result.expression to result.label
         }
-
-        val massVal = toBase(uiState.mass.text, uiState.massUnit.multiplier, 1.0)
-        val mwVal = toBase(uiState.mw.text, uiState.mwUnit.multiplier, 177.0)
-        val volVal = toBase(uiState.volume.text, uiState.volUnit.multiplier, 1.0)
-        val molVal = toBase(uiState.molarity.text, uiState.molarityUnit.multiplier, 1.0)
-
-        return when {
-            uiState.mass.isCalculated -> {
-                "$molVal * $mwVal * $volVal" to "Mass (g)"
-            }
-            uiState.volume.isCalculated -> {
-                "$massVal / ($mwVal * $molVal)" to "Volume (L)"
-            }
-            uiState.mw.isCalculated -> {
-                "$massVal / ($molVal * $volVal)" to "Molar Mass (g/mol)"
-            }
-            uiState.conc.isCalculated && !uiState.molarity.isCalculated -> {
-                "$massVal / $volVal" to "Concentration"
-            }
-            else -> {
-                // Target is Molarity (or fallback)
-                "$massVal / ($mwVal * $volVal)" to "Molarity (M)"
-            }
-        }
+        val mBase = uiState.rawMassBaseG ?: uiState.mass.text.toDoubleOrNull()?.times(uiState.massUnit.multiplier) ?: 1.0
+        val mwBase = uiState.rawMwBaseGMol ?: uiState.mw.text.toDoubleOrNull()?.times(uiState.mwUnit.multiplier) ?: 177.0
+        val vBase = uiState.rawVolBaseL ?: uiState.volume.text.toDoubleOrNull()?.times(uiState.volUnit.multiplier) ?: 1.0
+        val baseExpr = "${formatExactFormulaNumber(mBase)} / (${formatExactFormulaNumber(mwBase)} * ${formatExactFormulaNumber(vBase)})"
+        val expr = com.example.ui.calculators.labtape.TapeUnitConverter.wrapWithFactor(baseExpr, 1.0 / uiState.molarityUnit.multiplier)
+        return expr to "Molarity"
     }
 }
 
@@ -223,7 +324,12 @@ data class MolarityUiState(
     val mw: FieldState = FieldState(), val mwUnit: MwUnit = MwUnit.g_mol,
     val volume: FieldState = FieldState(), val volUnit: VolUnit = VolUnit.L,
     val conc: FieldState = FieldState(), val concUnit: ConcUnit = ConcUnit.g_L,
-    val molarity: FieldState = FieldState(), val molarityUnit: MolUnit = MolUnit.M
+    val molarity: FieldState = FieldState(), val molarityUnit: MolUnit = MolUnit.M,
+    val rawMassBaseG: Double? = null,
+    val rawMwBaseGMol: Double? = null,
+    val rawVolBaseL: Double? = null,
+    val rawConcBaseGL: Double? = null,
+    val rawMolarityBaseM: Double? = null
 )
 
 enum class MassUnit(val label: String, val multiplier: Double) {

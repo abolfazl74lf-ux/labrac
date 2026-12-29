@@ -2,9 +2,8 @@ package com.example.ui.calculators.voltammetry
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -131,10 +130,9 @@ fun TafelTab(
     var ewText by remember { mutableStateOf("27.92") }
     var densityText by remember { mutableStateOf("7.87") }
 
-    val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.CHART_OR_SPECTRUM,
+        onImageReady = { uri ->
             scope.launch {
                 val bmp = withContext(Dispatchers.IO) {
                     runCatching {
@@ -155,7 +153,7 @@ fun TafelTab(
                 }
             }
         }
-    }
+    )
 
     val eEqV = VoltammetryMathEngine.parseDouble(eEqText) ?: 0.0
     val ewVal = VoltammetryMathEngine.parseDouble(ewText)
@@ -306,7 +304,7 @@ fun TafelTab(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    imageImporter.launchGallery()
                                 },
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                             ) {

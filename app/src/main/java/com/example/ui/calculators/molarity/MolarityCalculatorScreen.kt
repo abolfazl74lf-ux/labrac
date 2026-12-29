@@ -57,33 +57,19 @@ fun MolarityCalculatorScreen(
 
     var showTheorySheet by remember { mutableStateOf(false) }
 
-    val resolvedUnit = when {
-        uiState.mass.isCalculated -> "g"
-        uiState.volume.isCalculated -> "L"
-        uiState.mw.isCalculated -> "g/mol"
-        uiState.conc.isCalculated && !uiState.molarity.isCalculated -> "g/L"
-        else -> "M"
-    }
-    val (exportFormula, exportLabel) = viewModel.getExportFormula(uiState)
-    val resolvedValue: Double? = when {
-        uiState.mass.isCalculated -> uiState.mass.text.toDoubleOrNull()?.times(uiState.massUnit.multiplier)
-        uiState.volume.isCalculated -> uiState.volume.text.toDoubleOrNull()?.times(uiState.volUnit.multiplier)
-        uiState.mw.isCalculated -> uiState.mw.text.toDoubleOrNull()?.times(uiState.mwUnit.multiplier)
-        uiState.conc.isCalculated && !uiState.molarity.isCalculated -> uiState.conc.text.toDoubleOrNull()?.times(uiState.concUnit.multiplier)
-        else -> uiState.molarity.text.toDoubleOrNull()?.times(uiState.molarityUnit.multiplier)
-    }?.takeIf { it.isFinite() }
+    val importResult = viewModel.getTapeImportResult(uiState)
+    val resolvedValue: Double? = importResult?.value
+    val resolvedUnit = importResult?.unit ?: uiState.molarityUnit.label
+    val exportLabel = importResult?.label ?: "Molarity"
 
     val sendToTapeAction = {
-        returnTapeImportResult(
-            navController = navController,
-            onSendToTape = onSendToTape,
-            result = TapeImportResult(
-                label = exportLabel,
-                expression = exportFormula,
-                value = resolvedValue,
-                unit = resolvedUnit
+        if (importResult != null) {
+            returnTapeImportResult(
+                navController = navController,
+                onSendToTape = onSendToTape,
+                result = importResult
             )
-        )
+        }
     }
 
     if (showTheorySheet) {
@@ -136,23 +122,25 @@ fun MolarityCalculatorScreen(
             )
         },
         bottomBar = {
-            if (importMode || onSendToTape != null) {
-                val targetName = exportLabel.substringBefore(" (")
+            if (importMode || onSendToTape != null || navController != null) {
                 val preview = if (resolvedValue != null) {
                     "$exportLabel = ${formatTapePreviewValue(resolvedValue)} $resolvedUnit"
                 } else {
                     "Enter known values to calculate"
                 }
                 val btnText = if (resolvedValue != null) {
-                    "Return $targetName (${formatTapePreviewValue(resolvedValue)} $resolvedUnit) to Tape"
+                    "Return $exportLabel (${formatTapePreviewValue(resolvedValue)} $resolvedUnit) to Tape"
                 } else {
                     "Calculate & Return to Tape"
                 }
                 SmartLabTapeReturnBar(
-                    enabled = resolvedValue != null,
+                    enabled = resolvedValue != null && importResult != null,
                     previewText = preview,
                     onReturn = sendToTapeAction,
-                    buttonText = btnText
+                    buttonText = btnText,
+                    isTapeMode = importMode,
+                    importResult = importResult,
+                    navController = navController
                 )
             }
         }

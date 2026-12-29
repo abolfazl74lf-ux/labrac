@@ -8,6 +8,8 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -167,27 +169,38 @@ fun TlcProfileDetailScreen(
     // Camera capture staging state
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var activeReviewCameraFile by remember { mutableStateOf<File?>(null) }
+
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.COLOR_ACCURATE
+    ) { finalUri: Uri ->
+        val fileToClean = activeReviewCameraFile
+        activeReviewCameraFile = null
+        viewModel.createNewPlate(
+            profileId = profile.id,
+            sourceImageUri = finalUri,
+            openInEditor = true,
+            onCreated = { createdPlate ->
+                fileToClean?.delete()
+                onOpenPlateEditor(createdPlate.id)
+            }
+        )
+    }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success: Boolean ->
         val capturedUri = pendingCameraUri
         val capturedFile = pendingCameraFile
+        pendingCameraFile = null
+        pendingCameraUri = null
         if (success && capturedUri != null) {
-            viewModel.createNewPlate(
-                profileId = profile.id,
-                sourceImageUri = capturedUri,
-                openInEditor = true,
-                onCreated = { createdPlate ->
-                    capturedFile?.delete()
-                    onOpenPlateEditor(createdPlate.id)
-                }
-            )
+            activeReviewCameraFile?.delete()
+            activeReviewCameraFile = capturedFile
+            imageImporter.reviewImage(capturedUri)
         } else {
             capturedFile?.delete()
         }
-        pendingCameraFile = null
-        pendingCameraUri = null
     }
 
     fun launchCameraCapture() {
@@ -216,21 +229,6 @@ fun TlcProfileDetailScreen(
                 "Camera permission is required to photograph a TLC plate.",
                 Toast.LENGTH_SHORT
             ).show()
-        }
-    }
-
-    val galleryPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            viewModel.createNewPlate(
-                profileId = profile.id,
-                sourceImageUri = uri,
-                openInEditor = true,
-                onCreated = { createdPlate ->
-                    onOpenPlateEditor(createdPlate.id)
-                }
-            )
         }
     }
 
@@ -609,7 +607,7 @@ fun TlcProfileDetailScreen(
                 OutlinedButton(
                     onClick = {
                         showAddPlateSheet = false
-                        galleryPickerLauncher.launch("image/*")
+                        imageImporter.launchGallery()
                     },
                     shape = RoundedCornerShape(12.dp),
                     border = BorderStroke(1.5.dp, PrimaryPurple),

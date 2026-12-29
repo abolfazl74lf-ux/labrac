@@ -72,16 +72,20 @@ fun SpeciesConcentrationScreen(
         state.requiredPipetteVolumeMl
     })?.takeIf { it.isFinite() && it > 0.0 }
 
+    val tapeImportResult = remember(exportLabel, exportFormula, exportValue, exportUnit) {
+        TapeImportResult(
+            label = exportLabel,
+            expression = exportFormula,
+            value = exportValue,
+            unit = exportUnit
+        )
+    }
+
     val sendToTapeAction: () -> Unit = {
         returnTapeImportResult(
             navController = navController,
             onSendToTape = onSendToTape,
-            result = TapeImportResult(
-                label = exportLabel,
-                expression = exportFormula,
-                value = exportValue,
-                unit = exportUnit
-            )
+            result = tapeImportResult
         )
     }
 
@@ -143,7 +147,7 @@ fun SpeciesConcentrationScreen(
             )
         },
         bottomBar = {
-            if (importMode || onSendToTape != null) {
+            if (importMode || onSendToTape != null || navController != null) {
                 val targetName = if (state.precursorMode == PrecursorMode.Solid) "Mass" else "Pipette Vol"
                 val preview = if (exportValue != null) {
                     "$targetName = ${formatTapePreviewValue(exportValue)} $exportUnit"
@@ -159,7 +163,10 @@ fun SpeciesConcentrationScreen(
                     enabled = exportValue != null,
                     previewText = preview,
                     onReturn = sendToTapeAction,
-                    buttonText = btnText
+                    buttonText = btnText,
+                    isTapeMode = importMode,
+                    importResult = tapeImportResult.takeIf { exportValue != null },
+                    navController = navController
                 )
             }
         }

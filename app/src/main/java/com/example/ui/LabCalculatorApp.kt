@@ -18,6 +18,7 @@ import com.example.ui.calculators.labtape.CalcArchiveScreen
 import com.example.ui.calculators.labtape.SavedLabCalculationsArchiveScreen
 import com.example.ui.calculators.labtape.SmartLabTapeScreen
 import com.example.ui.calculators.labtape.SmartTapeCalculatorScreen
+import com.example.ui.calculators.labtape.LocalLabNavController
 import com.example.ui.calculators.labtape.SmartTapeViewModel
 import com.example.ui.calculators.buffer.BufferLibraryScreen
 import com.example.ui.calculators.buffer.BufferCalculatorScreen
@@ -202,7 +203,10 @@ fun LabCalculatorApp(
                 tintColor = MaterialTheme.colorScheme.primary
             )
     ) {
-        CompositionLocalProvider(LocalDashboardViewModel provides dashboardViewModel) {
+        CompositionLocalProvider(
+            LocalDashboardViewModel provides dashboardViewModel,
+            LocalLabNavController provides navController
+        ) {
             NavHost(navController = navController, startDestination = "dashboard") {
         composable("dashboard") {
             DashboardScreen(

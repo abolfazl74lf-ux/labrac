@@ -11,6 +11,8 @@ import android.widget.Toast
 import java.util.Locale
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -583,24 +585,26 @@ fun DigitalRulerScreen(
         }
     }
 
-    val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri ->
-            if (uri != null) {
-                try {
-                    context.contentResolver.takePersistableUriPermission(
-                        uri,
-                        android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    )
-                } catch (e: Exception) {}
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.GENERAL,
+        onImageReady = { uri ->
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (e: Exception) {}
 
-                val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri))
-                } else {
-                    @Suppress("DEPRECATION")
-                    MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+            val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { d, _, _ ->
+                    d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    d.isMutableRequired = true
                 }
-                val argbBmp = bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+            }
+            val argbBmp = bitmap.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
                 backgroundImageBitmap = argbBmp
                 val otsu = ParticleAnalyzer.computeOtsuThreshold(argbBmp)
                 customPixelsPerMm = null
@@ -628,7 +632,6 @@ fun DigitalRulerScreen(
                     DigitalRulerWorkspaceStore.saveWorkingImageSync(context, argbBmp)
                     DigitalRulerWorkspaceStore.saveProjectSync(context, newSnapshot)
                 }
-            }
         }
     )
 
@@ -1095,9 +1098,7 @@ fun DigitalRulerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         IconButton(onClick = {
-                            imagePickerLauncher.launch(
-                                androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
+                            imageImporter.launchGallery()
                         }) {
                             Icon(Icons.Default.AddAPhoto, contentDescription = "Load Image")
                         }

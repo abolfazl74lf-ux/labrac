@@ -48,6 +48,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.colorimeter.export.ColorExporter
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -95,31 +97,29 @@ fun ColorMeterScreen(
     var sampleTitle by remember { mutableStateOf("") }
     var showHistorySheet by remember { mutableStateOf(false) }
 
-    // Image Picker Launcher
-    val galleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            imageUri = uri
-            val bmp = loadBitmapFromUri(context, uri)
-            loadedBitmap = bmp
-            zoomScale = 1f
-            panOffset = Offset.Zero
-            if (bmp != null && viewportWidth > 0f && viewportHeight > 0f) {
-                val raw = BitmapRoiColorExtractor.extractColor(
-                    bitmap = bmp,
-                    roi = activeRoi,
-                    viewportWidth = viewportWidth,
-                    viewportHeight = viewportHeight,
-                    zoomScale = 1f,
-                    panOffset = Offset.Zero
-                )
-                if (raw != null) {
-                    viewModel.updateLatestRawColor(raw)
-                    colorResult = viewModel.applyNormalizationIfEnabled(raw)
-                } else {
-                    colorResult = null
-                }
+    // Universal Image Importer (True Color Locked + Lossless PNG)
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.COLOR_ACCURATE
+    ) { uri: Uri ->
+        imageUri = uri
+        val bmp = loadBitmapFromUri(context, uri)
+        loadedBitmap = bmp
+        zoomScale = 1f
+        panOffset = Offset.Zero
+        if (bmp != null && viewportWidth > 0f && viewportHeight > 0f) {
+            val raw = BitmapRoiColorExtractor.extractColor(
+                bitmap = bmp,
+                roi = activeRoi,
+                viewportWidth = viewportWidth,
+                viewportHeight = viewportHeight,
+                zoomScale = 1f,
+                panOffset = Offset.Zero
+            )
+            if (raw != null) {
+                viewModel.updateLatestRawColor(raw)
+                colorResult = viewModel.applyNormalizationIfEnabled(raw)
+            } else {
+                colorResult = null
             }
         }
     }
@@ -324,8 +324,8 @@ fun ColorMeterScreen(
                         panOffset = panOffset,
                         onZoomChange = { zoomScale = it },
                         onPanChange = { panOffset = it },
-                        onOpenGallery = { galleryLauncher.launch("image/*") },
-                        onChangeImage = { galleryLauncher.launch("image/*") }
+                        onOpenGallery = { imageImporter.launchGallery() },
+                        onChangeImage = { imageImporter.launchGallery() }
                     )
                 }
 
@@ -458,7 +458,7 @@ fun ColorMeterScreen(
                     }
                 },
                 onOpenGallery = {
-                    galleryLauncher.launch("image/*")
+                    imageImporter.launchGallery()
                 },
                 isImageLoaded = loadedBitmap != null,
                 onSaveClick = {

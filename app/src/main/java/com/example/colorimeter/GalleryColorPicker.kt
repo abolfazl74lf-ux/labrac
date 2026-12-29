@@ -5,8 +5,8 @@ import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -36,25 +36,23 @@ fun GalleryColorPicker(
     var touchOffset by remember { mutableStateOf<Offset?>(null) }
     val context = LocalContext.current
 
-    val launcher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.COLOR_ACCURATE
+    ) { uri: Uri ->
         imageUri = uri
-        uri?.let {
-            val loadedBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val source = ImageDecoder.createSource(context.contentResolver, it)
-                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    decoder.isMutableRequired = true
-                }
-            } else {
-                @Suppress("DEPRECATION")
-                MediaStore.Images.Media.getBitmap(context.contentResolver, it)
+        val loadedBitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val source = ImageDecoder.createSource(context.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = true
             }
-            // Ensure ARGB_8888 for safe pixel reading
-            bitmap = loadedBitmap.copy(Bitmap.Config.ARGB_8888, true)
-            touchOffset = null
+        } else {
+            @Suppress("DEPRECATION")
+            MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
         }
+        // Ensure ARGB_8888 for safe pixel reading
+        bitmap = loadedBitmap.copy(Bitmap.Config.ARGB_8888, true)
+        touchOffset = null
     }
 
     Column(
@@ -76,7 +74,7 @@ fun GalleryColorPicker(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(16.dp))
-                    Button(onClick = { launcher.launch("image/*") }) {
+                    Button(onClick = { imageImporter.launchGallery() }) {
                         Text("Select from Gallery")
                     }
                 }
@@ -170,11 +168,18 @@ fun GalleryColorPicker(
                 }
             }
             
-            Button(
-                onClick = { launcher.launch("image/*") },
-                modifier = Modifier.padding(bottom = 8.dp)
+            Row(
+                modifier = Modifier.padding(bottom = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Pick Another Image")
+                Button(onClick = { imageImporter.launchGallery() }) {
+                    Text("Pick Another Image")
+                }
+                imageUri?.let { currentUri ->
+                    OutlinedButton(onClick = { imageImporter.openEditorDirectly(currentUri) }) {
+                        Text("Crop / Straighten")
+                    }
+                }
             }
         }
     }

@@ -83,13 +83,16 @@ fun MolarMassCalculatorScreen(
     val isFavorite = favorites.contains("molar_mass")
 
     val hasValidMass = state.totalMass.isFinite() && state.totalMass > 0.0 && !state.isError
-    val sendToTapeAction = {
-        val mwVal = if (hasValidMass) String.format(Locale.US, "%.4f", state.totalMass) else "0"
+    val tapeImportResult = remember(state.formula, state.totalMass, hasValidMass) {
+        val mwVal = if (hasValidMass) String.format(Locale.US, "%.6f", state.totalMass).trimEnd('0').trimEnd('.') else "0"
         val label = if (state.formula.isNotBlank()) "MW(${state.formula})" else "Molar Mass"
+        TapeImportResult(label, mwVal, state.totalMass.takeIf { hasValidMass }, "g/mol")
+    }
+    val sendToTapeAction = {
         returnTapeImportResult(
             navController = navController,
             onSendToTape = onSendToTape,
-            result = TapeImportResult(label, mwVal, state.totalMass.takeIf { hasValidMass }, "g/mol")
+            result = tapeImportResult
         )
     }
 
@@ -132,7 +135,7 @@ fun MolarMassCalculatorScreen(
             )
         },
         bottomBar = {
-            if (importMode || onSendToTape != null) {
+            if (importMode || onSendToTape != null || navController != null) {
                 val preview = if (hasValidMass) {
                     "MW = ${formatTapePreviewValue(state.totalMass)} g/mol"
                 } else {
@@ -147,7 +150,10 @@ fun MolarMassCalculatorScreen(
                     enabled = hasValidMass,
                     previewText = preview,
                     buttonText = btnText,
-                    onReturn = sendToTapeAction
+                    onReturn = sendToTapeAction,
+                    isTapeMode = importMode,
+                    importResult = tapeImportResult.takeIf { hasValidMass },
+                    navController = navController
                 )
             }
         }

@@ -12,6 +12,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import java.util.UUID
@@ -163,11 +165,49 @@ fun LabNotebookScreen(
 
     var tempCameraFile by remember { mutableStateOf<File?>(null) }
 
+    val cameraImageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.GENERAL,
+        onImageReady = { readyUri ->
+            val originalFile = tempCameraFile
+            val finalUriString = if (
+                originalFile != null &&
+                readyUri.scheme == "file" &&
+                readyUri.path == originalFile.absolutePath
+            ) {
+                Uri.fromFile(originalFile).toString()
+            } else {
+                // Persist edited output into filesDir so cache pruning never breaks notebook entries
+                runCatching {
+                    val ext = if (readyUri.path?.endsWith(".png", ignoreCase = true) == true) "png" else "jpg"
+                    val dest = File(context.filesDir, "camera_image_${System.currentTimeMillis()}.$ext")
+                    context.contentResolver.openInputStream(readyUri)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    if (dest.exists() && dest.length() > 0L) {
+                        originalFile?.delete()
+                        Uri.fromFile(dest).toString()
+                    } else {
+                        originalFile?.let { Uri.fromFile(it).toString() } ?: readyUri.toString()
+                    }
+                }.getOrElse {
+                    originalFile?.let { Uri.fromFile(it).toString() } ?: readyUri.toString()
+                }
+            }
+            tempCameraFile = null
+            viewModel.addImageGalleryBlock(listOf(finalUriString))
+        }
+    )
+
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture(),
         onResult = { success ->
             if (success) {
-                tempCameraFile?.let { viewModel.addImageGalleryBlock(listOf(Uri.fromFile(it).toString())) }
+                tempCameraFile?.let { file ->
+                    cameraImageImporter.reviewImage(Uri.fromFile(file))
+                }
+            } else {
+                tempCameraFile?.delete()
+                tempCameraFile = null
             }
         }
     )

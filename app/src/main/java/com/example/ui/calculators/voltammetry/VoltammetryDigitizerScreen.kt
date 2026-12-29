@@ -3,9 +3,6 @@ package com.example.ui.calculators.voltammetry
 import android.content.Intent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -45,6 +42,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.AudioGuidePlaceholderSheet
 import com.example.ui.components.ToolScienceSheet
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import com.example.ui.theme.BackgroundLight
 import com.example.ui.theme.PrimaryPurple
 import com.example.ui.theme.TextDark
@@ -88,13 +87,12 @@ fun VoltammetryDigitizerScreen(
         }
     }
 
-    val imagePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.CHART_OR_SPECTRUM,
+        onImageReady = { uri ->
             viewModel.importImageUri(uri)
         }
-    }
+    )
 
     LaunchedEffect(uiState.statusMessage) {
         uiState.statusMessage?.let { msg ->
@@ -251,9 +249,7 @@ fun VoltammetryDigitizerScreen(
                     profile = activeProfile,
                     onLoadSampleCv = { viewModel.loadSampleCv() },
                     onPickImage = {
-                        imagePickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
+                        imageImporter.launchGallery()
                     },
                     onImportCsv = { raw -> viewModel.importCsvText(raw) },
                     onClearTrace = { viewModel.clearTrace() },

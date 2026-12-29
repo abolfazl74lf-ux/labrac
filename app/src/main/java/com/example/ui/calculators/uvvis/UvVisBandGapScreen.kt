@@ -8,9 +8,8 @@ import android.os.Build
 import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -234,27 +233,26 @@ fun UvVisBandGapScreen(
         }
     }
 
-    // Zero-permission Android Photo Picker for importing UV-Vis spectrum screenshots/photos
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val source = ImageDecoder.createSource(context.contentResolver, uri)
-                    ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                        decoder.isMutableRequired = true
-                    }
-                } else {
-                    @Suppress("DEPRECATION")
-                    MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+    // Universal image importer (Perspective + Optional Scan Enhance) for UV-Vis spectra
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.CHART_OR_SPECTRUM
+    ) { uri: Uri ->
+        runCatching {
+            val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = true
                 }
-                decoded.copy(Bitmap.Config.ARGB_8888, true)
-            }.onSuccess { mutableBitmap ->
-                viewModel.setImportedBitmap(mutableBitmap)
-            }.onFailure {
-                Toast.makeText(context, "Could not load selected image.", Toast.LENGTH_SHORT).show()
+            } else {
+                @Suppress("DEPRECATION")
+                MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
             }
+            decoded.copy(Bitmap.Config.ARGB_8888, true)
+        }.onSuccess { mutableBitmap ->
+            viewModel.setImportedBitmap(mutableBitmap)
+        }.onFailure {
+            Toast.makeText(context, "Could not load selected image.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -389,11 +387,7 @@ fun UvVisBandGapScreen(
                         },
                         onSelectMode = { viewModel.selectMode(it) },
                         onLoadSample = { viewModel.loadSampleSpectrum() },
-                        onImportImage = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        },
+                        onImportImage = { imageImporter.launchGallery() },
                         onResetImage = { viewModel.resetImage() },
                         onClearCurve = { viewModel.clearCurve() },
                         onClearPeaks = { viewModel.clearPeaks() },

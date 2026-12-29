@@ -9,8 +9,9 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -364,26 +365,30 @@ private fun XrdDigitizerTab(
     var editingBound by remember { mutableStateOf<XrdAxisBoundField?>(null) }
     var editingPeak by remember { mutableStateOf<XrdPeak?>(null) }
 
-    // Zero-permission Android Photo Picker
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val src = ImageDecoder.createSource(context.contentResolver, uri)
-                    ImageDecoder.decodeBitmap(src) { d, _, _ -> d.isMutableRequired = true }
-                } else {
-                    @Suppress("DEPRECATION")
-                    MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+    var lastImportedImageUri by remember { mutableStateOf<Uri?>(null) }
+
+    // Universal image importer (Perspective + Optional Scan Enhance)
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.CHART_OR_SPECTRUM
+    ) { uri: Uri ->
+        lastImportedImageUri = uri
+        runCatching {
+            val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val src = ImageDecoder.createSource(context.contentResolver, uri)
+                ImageDecoder.decodeBitmap(src) { d, _, _ ->
+                    d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    d.isMutableRequired = true
                 }
-                decoded.copy(Bitmap.Config.ARGB_8888, true)
-            }.onSuccess { bmp ->
-                viewportState.reset()
-                viewModel.setImportedBitmap(bmp)
-            }.onFailure {
-                Toast.makeText(context, "Could not load selected image.", Toast.LENGTH_SHORT).show()
+            } else {
+                @Suppress("DEPRECATION")
+                MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
             }
+            decoded.copy(Bitmap.Config.ARGB_8888, true)
+        }.onSuccess { bmp ->
+            viewportState.reset()
+            viewModel.setImportedBitmap(bmp)
+        }.onFailure {
+            Toast.makeText(context, "Could not load selected image.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -467,11 +472,7 @@ private fun XrdDigitizerTab(
                             }
 
                             OutlinedButton(
-                                onClick = {
-                                    photoPickerLauncher.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                },
+                                onClick = { imageImporter.launchGallery() },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                 modifier = Modifier
@@ -512,6 +513,15 @@ private fun XrdDigitizerTab(
                                     expanded = actionsMenuExpanded,
                                     onDismissRequest = { actionsMenuExpanded = false }
                                 ) {
+                                    if (lastImportedImageUri != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Crop / Straighten") },
+                                            onClick = {
+                                                actionsMenuExpanded = false
+                                                lastImportedImageUri?.let { imageImporter.openEditorDirectly(it) }
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Auto-Normalize I/I₀") },
                                         enabled = state.peaks.isNotEmpty(),

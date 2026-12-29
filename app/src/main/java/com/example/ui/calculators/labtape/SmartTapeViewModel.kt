@@ -262,9 +262,10 @@ class SmartTapeViewModel @JvmOverloads constructor(
         val UNIT_CATEGORIES = listOf(
             "Mass & Amount of Substance" to listOf("g", "mg", "µg", "kg", "g/mol", "mol", "mmol", "µmol"),
             "Volume" to listOf("µL", "mL", "L", "cm³"),
-            "Concentration & Solution" to listOf("M", "mM", "µM", "N", "g/L", "mg/L", "ppm", "ppb", "% (w/v)"),
+            "Concentration & Solution" to listOf("M", "mM", "µM", "nM", "pM", "N", "g/L", "mg/L", "ppm", "ppb", "% (w/v)"),
             "Energy & Electrochemistry" to listOf("kJ/mol", "J", "kJ", "V", "mV"),
-            "Temperature, Pressure & Time" to listOf("°C", "K", "atm", "bar", "kPa", "Pa", "s", "min", "h", "m"),
+            "Temperature & Pressure" to listOf("°C", "K", "atm", "bar", "kPa", "Pa", "m"),
+            "Time" to listOf("s", "min", "h"),
             "Dimensionless & pH" to listOf("none", "%", "pH")
         )
 
@@ -322,9 +323,9 @@ class SmartTapeViewModel @JvmOverloads constructor(
         unit: String? = null,
         value: Double? = null
     ) {
-        val cleanLabel = label?.trim()?.ifBlank { "Calculation" } ?: "Calculation"
+        val resolvedUnit = resolveTapeUnit(unit, label)
+        val cleanLabel = TapeUnitConverter.cleanImportedStepTitle(label)
         val cleanFormula = formula.trim()
-        val resolvedUnit = resolveTapeUnit(unit, cleanLabel)
         val finiteValue = value?.takeIf { it.isFinite() }
 
         if (cleanFormula.isBlank() && finiteValue == null) return
@@ -989,6 +990,7 @@ class SmartTapeViewModel @JvmOverloads constructor(
                         toastMessage = "Calculations saved successfully"
                     )
                 }
+                publishActiveSessionSnapshot()
             }
         }
     }
@@ -1037,6 +1039,7 @@ class SmartTapeViewModel @JvmOverloads constructor(
             withContext(Dispatchers.Main) {
                 if (_uiState.value.currentTapeId == tapeId) {
                     _uiState.update { it.copy(currentTapeId = null) }
+                    publishActiveSessionSnapshot()
                 }
             }
         }
@@ -1316,6 +1319,7 @@ class SmartTapeViewModel @JvmOverloads constructor(
             updatedList[index] = updatedList[index].copy(title = newTitle)
             state.copy(steps = updatedList)
         }
+        publishActiveSessionSnapshot()
     }
 
     fun updateStepUnit(index: Int, newUnit: String) {
@@ -1325,14 +1329,70 @@ class SmartTapeViewModel @JvmOverloads constructor(
             updatedList[index] = updatedList[index].copy(unit = newUnit)
             state.copy(steps = updatedList, activeUnit = newUnit)
         }
+        publishActiveSessionSnapshot()
+    }
+
+    fun applyUnitChange(newUnit: String, convertValue: Boolean = true) {
+        val state = _uiState.value
+        val editIdx = state.activeStepIndex?.takeIf { it in state.steps.indices }
+            ?: state.activeStepId?.let { id -> state.steps.indexOfFirst { it.id == id }.takeIf { it >= 0 } }
+
+        if (editIdx == null) {
+            _uiState.update { it.copy(activeUnit = newUnit, showUnitPicker = false) }
+            return
+        }
+
+        val oldStep = state.steps[editIdx]
+        val shouldConvert = convertValue && TapeUnitConverter.areUnitsCompatible(oldStep.unit, newUnit)
+
+        if (!shouldConvert) {
+            _uiState.update { current ->
+                if (editIdx !in current.steps.indices) return@update current
+                val updatedList = current.steps.toMutableList()
+                updatedList[editIdx] = updatedList[editIdx].copy(unit = newUnit)
+                current.copy(
+                    steps = updatedList,
+                    activeUnit = newUnit,
+                    activeStepId = null,
+                    activeStepIndex = null,
+                    currentInput = "",
+                    livePreview = "",
+                    showUnitPicker = false
+                )
+            }
+            publishActiveSessionSnapshot()
+            return
+        }
+
+        val oldUnit = oldStep.unit
+        val scaledExpr = TapeUnitConverter.convertExpression(oldStep.expression, oldUnit, newUnit)
+        val scaledResult = oldStep.result?.let { TapeUnitConverter.convertValue(it, oldUnit, newUnit) }
+
+        val updatedList = state.steps.toMutableList()
+        updatedList[editIdx] = oldStep.copy(
+            expression = scaledExpr,
+            result = scaledResult,
+            resultFormatted = scaledResult?.let { formatNumber(it) } ?: oldStep.resultFormatted,
+            unit = newUnit
+        )
+
+        _uiState.update {
+            it.copy(
+                steps = updatedList,
+                activeUnit = newUnit,
+                activeStepId = null,
+                activeStepIndex = null,
+                currentInput = "",
+                livePreview = "",
+                showUnitPicker = false,
+                toastMessage = "Converted ${oldStep.variableName} ($oldUnit → $newUnit)"
+            )
+        }
+        recalculateAllSteps()
     }
 
     fun setActiveUnit(unit: String) {
-        _uiState.update { it.copy(activeUnit = unit, showUnitPicker = false) }
-        val editIdx = _uiState.value.activeStepIndex
-        if (editIdx != null) {
-            updateStepUnit(editIdx, unit)
-        }
+        applyUnitChange(unit, convertValue = true)
     }
 
     fun insertConstant(constKey: String) {
@@ -1342,6 +1402,7 @@ class SmartTapeViewModel @JvmOverloads constructor(
 
     fun setSessionTitle(title: String) {
         _uiState.update { it.copy(sessionTitle = title) }
+        publishActiveSessionSnapshot()
     }
 
     fun toggleKeypad() {
@@ -1350,6 +1411,25 @@ class SmartTapeViewModel @JvmOverloads constructor(
 
     fun openUnitPicker() {
         _uiState.update { it.copy(showUnitPicker = true) }
+    }
+
+    fun openUnitPickerForStep(index: Int) {
+        val state = _uiState.value
+        if (index in state.steps.indices) {
+            val step = state.steps[index]
+            _uiState.update {
+                it.copy(
+                    activeStepId = step.id,
+                    activeStepIndex = index,
+                    currentInput = step.expression,
+                    livePreview = step.resultFormatted,
+                    activeUnit = step.unit,
+                    showUnitPicker = true
+                )
+            }
+        } else {
+            openUnitPicker()
+        }
     }
 
     fun closeUnitPicker() {
@@ -1389,6 +1469,7 @@ class SmartTapeViewModel @JvmOverloads constructor(
                 toastMessage = if (notifyUser) "New session created" else null
             )
         }
+        publishActiveSessionSnapshot()
     }
 
     fun clearAll() {
@@ -1402,6 +1483,16 @@ class SmartTapeViewModel @JvmOverloads constructor(
                 toastMessage = "All calculation steps cleared"
             )
         }
+        publishActiveSessionSnapshot()
+    }
+
+    private fun publishActiveSessionSnapshot() {
+        val state = _uiState.value
+        SmartLabTapeCoordinator.updateActiveUnsavedSession(
+            title = state.sessionTitle,
+            steps = state.steps.map { it.toCalculationStep() },
+            savedTapeId = state.currentTapeId
+        )
     }
 
     // =========================================================================
@@ -1498,6 +1589,7 @@ class SmartTapeViewModel @JvmOverloads constructor(
                 livePreview = livePreview
             )
         }
+        publishActiveSessionSnapshot()
     }
 
     private fun evaluateLivePreview(input: String, existingSteps: List<TapeStep>): String {

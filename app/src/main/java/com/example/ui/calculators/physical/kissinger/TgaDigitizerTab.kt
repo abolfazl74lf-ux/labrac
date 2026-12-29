@@ -2,9 +2,9 @@ package com.example.ui.calculators.physical.kissinger
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import android.net.Uri
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -105,20 +105,23 @@ fun TgaDigitizerTab(
     var showAddBetaDialog by remember { mutableStateOf(false) }
     var editingCurve by remember { mutableStateOf<TgaCurve?>(null) }
 
+    var lastImportedImageUri by remember { mutableStateOf<Uri?>(null) }
     val activeCurve = state.tgaCurves.firstOrNull { it.id == state.activeTgaCurveId } ?: state.tgaCurves.firstOrNull()
-    val photoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) {
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.CHART_OR_SPECTRUM,
+        onImageReady = { uri ->
             runCatching {
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     BitmapFactory.decodeStream(stream)
                 }
             }.getOrNull()?.let { bmp ->
+                lastImportedImageUri = uri
                 onBitmapChanged(bmp)
                 viewport.reset()
                 viewModel.notifyMessage("Loaded TGA chart photo — align Origin, T Max, Y Max")
             } ?: viewModel.notifyMessage("Could not open selected image")
         }
-    }
+    )
 
     val readyCurves = state.extractedTgaCurves.filter { it.isReady }
     val avgResidual = if (readyCurves.isNotEmpty()) readyCurves.map { it.residualCharPct }.average() else null
@@ -165,7 +168,7 @@ fun TgaDigitizerTab(
                             }
                             OutlinedButton(
                                 onClick = {
-                                    photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    imageImporter.launchGallery()
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
@@ -199,6 +202,15 @@ fun TgaDigitizerTab(
                                     expanded = actionsExpanded,
                                     onDismissRequest = { actionsExpanded = false }
                                 ) {
+                                    lastImportedImageUri?.let { currentUri ->
+                                        DropdownMenuItem(
+                                            text = { Text("Crop / Straighten Image") },
+                                            onClick = {
+                                                actionsExpanded = false
+                                                imageImporter.openEditorDirectly(currentUri)
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Auto-Trace Sample Curves") },
                                         onClick = {

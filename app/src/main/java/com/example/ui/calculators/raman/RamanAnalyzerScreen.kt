@@ -6,9 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -227,30 +226,28 @@ fun RamanAnalyzerScreen(
         isShowingEditor = false
     }
 
-    // Photo picker launcher for importing custom Raman spectra
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri: Uri? ->
-            if (uri != null) {
-                try {
-                    val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        val source = ImageDecoder.createSource(context.contentResolver, uri)
-                        ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
-                            decoder.isMutableRequired = true
-                        }
-                    } else {
-                        @Suppress("DEPRECATION")
-                        MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
-                    }
-                    val mutableBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-                    viewModel.importBitmap(mutableBitmap)
-                    canvasMode = RamanCanvasMode.CALIBRATE
-                } catch (e: Exception) {
-                    e.printStackTrace()
+    // Universal image importer (Perspective + Optional Scan Enhance) for Raman spectra
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.CHART_OR_SPECTRUM
+    ) { uri: Uri ->
+        try {
+            val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = true
                 }
+            } else {
+                @Suppress("DEPRECATION")
+                MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
             }
+            val mutableBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+            viewModel.importBitmap(mutableBitmap)
+            canvasMode = RamanCanvasMode.CALIBRATE
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
-    )
+    }
 
     if (showAudioGuideSheet) {
         AudioGuidePlaceholderSheet(
@@ -431,11 +428,7 @@ fun RamanAnalyzerScreen(
                     markerNotes = markerNotes,
                     onUpdateMarkerNote = { id, note -> viewModel.updateMarkerNote(id, note) },
                     onLoadSample = { viewModel.loadSampleSpectrum() },
-                    onUploadImage = {
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
+                    onUploadImage = { imageImporter.launchGallery() },
                     onTogglePiecewise = {
                         val current = calibration
                         if (current.midAnchor == null) {

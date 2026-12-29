@@ -88,16 +88,20 @@ fun NormalityCalculatorScreen(
         else currentResult.primaryValue.replace(",", "").trim().toDoubleOrNull()?.takeIf { it.isFinite() }
     }
 
+    val tapeImportResult = remember(exportLabel, exportFormula, exportValue, exportUnit) {
+        TapeImportResult(
+            label = exportLabel,
+            expression = exportFormula,
+            value = exportValue,
+            unit = exportUnit
+        )
+    }
+
     val sendToTapeAction: () -> Unit = {
         returnTapeImportResult(
             navController = navController,
             onSendToTape = onSendToTape,
-            result = TapeImportResult(
-                label = exportLabel,
-                expression = exportFormula,
-                value = exportValue,
-                unit = exportUnit
-            )
+            result = tapeImportResult
         )
     }
 
@@ -142,7 +146,7 @@ fun NormalityCalculatorScreen(
             )
         },
         bottomBar = {
-            if (importMode || onSendToTape != null) {
+            if (importMode || onSendToTape != null || navController != null) {
                 val targetName = exportLabel.substringBefore(" (")
                 val preview = if (exportValue != null) {
                     "$targetName = ${formatTapePreviewValue(exportValue)} $exportUnit"
@@ -158,7 +162,10 @@ fun NormalityCalculatorScreen(
                     enabled = exportValue != null,
                     previewText = preview,
                     onReturn = sendToTapeAction,
-                    buttonText = btnText
+                    buttonText = btnText,
+                    isTapeMode = importMode,
+                    importResult = tapeImportResult.takeIf { exportValue != null },
+                    navController = navController
                 )
             }
         }

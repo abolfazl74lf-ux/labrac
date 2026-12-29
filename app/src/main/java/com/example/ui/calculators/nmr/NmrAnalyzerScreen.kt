@@ -6,9 +6,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -195,23 +194,25 @@ fun NmrAnalyzerScreen(
         isShowingEditor = false
     }
 
-    // Photo picker launcher for importing custom NMR charts
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        uri?.let {
-            try {
-                val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, it))
-                } else {
-                    @Suppress("DEPRECATION")
-                    MediaStore.Images.Media.getBitmap(context.contentResolver, it)
+    // Universal image importer (Perspective + Optional Scan Enhance) for ¹H-NMR charts
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.CHART_OR_SPECTRUM
+    ) { uri: Uri ->
+        try {
+            val bitmap = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, _, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    decoder.isMutableRequired = true
                 }
-                viewModel.importBitmap(bitmap.copy(Bitmap.Config.ARGB_8888, true))
-                canvasMode = NmrCanvasMode.CALIBRATE
-            } catch (e: Exception) {
-                e.printStackTrace()
+            } else {
+                @Suppress("DEPRECATION")
+                MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
             }
+            viewModel.importBitmap(bitmap.copy(Bitmap.Config.ARGB_8888, true))
+            canvasMode = NmrCanvasMode.CALIBRATE
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
     }
 
@@ -403,11 +404,7 @@ fun NmrAnalyzerScreen(
                     onEditActiveProfile = {
                         activeProfile?.let { profileToEdit = it }
                     },
-                    onOpenPhotoPicker = {
-                        photoPickerLauncher.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                        )
-                    },
+                    onOpenPhotoPicker = { imageImporter.launchGallery() },
                     onEditAnchor = { pinType ->
                         editingAnchorType = pinType
                         val currentPpm = when (pinType) {

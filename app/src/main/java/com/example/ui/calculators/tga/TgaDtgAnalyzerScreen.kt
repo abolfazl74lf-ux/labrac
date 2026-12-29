@@ -11,8 +11,9 @@ import android.provider.MediaStore
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -373,6 +374,8 @@ private fun TgaDigitizerDataTab(
     var editingBound by remember { mutableStateOf<TgaAxisBoundField?>(null) }
     var editingPoint by remember { mutableStateOf<TgaDtgPoint?>(null) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+    var lastImportedImageUri by remember { mutableStateOf<Uri?>(null) }
+    var lastImportSourceLabel by remember { mutableStateOf("gallery image") }
 
     var heatingRateDraft by remember(state.activeProfileId, state.heatingRateCPerMin) {
         mutableStateOf(TgaDtgEngine.formatCompact(state.heatingRateCPerMin, 1))
@@ -384,7 +387,10 @@ private fun TgaDigitizerDataTab(
     fun decodeUriToBitmap(uri: Uri): Bitmap? = runCatching {
         val decoded = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             val src = ImageDecoder.createSource(context.contentResolver, uri)
-            ImageDecoder.decodeBitmap(src) { d, _, _ -> d.isMutableRequired = true }
+            ImageDecoder.decodeBitmap(src) { d, _, _ ->
+                d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                d.isMutableRequired = true
+            }
         } else {
             @Suppress("DEPRECATION")
             MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
@@ -392,20 +398,19 @@ private fun TgaDigitizerDataTab(
         decoded.copy(Bitmap.Config.ARGB_8888, true)
     }.getOrNull()
 
-    // Zero-permission Photo Picker
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.CHART_OR_SPECTRUM,
+        onImageReady = { uri ->
             val bmp = decodeUriToBitmap(uri)
             if (bmp != null) {
+                lastImportedImageUri = uri
                 viewportState.reset()
-                viewModel.setImportedBitmap(bmp, "gallery image")
+                viewModel.setImportedBitmap(bmp, lastImportSourceLabel)
             } else {
                 Toast.makeText(context, "Could not load selected image.", Toast.LENGTH_SHORT).show()
             }
         }
-    }
+    )
 
     // Camera capture via FileProvider
     val takePictureLauncher = rememberLauncherForActivityResult(
@@ -413,13 +418,8 @@ private fun TgaDigitizerDataTab(
     ) { success ->
         val uri = pendingCameraUri
         if (success && uri != null) {
-            val bmp = decodeUriToBitmap(uri)
-            if (bmp != null) {
-                viewportState.reset()
-                viewModel.setImportedBitmap(bmp, "camera photo")
-            } else {
-                Toast.makeText(context, "Could not load captured photo.", Toast.LENGTH_SHORT).show()
-            }
+            lastImportSourceLabel = "camera photo"
+            imageImporter.reviewImage(uri)
         }
         pendingCameraUri = null
     }
@@ -692,9 +692,8 @@ private fun TgaDigitizerDataTab(
                                         leadingIcon = { Icon(Icons.Default.PhotoLibrary, contentDescription = null) },
                                         onClick = {
                                             photoMenuExpanded = false
-                                            photoPickerLauncher.launch(
-                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                            )
+                                            lastImportSourceLabel = "gallery image"
+                                            imageImporter.launchGallery()
                                         }
                                     )
                                     DropdownMenuItem(
@@ -744,6 +743,15 @@ private fun TgaDigitizerDataTab(
                                     expanded = actionsMenuExpanded,
                                     onDismissRequest = { actionsMenuExpanded = false }
                                 ) {
+                                    lastImportedImageUri?.let { currentUri ->
+                                        DropdownMenuItem(
+                                            text = { Text("Crop / Straighten Image") },
+                                            onClick = {
+                                                actionsMenuExpanded = false
+                                                imageImporter.openEditorDirectly(currentUri)
+                                            }
+                                        )
+                                    }
                                     DropdownMenuItem(
                                         text = { Text("Sort & Normalize to 100%") },
                                         enabled = state.points.isNotEmpty(),

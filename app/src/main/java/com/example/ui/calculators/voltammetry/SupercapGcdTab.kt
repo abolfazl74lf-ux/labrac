@@ -2,9 +2,8 @@ package com.example.ui.calculators.voltammetry
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -148,10 +147,9 @@ fun SupercapGcdTab(
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.CHART_OR_SPECTRUM,
+        onImageReady = { uri ->
             scope.launch {
                 val bmp = withContext(Dispatchers.IO) {
                     runCatching {
@@ -172,7 +170,7 @@ fun SupercapGcdTab(
                 }
             }
         }
-    }
+    )
 
     val result = remember(
         cellConfig, inputSource, currentText, currentUnit, dischargeTimeText, chargeTimeText,
@@ -315,7 +313,7 @@ fun SupercapGcdTab(
                                         Text("Sample GCD")
                                     }
                                     OutlinedButton(
-                                        onClick = { imagePicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                                        onClick = { imageImporter.launchGallery() },
                                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                                     ) {
                                         Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))

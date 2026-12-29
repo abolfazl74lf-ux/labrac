@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoMode
 import androidx.compose.material.icons.filled.Biotech
 import androidx.compose.material.icons.filled.Calculate
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Colorize
@@ -87,6 +88,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -743,7 +745,7 @@ fun SmartTapeCalculatorScreen(
                                 onCardClick = { viewModel.selectStepForEditing(index) },
                                 onVariableBadgeClick = { viewModel.appendToken(step.variableName) },
                                 onDeleteClick = { viewModel.deleteStep(index) },
-                                onUnitClick = { viewModel.openUnitPicker() },
+                                onUnitClick = { viewModel.openUnitPickerForStep(index) },
                                 onEditTitleClick = { stepTitleEditingIndex = index }
                             )
                         }
@@ -794,9 +796,14 @@ fun SmartTapeCalculatorScreen(
 
     // Unit Picker Dialog
     if (uiState.showUnitPicker) {
+        val editingStep = uiState.activeStepIndex?.takeIf { it in uiState.steps.indices }?.let { uiState.steps[it] }
+            ?: uiState.activeStepId?.let { id -> uiState.steps.firstOrNull { it.id == id } }
         UnitPickerDialog(
             currentUnit = uiState.activeUnit,
-            onUnitSelected = { unit -> viewModel.setActiveUnit(unit) },
+            editingStepVariable = editingStep?.variableName,
+            editingExistingUnit = editingStep?.unit?.takeIf { it.isNotBlank() && it != "none" },
+            editingStepResult = editingStep?.result,
+            onApplyUnit = { unit, convertValue -> viewModel.applyUnitChange(unit, convertValue) },
             onDismiss = { viewModel.closeUnitPicker() }
         )
     }
@@ -1161,17 +1168,16 @@ private fun TapeStepCard(
                     Spacer(modifier = Modifier.width(8.dp))
                 }
 
-                // Step Title: R{N} | <Tool>
-                val titleText = if (step.title.isNotEmpty()) {
-                    if (step.title.startsWith(step.variableName)) step.title else "${step.variableName} | ${step.title}"
-                } else {
-                    "Step ${step.variableName}"
+                // Step Title (left badge already displays R{N}; strip legacy prefixes & hardcoded unit suffixes)
+                val cleanedTitle = remember(step.title) {
+                    if (step.title.isNotBlank()) TapeUnitConverter.cleanImportedStepTitle(step.title) else ""
                 }
+                val titleText = cleanedTitle.ifBlank { "Step" }
                 Text(
                     text = titleText,
                     style = MaterialTheme.typography.bodyMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (step.title.isNotEmpty()) {
+                    color = if (cleanedTitle.isNotEmpty()) {
                         MaterialTheme.colorScheme.onSurface
                     } else {
                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -1186,6 +1192,7 @@ private fun TapeStepCard(
                 // Unit Chip
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clip(RoundedCornerShape(6.dp))
                         .background(MaterialTheme.colorScheme.primaryContainer)
                         .clickable { onUnitClick() }
@@ -1680,9 +1687,28 @@ private fun EmptyTapePlaceholder(
 @Composable
 private fun UnitPickerDialog(
     currentUnit: String,
-    onUnitSelected: (String) -> Unit,
+    editingStepVariable: String? = null,
+    editingExistingUnit: String? = null,
+    editingStepResult: Double? = null,
+    onApplyUnit: (unit: String, convertValue: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
+    var pendingUnit by remember(currentUnit) { mutableStateOf(currentUnit) }
+    var convertValue by remember(editingStepVariable, editingExistingUnit) { mutableStateOf(true) }
+
+    val existingFamily = remember(editingExistingUnit) {
+        TapeUnitConverter.findUnitFamily(editingExistingUnit)
+    }
+    val canConvertSelected = editingExistingUnit != null &&
+        TapeUnitConverter.areUnitsCompatible(editingExistingUnit, pendingUnit)
+    val convertedPreview = remember(editingStepResult, editingExistingUnit, pendingUnit, canConvertSelected) {
+        if (canConvertSelected && editingStepResult != null) {
+            TapeUnitConverter.convertValue(editingStepResult, editingExistingUnit, pendingUnit)
+        } else {
+            null
+        }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,
@@ -1715,17 +1741,126 @@ private fun UnitPickerDialog(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Assign a unit badge to the active calculation step",
+                        text = if (editingStepVariable != null) {
+                            "Update unit for $editingStepVariable"
+                        } else {
+                            "Assign a unit badge to the active calculation step"
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                TextButton(onClick = onDismiss) {
+                TextButton(
+                    onClick = {
+                        if (editingExistingUnit != null && pendingUnit != editingExistingUnit) {
+                            onApplyUnit(pendingUnit, convertValue)
+                        } else {
+                            onDismiss()
+                        }
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text(
-                        text = "Done",
+                        text = if (editingExistingUnit != null && pendingUnit != editingExistingUnit) {
+                            "Apply"
+                        } else {
+                            "Done"
+                        },
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
                     )
+                }
+            }
+
+            if (existingFamily != null && editingExistingUnit != null) {
+                val toggleLabel = if (canConvertSelected) {
+                    "Convert value ($editingExistingUnit → $pendingUnit)"
+                } else {
+                    "Convert value when changing ${existingFamily.name.lowercase()} unit"
+                }
+                Surface(
+                    onClick = { convertValue = !convertValue },
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (convertValue) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerLow
+                    },
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (convertValue) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        }
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .padding(bottom = 12.dp)
+                        .testTag("unit_convert_toggle_chip")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Surface(
+                            shape = CircleShape,
+                            color = if (convertValue) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            modifier = Modifier.size(22.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                if (convertValue) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "Value conversion enabled",
+                                        tint = MaterialTheme.colorScheme.onPrimary,
+                                        modifier = Modifier.size(14.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = toggleLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (convertValue) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            val helperText = when {
+                                canConvertSelected && convertValue && editingStepResult != null && convertedPreview != null ->
+                                    "${formatTapePreviewValue(editingStepResult)} $editingExistingUnit → ${formatTapePreviewValue(convertedPreview)} $pendingUnit"
+                                canConvertSelected && !convertValue ->
+                                    "Unit label only — formula and number stay unchanged"
+                                else ->
+                                    if (convertValue) "ON · Automatically rescales formula & dependent steps" else "OFF · Changes unit badge only"
+                            }
+                            Text(
+                                text = helperText,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (convertValue) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
             }
 
@@ -1758,9 +1893,15 @@ private fun UnitPickerDialog(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             units.forEach { unit ->
-                                val isSelected = currentUnit == unit
+                                val isSelected = pendingUnit == unit
                                 Surface(
-                                    onClick = { onUnitSelected(unit) },
+                                    onClick = {
+                                        if (existingFamily != null && editingExistingUnit != null) {
+                                            pendingUnit = unit
+                                        } else {
+                                            onApplyUnit(unit, false)
+                                        }
+                                    },
                                     shape = RoundedCornerShape(10.dp),
                                     color = if (isSelected) {
                                         MaterialTheme.colorScheme.primary
@@ -1772,11 +1913,11 @@ private fun UnitPickerDialog(
                                     } else {
                                         BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                     },
-                                    modifier = Modifier.heightIn(min = 40.dp)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
-                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp)
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
                                     ) {
                                         Text(
                                             text = if (unit == "none") "No unit" else unit,

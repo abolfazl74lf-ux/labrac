@@ -4,8 +4,8 @@ import android.app.TimePickerDialog
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -274,12 +274,10 @@ fun TlcPlateAnalyzerScreen(
         handleSaveAndExit()
     }
 
-    val replaceGalleryLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            viewModel.attachImageUriToPlate(plate.id, uri)
-        }
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.COLOR_ACCURATE
+    ) { uri: Uri ->
+        viewModel.attachImageUriToPlate(plate.id, uri)
     }
 
     val stationaryPhase = activeProfile?.stationaryPhase ?: TlcStationaryPhase.NORMAL_PHASE_SILICA
@@ -410,7 +408,7 @@ fun TlcPlateAnalyzerScreen(
                         zoomScale = clampedZoom
                         panOffset = if (clampedZoom <= 1.01f) Offset.Zero else newPan
                     },
-                    onReplacePhoto = { replaceGalleryLauncher.launch("image/*") },
+                    onReplacePhoto = { imageImporter.launchGallery() },
                     onGuidesPreview = { newBaseY, newFrontY ->
                         liveBaselineY = newBaseY
                         liveSolventFrontY = newFrontY

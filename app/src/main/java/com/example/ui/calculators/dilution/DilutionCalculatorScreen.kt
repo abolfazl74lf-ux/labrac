@@ -83,17 +83,21 @@ fun DilutionCalculatorScreen(
     }
     val hasValidSolve = solvedName.isNotEmpty() && numericResult != null
 
+    val tapeImportResult = remember(solvedName, exportFormula, numericResult, solvedUnit) {
+        val label = if (solvedName.isNotEmpty()) "Dilution $solvedName" else "Dilution"
+        TapeImportResult(
+            label = label,
+            expression = exportFormula,
+            value = numericResult,
+            unit = solvedUnit
+        )
+    }
+
     val returnToTapeAction = {
-        val label = if (solvedName.isNotEmpty()) "Dilution $solvedName ($solvedUnit)" else "Dilution ($solvedUnit)"
         returnTapeImportResult(
             navController = navController,
             onSendToTape = onSendToTape,
-            result = TapeImportResult(
-                label = label,
-                expression = exportFormula,
-                value = numericResult,
-                unit = solvedUnit
-            )
+            result = tapeImportResult
         )
     }
 
@@ -167,7 +171,7 @@ fun DilutionCalculatorScreen(
             )
         },
         bottomBar = {
-            if (importMode || onSendToTape != null) {
+            if (importMode || onSendToTape != null || navController != null) {
                 val preview = if (hasValidSolve && numericResult != null) {
                     "$solvedName = ${formatTapePreviewValue(numericResult)} $solvedUnit"
                 } else {
@@ -182,7 +186,10 @@ fun DilutionCalculatorScreen(
                     enabled = hasValidSolve,
                     previewText = preview,
                     onReturn = returnToTapeAction,
-                    buttonText = btnText
+                    buttonText = btnText,
+                    isTapeMode = importMode,
+                    importResult = tapeImportResult.takeIf { hasValidSolve },
+                    navController = navController
                 )
             }
         }

@@ -567,7 +567,8 @@ class SmartLabTapeNavigationTest {
         assertEquals(1, steps.size)
         val step = steps[0]
         assertEquals("R1", step.variableName)
-        assertEquals(label, step.title)
+        assertEquals(TapeUnitConverter.cleanImportedStepTitle(label), step.title)
+        assertEquals("g", step.unit)
         assertTrue(step.isValid)
         assertTrue((step.result ?: 0.0) > 0.0)
     }
@@ -593,7 +594,8 @@ class SmartLabTapeNavigationTest {
         assertEquals(1, steps.size)
         val step = steps[0]
         assertEquals("R1", step.variableName)
-        assertEquals(label, step.title)
+        assertEquals(TapeUnitConverter.cleanImportedStepTitle(label), step.title)
+        assertEquals("mL", step.unit)
         assertTrue(step.isValid)
         assertTrue((step.result ?: 0.0) > 0.0)
     }
@@ -618,7 +620,8 @@ class SmartLabTapeNavigationTest {
         assertEquals(1, steps.size)
         val step = steps[0]
         assertEquals("R1", step.variableName)
-        assertEquals(label, step.title)
+        assertEquals(TapeUnitConverter.cleanImportedStepTitle(label), step.title)
+        assertEquals("N", step.unit)
         assertEquals("4.9 / (49 * 1)", step.expression)
         assertTrue(step.isValid)
         assertEquals(0.1, step.result ?: 0.0, 0.0001)
@@ -644,7 +647,8 @@ class SmartLabTapeNavigationTest {
         assertEquals(1, steps.size)
         val step = steps[0]
         assertEquals("R1", step.variableName)
-        assertEquals(label, step.title)
+        assertEquals(TapeUnitConverter.cleanImportedStepTitle(label), step.title)
+        assertEquals("N", step.unit)
         assertEquals("0.25 * 2", step.expression)
         assertTrue(step.isValid)
         assertEquals(0.5, step.result ?: 0.0, 0.0001)

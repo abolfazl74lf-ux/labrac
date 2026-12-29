@@ -95,16 +95,22 @@ fun AtomEconomyCalculatorScreen(
             if (importMode || onSendToTape != null) {
                 val preview = numericPct?.let { "Atom Economy = ${formatTapePreviewValue(it)} %" } ?: "Enter product and reactant molar masses"
                 val btnText = numericPct?.let { "Return Atom Economy (${formatTapePreviewValue(it)} %) to Tape" } ?: "Calculate & Return to Tape"
+                val resultPayload = numericPct?.let { pct ->
+                    TapeImportResult("Atom Economy", formulaExpr, pct, "%")
+                }
                 SmartLabTapeReturnBar(
                     enabled = numericPct != null,
                     previewText = preview,
                     buttonText = btnText,
+                    isTapeMode = importMode,
+                    importResult = resultPayload,
+                    navController = navController,
                     onReturn = {
-                        numericPct?.let { pct ->
+                        resultPayload?.let { payload ->
                             returnTapeImportResult(
                                 navController = navController,
                                 onSendToTape = onSendToTape,
-                                result = TapeImportResult("Atom Economy (%)", formulaExpr, pct, "%")
+                                result = payload
                             )
                         }
                     }

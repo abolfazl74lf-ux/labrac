@@ -4,9 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
-import androidx.activity.result.contract.ActivityResultContracts
+import com.example.ui.components.imageprep.ImagePrepMode
+import com.example.ui.components.imageprep.rememberLabImageImporter
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -200,22 +199,20 @@ fun CarbonNmrAnalyzerScreen(
         isShowingEditor = false
     }
 
-    // Image Picker for Spectrum Charts
-    val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            try {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val bmp = BitmapFactory.decodeStream(stream)
-                    if (bmp != null) {
-                        viewModel.importBitmap(bmp)
-                        canvasMode = CarbonNmrCanvasMode.CALIBRATE
-                    }
+    // Universal image importer (Perspective + Optional Scan Enhance) for ¹³C-NMR charts
+    val imageImporter = rememberLabImageImporter(
+        mode = ImagePrepMode.CHART_OR_SPECTRUM
+    ) { uri: Uri ->
+        try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                val bmp = BitmapFactory.decodeStream(stream)
+                if (bmp != null) {
+                    viewModel.importBitmap(bmp)
+                    canvasMode = CarbonNmrCanvasMode.CALIBRATE
                 }
-            } catch (e: Exception) {
-                e.printStackTrace()
             }
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
     }
 
@@ -461,11 +458,7 @@ fun CarbonNmrAnalyzerScreen(
                         },
                         onDirectEditPeakPpm = { peakToDirectEdit = it },
                         onDirectEditPinPpm = { pinToDirectEdit = it },
-                        onPickPhoto = {
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
-                        }
+                        onPickPhoto = { imageImporter.launchGallery() }
                     )
                 }
                 1 -> {

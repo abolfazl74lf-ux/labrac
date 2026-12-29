@@ -94,16 +94,22 @@ fun MolarMassGasCalculatorScreen(
             if (importMode || onSendToTape != null) {
                 val preview = numericMw?.let { "Gas MW = ${formatTapePreviewValue(it)} g/mol" } ?: "Enter gas mass, T, P, and V"
                 val btnText = numericMw?.let { "Return MW (${formatTapePreviewValue(it)} g/mol) to Tape" } ?: "Calculate & Return to Tape"
+                val resultPayload = numericMw?.let { mw ->
+                    TapeImportResult("Gas Molar Mass", "mRT / (PV)", mw, "g/mol")
+                }
                 SmartLabTapeReturnBar(
                     enabled = numericMw != null,
                     previewText = preview,
                     buttonText = btnText,
+                    isTapeMode = importMode,
+                    importResult = resultPayload,
+                    navController = navController,
                     onReturn = {
-                        numericMw?.let { mw ->
+                        resultPayload?.let { payload ->
                             returnTapeImportResult(
                                 navController = navController,
                                 onSendToTape = onSendToTape,
-                                result = TapeImportResult("Gas Molar Mass (g/mol)", "mRT / (PV)", mw, "g/mol")
+                                result = payload
                             )
                         }
                     }
