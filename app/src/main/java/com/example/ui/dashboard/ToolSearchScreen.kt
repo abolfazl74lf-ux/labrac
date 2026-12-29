@@ -214,7 +214,6 @@ object ToolSearchCatalog {
                     "kissinger_thermal_kinetics" -> keywords.addAll(listOf("Kissinger", "DSC", "TGA", "non-isothermal", "heating rate", "peak temperature", "polymer", "thermal analysis", "decomposition", "thermal kinetics", "digitizer", "OFW", "KAS", "Starink", "isoconversional", "DTG", "conversion"))
                     "kinetic_shelf_life_stability" -> keywords.addAll(listOf("shelf life", "stability", "Arrhenius", "t90", "Q10", "ASTM F1980", "ASAP", "humidity", "MKT", "mean kinetic temperature", "USP 1079", "WVTR", "Labuza", "Weibull", "B10", "B50", "microbial", "spoilage", "ICH Q1E", "CLSI EP25", "sensor drift", "expiration", "expiry", "degradation"))
                     "/reactions/ton-tof" -> keywords.addAll(listOf("catalyst", "TON", "TOF", "turnover number", "turnover frequency", "catalytic activity"))
-                    "atom_economy" -> keywords.addAll(listOf("green chemistry", "atom economy", "waste", "sustainability", "atom utilization", "E factor"))
                     "reagent_selector_screen" -> keywords.addAll(listOf("reagents", "reactants", "catalog", "properties", "synthesis", "organic"))
                     "thermodynamics" -> keywords.addAll(listOf("Gibbs", "free energy", "enthalpy", "entropy", "delta G", "delta H", "delta S", "van t hoff", "spontaneous"))
                     "colligative_properties" -> keywords.addAll(listOf("boiling point", "freezing point", "osmotic pressure", "Raoult", "van t hoff", "vapor pressure", "colligative"))

@@ -46,8 +46,8 @@ private val KNOWN_TAPE_UNITS = listOf(
     "% (w/v)", "% w/v", "% (w/w)", "% (v/v)", "g/mol", "kJ/mol", "J/mol",
     "kJ/(mol·K)", "J/(mol·K)", "L/(mol·cm)", "M⁻¹·cm⁻¹", "mg/mL", "µg/mL",
     "ng/mL", "mg/L", "g/L", "g/cm³", "g/mL", "kg/L", "mol/kg", "mol/L",
-    "mol/s", "L/mol", "cm³", "mmHg", "torr", "kcal", "mmol", "µmol",
-    "mM", "µM", "nM", "pM", "ppm", "ppb", "kPa", "mV", "µg", "mg", "kg",
+    "mol/s", "L/mol", "cm³", "mmHg", "torr", "kcal", "kmol", "mmol", "µmol", "nmol", "pmol",
+    "mM", "µM", "nM", "pM", "ppm", "ppb", "kPa", "mV", "µg", "ng", "mg", "kg",
     "µL", "mL", "min", "pKa", "pOH", "pH", "atm", "bar", "psi", "Pa",
     "°C", "°F", "mol", "kJ", "cal", "eV", "Hz", "nm", "µm", "cm", "mm",
     "s⁻¹", "min⁻¹", "h⁻¹", "eq", "M", "N", "g", "L", "J", "V", "K", "s",
@@ -260,7 +260,7 @@ class SmartTapeViewModel @JvmOverloads constructor(
         )
 
         val UNIT_CATEGORIES = listOf(
-            "Mass & Amount of Substance" to listOf("g", "mg", "µg", "kg", "g/mol", "mol", "mmol", "µmol"),
+            "Mass & Amount of Substance" to listOf("g", "mg", "µg", "kg", "g/mol", "mol", "mmol", "µmol", "nmol", "pmol", "kmol"),
             "Volume" to listOf("µL", "mL", "L", "cm³"),
             "Concentration & Solution" to listOf("M", "mM", "µM", "nM", "pM", "N", "g/L", "mg/L", "ppm", "ppb", "% (w/v)"),
             "Energy & Electrochemistry" to listOf("kJ/mol", "J", "kJ", "V", "mV"),

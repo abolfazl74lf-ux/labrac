@@ -18,8 +18,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.*
-import androidx.compose.material.icons.outlined.StarBorder
+import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -30,7 +31,6 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -42,7 +42,6 @@ import androidx.navigation.NavController
 import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
 import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
 import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
-import com.example.ui.calculators.labtape.TapeOutputOption
 import com.example.ui.calculators.labtape.returnTapeImportResult
 import androidx.compose.material.icons.filled.ReceiptLong
 import kotlinx.coroutines.launch
@@ -66,25 +65,10 @@ fun UniversalStoichiometryScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
 
-    val favorites = dashboardViewModel?.favorites?.collectAsStateWithLifecycle()?.value ?: emptySet()
-    val isFavorite = favorites.contains("universal_stoichiometry")
+    var showOverflowMenu by remember { mutableStateOf(false) }
 
-    val tapeOptions = remember(state.molesText, state.massText, state.gasVolumeText, state.molarMass, state.formula) {
-        val fLabel = state.formula.trim().ifBlank { "Substance" }
-        buildList {
-            state.molesText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let { mol ->
-                add(TapeOutputOption("Moles", "$fLabel moles", mol, "mol"))
-            }
-            state.massText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let { g ->
-                add(TapeOutputOption("Mass", "$fLabel mass", g, "g"))
-            }
-            state.gasVolumeText.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 }?.let { l ->
-                add(TapeOutputOption("Gas Vol", "$fLabel gas volume", l, "L"))
-            }
-            if (state.molarMass.isFinite() && state.molarMass > 0.0) {
-                add(TapeOutputOption("MW", "MW($fLabel)", state.molarMass, "g/mol"))
-            }
-        }
+    val tapeOptions = remember(state) {
+        viewModel.buildTapeOutputOptions(state)
     }
 
     fun copyWithFeedback(text: String, label: String = "Value") {
@@ -105,14 +89,17 @@ fun UniversalStoichiometryScreen(
                         Column(modifier = Modifier.weight(1f, fill = false)) {
                             Text(
                                 text = "Universal Stoichiometry",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "Live Omnidirectional Converter",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -131,32 +118,66 @@ fun UniversalStoichiometryScreen(
                 actions = {
                     IconButton(
                         onClick = {
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "text/plain"
-                                putExtra(Intent.EXTRA_SUBJECT, "Stoichiometry Conversion")
-                                putExtra(Intent.EXTRA_TEXT, viewModel.getSummaryForSharing())
-                            }
-                            context.startActivity(Intent.createChooser(shareIntent, "Share Conversion Summary"))
+                            // TODO: Connect audio guide for Universal Stoichiometry
                         },
-                        modifier = Modifier.testTag("share_button")
+                        modifier = Modifier.testTag("audio_guide_button")
                     ) {
-                        Icon(Icons.Default.Share, contentDescription = "Share Summary")
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
+                            contentDescription = "Audio Guide"
+                        )
                     }
                     IconButton(
-                        onClick = { viewModel.resetAll() },
-                        modifier = Modifier.testTag("reset_button")
+                        onClick = {
+                            // TODO: Connect science info dialog/sheet for Universal Stoichiometry
+                        },
+                        modifier = Modifier.testTag("science_info_button")
                     ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Reset All")
+                        Icon(
+                            imageVector = Icons.Outlined.ErrorOutline,
+                            contentDescription = "Science Info"
+                        )
                     }
-                    dashboardViewModel?.let { dvm ->
+                    Box {
                         IconButton(
-                            onClick = { dvm.toggleFavorite("universal_stoichiometry") },
-                            modifier = Modifier.testTag("favorite_button")
+                            onClick = { showOverflowMenu = true },
+                            modifier = Modifier.testTag("overflow_menu_button")
                         ) {
                             Icon(
-                                imageVector = if (isFavorite) Icons.Default.Star else Icons.Outlined.StarBorder,
-                                contentDescription = if (isFavorite) "Remove from favorites" else "Add to favorites",
-                                tint = if (isFavorite) Color(0xFFFFC107) else MaterialTheme.colorScheme.onSurfaceVariant
+                                imageVector = Icons.Default.MoreVert,
+                                contentDescription = "More options"
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showOverflowMenu,
+                            onDismissRequest = { showOverflowMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Share Results") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Share, contentDescription = null)
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/plain"
+                                        putExtra(Intent.EXTRA_SUBJECT, "Stoichiometry Conversion")
+                                        putExtra(Intent.EXTRA_TEXT, viewModel.getSummaryForSharing())
+                                    }
+                                    context.startActivity(Intent.createChooser(shareIntent, "Share Conversion Summary"))
+                                },
+                                modifier = Modifier.testTag("share_menu_item")
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Reset / Clear Values") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Refresh, contentDescription = null)
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    viewModel.resetAll()
+                                },
+                                modifier = Modifier.testTag("reset_menu_item")
                             )
                         }
                     }
@@ -187,12 +208,15 @@ fun UniversalStoichiometryScreen(
                 .padding(padding)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(top = 12.dp, bottom = 32.dp)
+            contentPadding = PaddingValues(
+                top = 12.dp,
+                bottom = if (importMode || onSendToTape != null) 104.dp else 40.dp
+            )
         ) {
             if (importMode) {
                 item {
                     SmartLabTapeModeBanner(
-                        hint = "Enter any amount below, then pick Moles (mol), Mass (g), Gas Vol (L), or MW (g/mol) to return to Smart Lab Tape."
+                        hint = "Enter any amount below, then pick Moles, Mass, Gas Volume, Liquid/Solution Volume, or Molar Mass to return to Smart Lab Tape."
                     )
                 }
             }
@@ -330,73 +354,68 @@ private fun SubstanceHeaderCard(
         colors = CardDefaults.elevatedCardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
-            // Header row with Mode Selector: space-between, center-aligned, 8.dp gap
+            // Title row on its own line so "Substance" never truncates on compact screens
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f, fill = false)
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primaryContainer),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Science,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Text(
-                        text = "Substance",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                    Icon(
+                        imageVector = Icons.Default.Science,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
+                Spacer(modifier = Modifier.width(10.dp))
+                Text(
+                    text = "Substance",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
 
-                Spacer(modifier = Modifier.width(8.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-                // Switch between Formula and Manual Mw (flex-shrink: 0, white-space: nowrap, padding: 6px 12px)
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier.wrapContentWidth()
+            // Switch between Formula and Manual Mw directly beneath the header
+            SingleChoiceSegmentedButtonRow(
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                SegmentedButton(
+                    selected = !state.isManualMw,
+                    onClick = { onToggleManual(false) },
+                    shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
                 ) {
-                    SegmentedButton(
-                        selected = !state.isManualMw,
-                        onClick = { onToggleManual(false) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
-                    ) {
-                        Text(
-                            text = "Formula",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 4.dp)
-                        )
-                    }
-                    SegmentedButton(
-                        selected = state.isManualMw,
-                        onClick = { onToggleManual(true) },
-                        shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
-                    ) {
-                        Text(
-                            text = "Manual Mw",
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 4.dp)
-                        )
-                    }
+                    Text(
+                        text = "Formula",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                SegmentedButton(
+                    selected = state.isManualMw,
+                    onClick = { onToggleManual(true) },
+                    shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
+                ) {
+                    Text(
+                        text = "Manual Mw",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
 
@@ -546,7 +565,7 @@ private fun SubstanceHeaderCard(
                     }
                     IconButton(
                         onClick = onCopyMw,
-                        modifier = Modifier.size(36.dp)
+                        modifier = Modifier.size(48.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.ContentCopy,
@@ -618,7 +637,7 @@ private fun ConverterCard(
                     }
                 }
 
-                IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onCopy, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Default.ContentCopy,
                         contentDescription = "Copy $title",
@@ -705,7 +724,7 @@ private fun ParticlesConverterCard(
                     }
                 }
 
-                IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = onCopy, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = Icons.Default.ContentCopy,
                         contentDescription = "Copy Particles",
@@ -717,14 +736,20 @@ private fun ParticlesConverterCard(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Mode Selector: Molecules vs Total Atoms
+            // Mode Selector: Molecules vs Total Atoms (single-line concise labels)
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = state.particleMode == ParticleMode.MOLECULES,
                     onClick = { onModeChanged(ParticleMode.MOLECULES) },
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
                 ) {
-                    Text("Formula Units / Molecules", fontSize = 12.sp)
+                    Text(
+                        text = "Molecules / Units",
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 SegmentedButton(
                     selected = state.particleMode == ParticleMode.TOTAL_ATOMS,
@@ -732,8 +757,11 @@ private fun ParticlesConverterCard(
                     shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
                 ) {
                     Text(
-                        "Total Atoms (${state.totalAtomsInFormula}x)",
-                        fontSize = 12.sp
+                        text = "Total Atoms (${state.totalAtomsInFormula}x)",
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -793,7 +821,10 @@ private fun GasVolumeCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -813,18 +844,22 @@ private fun GasVolumeCard(
                         Text(
                             text = "Gas Volume (Ideal Gas)",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "V = n × Vm (Ideal Gas Law PV = nRT)",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onCopy, modifier = Modifier.size(36.dp)) {
+                    IconButton(onClick = onCopy, modifier = Modifier.size(48.dp)) {
                         Icon(
                             imageVector = Icons.Default.ContentCopy,
                             contentDescription = "Copy Gas Volume",
@@ -845,18 +880,24 @@ private fun GasVolumeCard(
                 exit = shrinkVertically() + fadeOut()
             ) {
                 Column(modifier = Modifier.padding(top = 12.dp)) {
-                    // Condition Chips
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        GasCondition.values().forEach { cond ->
-                            FilterChip(
+                    // Condition Chips (concise single-line labels)
+                    SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                        GasCondition.values().forEachIndexed { index, cond ->
+                            SegmentedButton(
                                 selected = state.gasCondition == cond,
                                 onClick = { onConditionChanged(cond) },
-                                label = { Text(cond.label, fontSize = 11.sp) },
-                                modifier = Modifier.weight(1f)
-                            )
+                                shape = SegmentedButtonDefaults.itemShape(index = index, count = GasCondition.values().size),
+                                icon = {}
+                            ) {
+                                Text(
+                                    text = cond.label,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = if (state.gasCondition == cond) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     }
 
@@ -964,7 +1005,10 @@ private fun SolutionLiquidCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
                     Box(
                         modifier = Modifier
                             .size(32.dp)
@@ -984,12 +1028,16 @@ private fun SolutionLiquidCard(
                         Text(
                             text = "Liquid & Solution Volume",
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = "Concentration (n = C×V) or Pure Liquid (m = V×ρ)",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1013,14 +1061,26 @@ private fun SolutionLiquidCard(
                             onClick = { onModeChanged(SolutionCardMode.SOLUTION_CONCENTRATION) },
                             shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
                         ) {
-                            Text("Solution Molarity", fontSize = 12.sp)
+                            Text(
+                                text = "Solution Molarity",
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                         SegmentedButton(
                             selected = state.solutionMode == SolutionCardMode.PURE_LIQUID,
                             onClick = { onModeChanged(SolutionCardMode.PURE_LIQUID) },
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2)
                         ) {
-                            Text("Pure Liquid Density", fontSize = 12.sp)
+                            Text(
+                                text = "Pure Liquid Density",
+                                fontSize = 11.5.sp,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
 
@@ -1149,7 +1209,7 @@ private fun ElementalBreakdownCard(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
+                        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1213,14 +1273,17 @@ private fun ElementalBreakdownCard(
                                 trackColor = MaterialTheme.colorScheme.surfaceVariant
                             )
 
-                            Spacer(modifier = Modifier.height(4.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
 
-                            // Individual atom count in sample
+                            // Individual atom count in sample (generous lineHeight prevents superscript clipping)
                             Text(
                                 text = "Atoms in sample: ${UniversalStoichiometryViewModel.formatScientific(item.atomCount)}",
-                                style = MaterialTheme.typography.labelSmall,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    lineHeight = 18.sp,
+                                    fontFeatureSettings = "tnum"
+                                ),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontFamily = FontFamily.Monospace
+                                modifier = Modifier.padding(bottom = 2.dp)
                             )
                         }
                     }

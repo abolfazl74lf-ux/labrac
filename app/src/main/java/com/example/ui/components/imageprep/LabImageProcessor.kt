@@ -173,7 +173,7 @@ object LabImageProcessor {
 
     private fun ensureArgb8888(bitmap: Bitmap): Bitmap {
         if (bitmap.config == Bitmap.Config.ARGB_8888) return bitmap
-        val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        val copy = bitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return bitmap
         bitmap.recycle()
         return copy
     }

@@ -257,6 +257,7 @@ fun SmartLabTapeReturnBar(
     onReturn: () -> Unit,
     modifier: Modifier = Modifier,
     buttonText: String = "Calculate & Return to Tape",
+    standaloneButtonText: String? = null,
     isTapeMode: Boolean? = null,
     importResult: TapeImportResult? = null,
     navController: NavController? = null
@@ -267,6 +268,8 @@ fun SmartLabTapeReturnBar(
 
     val displayButtonText = if (effectiveTapeMode) {
         buttonText
+    } else if (standaloneButtonText != null) {
+        standaloneButtonText
     } else if (importResult != null && enabled) {
         val cleanName = TapeUnitConverter.cleanImportedStepTitle(importResult.label)
         val valText = importResult.value?.let { formatTapePreviewValue(it) } ?: ""
@@ -597,7 +600,8 @@ fun SmartLabTapeReturnBar(
 fun SendToTapeBottomSheet(
     result: TapeImportResult,
     navController: NavController?,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onSent: ((String) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -702,6 +706,7 @@ fun SendToTapeBottomSheet(
                             val newId = SmartLabTapeCoordinator.createNewTapeWithResult(context, result)
                             isWorking = false
                             onDismiss()
+                            onSent?.invoke(newId)
                             navController?.navigate("lab_tape_detail/$newId")
                         }
                     }
@@ -762,6 +767,7 @@ fun SendToTapeBottomSheet(
                                 val tapeId = SmartLabTapeCoordinator.appendToActiveSessionAndSave(context, result)
                                 isWorking = false
                                 onDismiss()
+                                onSent?.invoke(tapeId)
                                 navController?.navigate("lab_tape_detail/$tapeId")
                             }
                         }
@@ -847,6 +853,7 @@ fun SendToTapeBottomSheet(
                                     )
                                     isWorking = false
                                     onDismiss()
+                                    onSent?.invoke(targetId)
                                     navController?.navigate("lab_tape_detail/$targetId")
                                 }
                             }

@@ -56,8 +56,6 @@ import com.example.ui.calculators.ppmtomolarity.PpmToMolarityCalculatorScreen
 import com.example.ui.calculators.ppmtomolarity.PpmToMolarityViewModel
 import com.example.ui.calculators.equationbalancer.ChemicalEquationBalancerScreen
 import com.example.ui.calculators.equationbalancer.ChemicalEquationBalancerViewModel
-import com.example.ui.calculators.atomeconomy.AtomEconomyCalculatorScreen
-import com.example.ui.calculators.atomeconomy.AtomEconomyViewModel
 import com.example.ui.calculators.molarmass.MolarMassCalculatorScreen
 import com.example.ui.calculators.molarmass.MolarMassViewModel
 import com.example.ui.calculators.universalstoichiometry.UniversalStoichiometryScreen
@@ -74,6 +72,8 @@ import com.example.ui.references.ScientificReferenceCenterScreen
 import com.example.ui.calculators.reagentselector.ReagentSelectorScreen
 import com.example.ui.calculators.reagentselector.ReagentSelectorViewModel
 import com.example.ui.calculators.reagentselector.SmartSynthesisPredictorScreen
+import com.example.ui.calculators.synthesisexplorer.SynthesisExplorerScreen
+import com.example.ui.calculators.synthesisexplorer.SynthesisExplorerViewModel
 import com.example.data.reagents.ReagentRepository
 import com.example.ui.dashboard.DashboardScreen
 import com.example.ui.dashboard.CategoryListScreen
@@ -918,26 +918,8 @@ fun LabCalculatorApp(
                 viewModel = viewModel,
                 onBack = { navController.navigateUp() },
                 importMode = importMode,
-                navController = navController
-            )
-        }
-        
-        composable(
-            route = "atom_economy?importMode={importMode}",
-            arguments = listOf(
-                navArgument("importMode") {
-                    type = NavType.BoolType
-                    defaultValue = false
-                }
-            )
-        ) { backStackEntry ->
-            val importMode = backStackEntry.arguments?.getBoolean("importMode") ?: false
-            val viewModel: AtomEconomyViewModel = viewModel()
-            AtomEconomyCalculatorScreen(
-                viewModel = viewModel,
-                onBack = { navController.navigateUp() },
-                importMode = importMode,
-                navController = navController
+                navController = navController,
+                onOpenNotebook = { navController.navigate("notebook") }
             )
         }
         
@@ -969,6 +951,9 @@ fun LabCalculatorApp(
                         navController.currentBackStackEntry?.savedStateHandle?.set("importedUnit", "g/mol")
                         navController.navigate("smart_lab_tape_calculator")
                     }
+                },
+                onOpenMolSketch = {
+                    navController.navigate("structure_analyzer?importMode=false&pickerMode=true")
                 }
             )
         }
@@ -1084,25 +1069,42 @@ fun LabCalculatorApp(
         
         // Stubs for other calculators
         composable(
-            route = "structure_analyzer?importMode={importMode}",
+            route = "structure_analyzer?importMode={importMode}&pickerMode={pickerMode}&synthesisPickerMode={synthesisPickerMode}",
             arguments = listOf(
                 navArgument("importMode") {
                     type = NavType.BoolType
                     defaultValue = false
+                },
+                navArgument("pickerMode") {
+                    type = NavType.BoolType
+                    defaultValue = false
+                },
+                navArgument("synthesisPickerMode") {
+                    type = NavType.BoolType
+                    defaultValue = false
                 }
             )
-        ) {
+        ) { backStackEntry ->
+            val pickerMode = backStackEntry.arguments?.getBoolean("pickerMode") ?: false
+            val synthesisPickerMode = backStackEntry.arguments?.getBoolean("synthesisPickerMode") ?: false
             val viewModel: StructureAnalyzerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
             StructureAnalyzerScreen(
                 viewModel = viewModel,
-                onBack = { navController.navigateUp() }
+                onBack = { navController.navigateUp() },
+                pickerMode = pickerMode,
+                onFormulaPicked = { navController.popBackStack() },
+                onSendToMolarMass = { navController.navigate("molar_mass?importMode=false") },
+                synthesisPickerMode = synthesisPickerMode,
+                onSendToSynthesis = { navController.navigate("synthesis_explorer") }
             )
         }
         composable("jsme") {
             val viewModel: StructureAnalyzerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
             StructureAnalyzerScreen(
                 viewModel = viewModel,
-                onBack = { navController.navigateUp() }
+                onBack = { navController.navigateUp() },
+                onSendToMolarMass = { navController.navigate("molar_mass?importMode=false") },
+                onSendToSynthesis = { navController.navigate("synthesis_explorer") }
             )
         }
 
@@ -1224,7 +1226,8 @@ fun LabCalculatorApp(
             com.example.ui.calculators.percentyield.PercentYieldCalculatorScreen(
                 viewModel = viewModel,
                 onBack = { navController.navigateUp() },
-                initialTab = "theoretical"
+                initialTab = "theoretical",
+                navController = navController
             )
         }
         composable(
@@ -1644,7 +1647,8 @@ fun LabCalculatorApp(
             val viewModel: ChemicalEquationBalancerViewModel = viewModel()
             ChemicalEquationBalancerScreen(
                 viewModel = viewModel,
-                onBack = { navController.navigateUp() }
+                onBack = { navController.navigateUp() },
+                onSendToPercentYield = { navController.navigate("percent_yield") }
             )
         }
 
@@ -1652,7 +1656,28 @@ fun LabCalculatorApp(
             val viewModel: ReagentSelectorViewModel = viewModel()
             ReagentSelectorScreen(
                 viewModel = viewModel,
-                onBack = { navController.navigateUp() }
+                onBack = { navController.navigateUp() },
+                onOpenNotebook = { navController.navigate("notebook") },
+                onOpenSynthesisExplorer = { navController.navigate("synthesis_explorer") }
+            )
+        }
+
+        composable("synthesis_explorer") {
+            val viewModel: SynthesisExplorerViewModel = viewModel()
+            SynthesisExplorerScreen(
+                viewModel = viewModel,
+                onBack = { navController.navigateUp() },
+                onDrawInMolSketch = {
+                    navController.navigate("structure_analyzer?importMode=false&pickerMode=false&synthesisPickerMode=true")
+                },
+                onOpenInMolSketch = {
+                    navController.navigate("structure_analyzer?importMode=false&pickerMode=false&synthesisPickerMode=true")
+                },
+                onJumpToReagentsTab = {
+                    val popped = navController.popBackStack("reagent_selector_screen", inclusive = false)
+                    if (!popped) navController.navigate("reagent_selector_screen")
+                },
+                onOpenNotebook = { navController.navigate("notebook") }
             )
         }
 

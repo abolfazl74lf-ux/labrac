@@ -3,22 +3,52 @@ package com.example.ui.calculators.molarmass
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.HttpURLConnection
+import java.net.URL
+import java.net.URLEncoder
 
 class MolarMassViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(MolarMassState())
     val uiState: StateFlow<MolarMassState> = _uiState.asStateFlow()
 
+    private var iupacJob: Job? = null
+    private var lastLookedUpFormula: String? = null
+
     fun updateFormula(newFormula: String) {
-        if (newFormula.isBlank()) {
-            _uiState.value = _uiState.value.copy(
+        val current = _uiState.value
+        val trimmedNew = newFormula.trim()
+        val formulaChanged = trimmedNew != current.formula.trim()
+
+        if (formulaChanged) {
+            iupacJob?.cancel()
+            iupacJob = null
+            lastLookedUpFormula = null
+        }
+
+        val stillMatchesImport = current.importedFromMolSketch &&
+            trimmedNew.isNotEmpty() &&
+            trimmedNew == current.importedFormula
+
+        if (trimmedNew.isBlank()) {
+            _uiState.value = current.copy(
                 formula = newFormula,
                 isError = false,
                 errorMessage = "",
                 totalMass = 0.0,
+                iupacName = "",
+                isFetchingIupac = false,
+                hasAttemptedIupacLookup = false,
+                importedFromMolSketch = false,
+                importedFormula = null,
+                importedGraphJson = null,
                 elements = emptyList()
             )
             return
@@ -27,13 +57,11 @@ class MolarMassViewModel : ViewModel() {
         try {
             val counts = parseFormula(newFormula)
             var totalMass = 0.0
-            
-            // Calculate total mass
+
             counts.forEach { (symbol, count) ->
                 totalMass += (PERIODIC_TABLE[symbol] ?: 0.0) * count
             }
 
-            // Create breakdown
             val elements = counts.map { (symbol, count) ->
                 val atomicWeight = PERIODIC_TABLE[symbol] ?: 0.0
                 val mass = atomicWeight * count
@@ -41,52 +69,168 @@ class MolarMassViewModel : ViewModel() {
                 ElementBreakdown(symbol, ELEMENT_NAMES[symbol] ?: "Unknown", count, atomicWeight, mass, percentage)
             }.sortedByDescending { it.percentage }
 
-            _uiState.value = _uiState.value.copy(
+            _uiState.value = current.copy(
                 formula = newFormula,
                 isError = false,
                 errorMessage = "",
                 totalMass = totalMass,
+                iupacName = if (formulaChanged) "" else current.iupacName,
+                isFetchingIupac = if (formulaChanged) false else current.isFetchingIupac,
+                hasAttemptedIupacLookup = if (formulaChanged) false else current.hasAttemptedIupacLookup,
+                importedFromMolSketch = stillMatchesImport,
+                importedFormula = if (stillMatchesImport) current.importedFormula else null,
+                importedGraphJson = if (stillMatchesImport) current.importedGraphJson else null,
                 elements = elements
             )
         } catch (e: Exception) {
-            _uiState.value = _uiState.value.copy(
+            _uiState.value = current.copy(
                 formula = newFormula,
                 isError = true,
                 errorMessage = e.message ?: "Invalid formula",
                 totalMass = 0.0,
+                iupacName = "",
+                isFetchingIupac = false,
+                hasAttemptedIupacLookup = false,
+                importedFromMolSketch = false,
+                importedFormula = null,
+                importedGraphJson = null,
                 elements = emptyList()
             )
         }
     }
 
-    fun fetchIupacName(smiles: String) {
-        if (smiles.isBlank()) {
-            _uiState.value = _uiState.value.copy(iupacName = "")
+    fun applyMolSketchTransfer(transfer: MolSketchTransfer) {
+        val cleanFormula = transfer.formula.trim()
+        if (cleanFormula.isEmpty()) return
+
+        iupacJob?.cancel()
+        iupacJob = null
+
+        updateFormula(cleanFormula)
+        val updated = _uiState.value
+        _uiState.value = updated.copy(
+            importedFromMolSketch = true,
+            importedFormula = cleanFormula,
+            importedGraphJson = transfer.graphJson,
+            iupacName = "",
+            isFetchingIupac = false,
+            hasAttemptedIupacLookup = false
+        )
+
+        if (!updated.isError && updated.totalMass > 0.0) {
+            lastLookedUpFormula = cleanFormula
+            if (!transfer.smiles.isNullOrBlank()) {
+                fetchIupacInternal(
+                    expectedFormula = cleanFormula,
+                    smiles = transfer.smiles
+                )
+            } else {
+                fetchIupacInternal(
+                    expectedFormula = cleanFormula,
+                    smiles = null
+                )
+            }
+        }
+    }
+
+    fun lookupIupacIfNeeded(formula: String) {
+        val cleanFormula = formula.trim()
+        val current = _uiState.value
+        if (cleanFormula.isEmpty() || current.isError || current.totalMass <= 0.0) {
+            iupacJob?.cancel()
+            iupacJob = null
+            lastLookedUpFormula = null
+            if (current.iupacName.isNotEmpty() || current.isFetchingIupac || current.hasAttemptedIupacLookup) {
+                _uiState.value = current.copy(
+                    iupacName = "",
+                    isFetchingIupac = false,
+                    hasAttemptedIupacLookup = false
+                )
+            }
             return
         }
-        _uiState.value = _uiState.value.copy(iupacName = "Fetching...")
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                val encodedSmiles = java.net.URLEncoder.encode(smiles, "UTF-8")
-                val urlStr = "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/$encodedSmiles/property/IUPACName/TXT"
-                val url = java.net.URL(urlStr)
-                val connection = url.openConnection() as java.net.HttpURLConnection
-                connection.requestMethod = "GET"
-                connection.connectTimeout = 5000
-                connection.readTimeout = 5000
+        if (cleanFormula == lastLookedUpFormula) return
+        lastLookedUpFormula = cleanFormula
+        fetchIupacInternal(expectedFormula = cleanFormula, smiles = null)
+    }
 
-                if (connection.responseCode == 200) {
-                    val reader = java.io.BufferedReader(java.io.InputStreamReader(connection.inputStream))
-                    val name = reader.readLine()?.trim() ?: "Unknown"
-                    reader.close()
-                    _uiState.value = _uiState.value.copy(iupacName = name)
+    fun fetchIupacName(smiles: String) {
+        val cleanSmiles = smiles.trim()
+        val expectedFormula = _uiState.value.formula.trim()
+        if (cleanSmiles.isBlank()) {
+            iupacJob?.cancel()
+            iupacJob = null
+            _uiState.value = _uiState.value.copy(
+                iupacName = "",
+                isFetchingIupac = false,
+                hasAttemptedIupacLookup = false
+            )
+            return
+        }
+        lastLookedUpFormula = expectedFormula
+        fetchIupacInternal(expectedFormula = expectedFormula, smiles = cleanSmiles)
+    }
+
+    private fun fetchIupacInternal(expectedFormula: String, smiles: String?) {
+        iupacJob?.cancel()
+        _uiState.value = _uiState.value.copy(
+            iupacName = "",
+            isFetchingIupac = true,
+            hasAttemptedIupacLookup = true
+        )
+
+        iupacJob = viewModelScope.launch(Dispatchers.IO) {
+            val resolvedName = try {
+                val primaryUrl = if (!smiles.isNullOrBlank()) {
+                    val encoded = URLEncoder.encode(smiles, "UTF-8")
+                    "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/smiles/$encoded/property/IUPACName/TXT"
                 } else {
-                    _uiState.value = _uiState.value.copy(iupacName = "Not found")
+                    val normalizedFormula = expectedFormula.replace(" ", "").replace("*", "").replace(".", "")
+                    val encoded = URLEncoder.encode(normalizedFormula, "UTF-8")
+                    "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/fastformula/$encoded/property/IUPACName/TXT"
                 }
-                connection.disconnect()
-            } catch (e: Exception) {
-                _uiState.value = _uiState.value.copy(iupacName = "Network Error")
+                val fromPrimary = queryPubChemIupac(primaryUrl)
+                if (!fromPrimary.isNullOrBlank() || smiles.isNullOrBlank()) {
+                    fromPrimary
+                } else {
+                    val normalizedFormula = expectedFormula.replace(" ", "").replace("*", "").replace(".", "")
+                    val encoded = URLEncoder.encode(normalizedFormula, "UTF-8")
+                    queryPubChemIupac("https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/fastformula/$encoded/property/IUPACName/TXT")
+                }
+            } catch (_: Exception) {
+                null
             }
+
+            ensureActive()
+            if (_uiState.value.formula.trim() == expectedFormula) {
+                _uiState.value = _uiState.value.copy(
+                    iupacName = resolvedName ?: "",
+                    isFetchingIupac = false,
+                    hasAttemptedIupacLookup = true
+                )
+            }
+        }
+    }
+
+    private fun queryPubChemIupac(urlStr: String): String? {
+        var connection: HttpURLConnection? = null
+        return try {
+            val url = URL(urlStr)
+            connection = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = 5000
+                readTimeout = 5000
+            }
+            if (connection.responseCode == HttpURLConnection.HTTP_OK) {
+                BufferedReader(InputStreamReader(connection.inputStream)).use { reader ->
+                    generateSequence { reader.readLine()?.trim() }
+                        .firstOrNull { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+                }
+            } else {
+                null
+            }
+        } finally {
+            connection?.disconnect()
         }
     }
 
@@ -227,5 +371,10 @@ data class MolarMassState(
     val errorMessage: String = "",
     val totalMass: Double = 0.0,
     val iupacName: String = "",
+    val isFetchingIupac: Boolean = false,
+    val hasAttemptedIupacLookup: Boolean = false,
+    val importedFromMolSketch: Boolean = false,
+    val importedFormula: String? = null,
+    val importedGraphJson: String? = null,
     val elements: List<ElementBreakdown> = emptyList()
 )

@@ -35,6 +35,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
@@ -91,6 +92,9 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.ui.calculators.molarmass.MolSketchBridge
+import com.example.ui.calculators.molarmass.MolSketchTransfer
+import com.example.ui.calculators.synthesisexplorer.MolSketchHandoffBridge
 import com.example.ui.theme.BackgroundLight
 import com.example.ui.theme.PrimaryPurple
 import com.example.ui.theme.TextDark
@@ -337,13 +341,24 @@ fun ChemicalEditorScreen(
 fun StructureAnalyzerScreen(
     viewModel: StructureAnalyzerViewModel? = null,
     onBack: () -> Unit = {},
-    onMoleculeExported: ((ImageBitmap) -> Unit)? = null
+    onMoleculeExported: ((ImageBitmap) -> Unit)? = null,
+    pickerMode: Boolean = false,
+    onFormulaPicked: (() -> Unit)? = null,
+    onSendToMolarMass: (() -> Unit)? = null,
+    synthesisPickerMode: Boolean = false,
+    onSendToSynthesis: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
 
-    // Initialize with the 3D Chair Chitosan template so the user immediately sees the 3D Chair Conformation
-    val initialGraph = remember {
-        TemplateFactory.createChitosanMonomer(center = Offset(480f, 430f))
+    // Restore an imported MolSketch graph when editing from Molar Mass or Synthesis Explorer,
+    // start clean in pickerMode/synthesisPickerMode, or keep the default template otherwise.
+    val initialGraph = remember(pickerMode, synthesisPickerMode) {
+        val seedJson = MolSketchBridge.consumeEditSeed()
+        when {
+            !seedJson.isNullOrBlank() -> deserializeGraph(seedJson)
+            pickerMode || synthesisPickerMode -> MoleculeGraphState()
+            else -> TemplateFactory.createChitosanMonomer(center = Offset(480f, 430f))
+        }
     }
 
     val undoStack = remember { mutableStateListOf(initialGraph) }
@@ -387,7 +402,9 @@ fun StructureAnalyzerScreen(
     var isDraggingSelection by remember { mutableStateOf(false) }
 
     // Two-Screen Flow State: Screen 1 = Saved Structures Archive, Screen 2 = MolSketch Editor
-    var isEditingStructure by remember { mutableStateOf(false) }
+    var isEditingStructure by remember(pickerMode, synthesisPickerMode) {
+        mutableStateOf(pickerMode || synthesisPickerMode)
+    }
 
     // Local Save & Load (Project Library) State
     var showSaveProjectDialog by remember { mutableStateOf(false) }
@@ -634,10 +651,14 @@ fun StructureAnalyzerScreen(
         return
     }
 
-    // System Back gesture in Screen 2 returns to Screen 1 (Archive Landing Screen)
+    // System Back gesture: pop back to caller in pickerMode, or return to Archive Landing Screen
     BackHandler {
-        savedProjectsList = getAllSavedProjects(context)
-        isEditingStructure = false
+        if (pickerMode) {
+            onBack()
+        } else {
+            savedProjectsList = getAllSavedProjects(context)
+            isEditingStructure = false
+        }
     }
 
     val canUndo = historyIndex > 0
@@ -649,6 +670,45 @@ fun StructureAnalyzerScreen(
     // Live Molecular Formula & Molecular Weight calculation
     val formulaAndWeight = remember(currentGraph) {
         computeFormulaAndWeight(currentGraph.atoms, currentGraph.bonds)
+    }
+
+    val canSendFormulaToMolarMass = currentGraph.atoms.isNotEmpty() &&
+        formulaAndWeight.first.isNotBlank() &&
+        formulaAndWeight.second > 0.0
+
+    fun sendCurrentStructureToMolarMass() {
+        if (!canSendFormulaToMolarMass) return
+        val allIds = currentGraph.atoms.map { it.id }.toSet()
+        val smiles = generateSmiles(currentGraph, allIds).trim().takeIf { it.isNotEmpty() }
+        val graphJson = serializeGraph(currentGraph)
+        MolSketchBridge.publishResult(
+            MolSketchTransfer(
+                formula = formulaAndWeight.first,
+                molarMass = formulaAndWeight.second,
+                smiles = smiles,
+                graphJson = graphJson
+            )
+        )
+        if (pickerMode) {
+            onFormulaPicked?.invoke() ?: onBack()
+        } else {
+            onSendToMolarMass?.invoke()
+        }
+    }
+
+    fun sendCurrentStructureToSynthesis() {
+        if (currentGraph.atoms.isEmpty()) return
+        val label = if (formulaAndWeight.first.isNotBlank()) {
+            "MolSketch (${formulaAndWeight.first})"
+        } else {
+            "MolSketch Structure"
+        }
+        MolSketchHandoffBridge.publishFromMolSketch(currentGraph, title = label)
+        if (synthesisPickerMode) {
+            onBack()
+        } else {
+            onSendToSynthesis?.invoke()
+        }
     }
 
     Scaffold(
@@ -663,7 +723,11 @@ fun StructureAnalyzerScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "2D Editor",
+                            text = when {
+                                synthesisPickerMode -> "Sketch for Synthesis"
+                                pickerMode -> "Sketch for Molar Mass"
+                                else -> "2D Editor"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -674,12 +738,19 @@ fun StructureAnalyzerScreen(
                 navigationIcon = {
                     IconButton(
                         onClick = {
-                            savedProjectsList = getAllSavedProjects(context)
-                            isEditingStructure = false
+                            if (pickerMode) {
+                                onBack()
+                            } else {
+                                savedProjectsList = getAllSavedProjects(context)
+                                isEditingStructure = false
+                            }
                         },
                         modifier = Modifier.testTag("editor_back_to_archive_btn")
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Archive")
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = if (pickerMode) "Back to Molar Mass Calculator" else "Back to Archive"
+                        )
                     }
                 },
                 actions = {
@@ -812,6 +883,74 @@ fun StructureAnalyzerScreen(
                                             maxLines = 1,
                                             softWrap = false
                                         )
+                                    }
+                                }
+                                if (onSendToSynthesis != null || synthesisPickerMode) {
+                                    Surface(
+                                        onClick = { sendCurrentStructureToSynthesis() },
+                                        enabled = currentGraph.atoms.isNotEmpty(),
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (currentGraph.atoms.isNotEmpty()) {
+                                            Color(0xFF0D9488).copy(alpha = 0.14f)
+                                        } else {
+                                            Color(0xFF94A3B8).copy(alpha = 0.12f)
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .height(34.dp)
+                                            .testTag("editor_send_synthesis_btn")
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 10.dp)
+                                        ) {
+                                            Text(
+                                                text = "Synthesis",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                color = if (currentGraph.atoms.isNotEmpty()) {
+                                                    Color(0xFF0F766E)
+                                                } else {
+                                                    Color(0xFF94A3B8)
+                                                },
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+                                if (pickerMode || onFormulaPicked != null || onSendToMolarMass != null) {
+                                    Surface(
+                                        onClick = { sendCurrentStructureToMolarMass() },
+                                        enabled = canSendFormulaToMolarMass,
+                                        shape = RoundedCornerShape(8.dp),
+                                        color = if (canSendFormulaToMolarMass) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceVariant
+                                        },
+                                        modifier = Modifier
+                                            .minimumInteractiveComponentSize()
+                                            .height(34.dp)
+                                            .testTag("editor_send_mw_chip")
+                                    ) {
+                                        Box(
+                                            contentAlignment = Alignment.Center,
+                                            modifier = Modifier.padding(horizontal = 10.dp)
+                                        ) {
+                                            Text(
+                                                text = "MW",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                color = if (canSendFormulaToMolarMass) {
+                                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                                                },
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1144,6 +1283,60 @@ fun StructureAnalyzerScreen(
                                 imageVector = Icons.Default.ArrowDropDown,
                                 contentDescription = "Open Molecular Info",
                                 tint = Color(0xFF475569),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (pickerMode) {
+                Surface(
+                    onClick = { sendCurrentStructureToMolarMass() },
+                    enabled = canSendFormulaToMolarMass,
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (canSendFormulaToMolarMass) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHigh
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .heightIn(min = 48.dp)
+                        .testTag("picker_use_formula_bar")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (canSendFormulaToMolarMass) {
+                                "Use ${formulaAndWeight.first} (${String.format(Locale.US, "%.2f", formulaAndWeight.second)} g/mol)"
+                            } else {
+                                "Draw a molecule to auto-fill formula & MW"
+                            },
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFeatureSettings = "tnum"
+                            ),
+                            fontWeight = FontWeight.Bold,
+                            color = if (canSendFormulaToMolarMass) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (canSendFormulaToMolarMass) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.size(18.dp)
                             )
                         }

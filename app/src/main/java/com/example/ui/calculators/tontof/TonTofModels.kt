@@ -7,13 +7,23 @@ data class TonTofResult(
     val catalystMmol: Double = 0.0,
     val catLoadingMolPct: Double = 0.0,
     val catLoadingWtPct: Double? = null,
+    val activeContentPct: Double = 100.0,
+    val isDetailedMode: Boolean = false,
     val yieldPct: Double = 0.0,
     val ton: Double = 0.0,
     val tofPerHour: Double = 0.0,
+    val tofPerMin: Double = 0.0,
     val tofPerSec: Double = 0.0,
     val timeInHours: Double = 0.0,
+    val timeInMinutes: Double = 0.0,
     val timeInSeconds: Double = 0.0
 )
+
+enum class TofUnit(val label: String) {
+    PER_HOUR("h⁻¹"),
+    PER_MIN("min⁻¹"),
+    PER_SEC("s⁻¹")
+}
 
 enum class TonTofMode {
     SIMPLE,
@@ -21,9 +31,10 @@ enum class TonTofMode {
 }
 
 enum class SubstrateAmountUnit(val label: String, val toMmol: Double) {
+    NMOL("nmol", 0.000001),
+    UMOL("µmol", 0.001),
     MMOL("mmol", 1.0),
-    MOL("mol", 1000.0),
-    UMOL("µmol", 0.001)
+    MOL("mol", 1000.0)
 }
 
 enum class CatalystInputType {
@@ -32,15 +43,16 @@ enum class CatalystInputType {
 }
 
 enum class CatalystAmountUnit(val label: String, val toMmol: Double) {
+    NMOL("nmol", 0.000001),
     UMOL("µmol", 0.001),
     MMOL("mmol", 1.0),
     MOL("mol", 1000.0)
 }
 
 enum class MassUnit(val label: String, val toGrams: Double) {
+    UG("µg", 0.000001),
     MG("mg", 0.001),
     G("g", 1.0),
-    UG("µg", 0.000001),
     KG("kg", 1000.0)
 }
 
@@ -48,7 +60,7 @@ enum class TimeUnit(val label: String, val toHours: Double, val toSeconds: Doubl
     SECONDS("s", 1.0 / 3600.0, 1.0),
     MINUTES("min", 1.0 / 60.0, 60.0),
     HOURS("h", 1.0, 3600.0),
-    DAYS("days", 24.0, 86400.0)
+    DAYS("d", 24.0, 86400.0)
 }
 
 enum class ProductInputMode {
@@ -77,6 +89,7 @@ data class TonTofPreset(
     val detailedCatalystMass: String = "1.5",
     val detailedCatalystMassUnit: MassUnit = MassUnit.MG,
     val detailedCatalystMw: String = "300.0",
+    val detailedCatalystActivePct: String = "100",
     val detailedProductMode: ProductInputMode = ProductInputMode.YIELD_PERCENT,
     val detailedProductMass: String = "95.0",
     val detailedProductMassUnit: MassUnit = MassUnit.MG,

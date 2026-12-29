@@ -43,7 +43,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -128,6 +127,7 @@ fun LabImageEditorDialog(
 
     val displayBitmap = remember(sourceBitmap, rotate90Steps) {
         val base = sourceBitmap ?: return@remember null
+        if (base.isRecycled) return@remember null
         if (rotate90Steps % 4 == 0) base else LabImageProcessor.rotateBitmap90(base, rotate90Steps)
     }
 
@@ -140,22 +140,6 @@ fun LabImageEditorDialog(
         }
         sourceBitmap = loaded
         isLoading = false
-    }
-
-    // Recycle temporary rotated bitmaps on change/dispose without recycling the base bitmap early
-    DisposableEffect(displayBitmap, sourceBitmap) {
-        onDispose {
-            if (displayBitmap != null && displayBitmap !== sourceBitmap && !displayBitmap.isRecycled) {
-                displayBitmap.recycle()
-            }
-        }
-    }
-    DisposableEffect(sourceBitmap) {
-        onDispose {
-            if (sourceBitmap != null && !sourceBitmap!!.isRecycled) {
-                sourceBitmap!!.recycle()
-            }
-        }
     }
 
     val effectiveEnhance = mode.allowsScanEnhance && enhanceScan
@@ -250,7 +234,7 @@ fun LabImageEditorDialog(
                 Button(
                     onClick = {
                         val base = sourceBitmap ?: return@Button
-                        if (isProcessing) return@Button
+                        if (isProcessing || base.isRecycled) return@Button
                         isProcessing = true
                         scope.launch {
                             val params = ImagePrepParams(
@@ -364,7 +348,7 @@ fun LabImageEditorDialog(
                             }
                         }
                     }
-                    displayBitmap != null -> {
+                    displayBitmap != null && !displayBitmap.isRecycled -> {
                         PerspectiveCropCanvas(
                             bitmap = displayBitmap,
                             cropMode = cropMode,
@@ -639,6 +623,7 @@ private fun PerspectiveCropCanvas(
                 )
             }
     ) {
+        if (bitmap.isRecycled) return@Canvas
         val availW = (size.width - paddingPx * 2f).coerceAtLeast(1f)
         val availH = (size.height - paddingPx * 2f).coerceAtLeast(1f)
         val bmpAspect = bitmap.width.toFloat() / bitmap.height.toFloat().coerceAtLeast(1f)

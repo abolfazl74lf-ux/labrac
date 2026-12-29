@@ -260,7 +260,7 @@ val STANDALONE_LAB_TOOLS = listOf(
         category = "Solutions & pH"
     ),
 
-    // 2. Stoichiometry & Reactions (8 calculators)
+    // 2. Stoichiometry & Reactions (7 calculators)
     StandaloneLabTool(
         id = "molar_mass",
         title = "Molar Mass Calculator",
@@ -313,15 +313,6 @@ val STANDALONE_LAB_TOOLS = listOf(
         route = "molar_mass_gas?importMode=true",
         icon = Icons.Default.Science,
         testTag = "tool_item_molar_mass_gas",
-        category = "Stoichiometry & Reactions"
-    ),
-    StandaloneLabTool(
-        id = "atom_economy",
-        title = "Atom Economy Calculator",
-        subtitle = "Green chemistry atom utilization metric",
-        route = "atom_economy?importMode=true",
-        icon = Icons.Default.AutoMode,
-        testTag = "tool_item_atom_economy",
         category = "Stoichiometry & Reactions"
     ),
     StandaloneLabTool(

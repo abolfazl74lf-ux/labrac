@@ -25,7 +25,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
+import android.content.Intent
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -34,14 +38,18 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SendToTapeBottomSheet
 import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
 import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
 import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeImportResult
 import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.formatTapePreviewValue
+import com.example.ui.calculators.labtape.formatTapeUnitSuffix
 import com.example.ui.calculators.labtape.returnTapeImportResult
-import com.example.ui.components.ShareAction
-import com.example.ui.dashboard.LocalDashboardViewModel
-import com.example.ui.theme.OutlineColor
+import com.example.ui.components.AudioGuidePlaceholderSheet
+import com.example.ui.components.ToolScienceSheet
+import kotlinx.coroutines.launch
 
 enum class PercentYieldTab(val title: String, val icon: ImageVector, val description: String) {
     ALL("All", Icons.Default.AllInclusive, "Full Stoichiometry & Yield Workflow"),
@@ -64,9 +72,9 @@ fun PercentYieldCalculatorScreen(
     val product by viewModel.product.collectAsStateWithLifecycle()
     val result by viewModel.result.collectAsStateWithLifecycle()
 
-    val dashboardViewModel = LocalDashboardViewModel.current
-    val favorites by dashboardViewModel.favorites.collectAsStateWithLifecycle()
-    val isFavorite = favorites.contains("percent_yield")
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
     val defaultTab = when (initialTab?.lowercase()) {
         "limiting", "limiting_reactant" -> PercentYieldTab.LIMITING
@@ -76,9 +84,38 @@ fun PercentYieldCalculatorScreen(
     }
     var selectedTab by remember(initialTab) { mutableStateOf(defaultTab) }
 
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showAudioGuide by remember { mutableStateOf(false) }
+    var showScienceInfo by remember { mutableStateOf(false) }
     var showPresetDialog by remember { mutableStateOf(false) }
     var showWorkingsSheet by remember { mutableStateOf(false) }
     var showGreenChemistryDetails by remember { mutableStateOf(true) }
+    var showTapePickerSheet by remember { mutableStateOf(false) }
+    var pendingTapeTransfer by remember { mutableStateOf<TapeImportResult?>(null) }
+
+    val sendPickerOptions = remember(result) {
+        if (!result.isValid) emptyList()
+        else buildList {
+            if (result.percentYield.isFinite() && result.percentYield > 0.0) {
+                add(TapeOutputOption("Percent Yield", "(Actual / Theoretical) × 100", result.percentYield, "%"))
+            }
+            if (result.theoreticalYieldGrams.isFinite() && result.theoreticalYieldGrams > 0.0) {
+                add(TapeOutputOption("Theoretical Yield", "Theoretical yield mass", result.theoreticalYieldGrams, "g"))
+            }
+            if (result.theoreticalYieldMmol.isFinite() && result.theoreticalYieldMmol > 0.0) {
+                add(TapeOutputOption("Theoretical Moles", "Theoretical yield moles", result.theoreticalYieldMmol, "mmol"))
+            }
+            if (result.actualYieldMmol.isFinite() && result.actualYieldMmol > 0.0) {
+                add(TapeOutputOption("Actual Moles", "Actual isolated moles", result.actualYieldMmol, "mmol"))
+            }
+            if (result.atomEconomyPercent.isFinite() && result.atomEconomyPercent > 0.0) {
+                add(TapeOutputOption("Atom Economy", "Atom Economy %", result.atomEconomyPercent, "%"))
+            }
+            if (result.eFactor.isFinite() && result.eFactor >= 0.0) {
+                add(TapeOutputOption("E-Factor", "kg waste / kg product", result.eFactor, "none"))
+            }
+        }
+    }
 
     val tapeOptions = remember(result, selectedTab) {
         if (!result.isValid) emptyList()
@@ -122,6 +159,7 @@ fun PercentYieldCalculatorScreen(
     }
 
     Scaffold(
+        snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         topBar = {
             Column {
                 TopAppBar(
@@ -131,11 +169,14 @@ fun PercentYieldCalculatorScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                "Percent Yield",
+                                text = "Percent Yield",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 18.sp
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.weight(1f, fill = false)
                             )
                             if (importMode) {
@@ -152,32 +193,91 @@ fun PercentYieldCalculatorScreen(
                         }
                     },
                     actions = {
-                        // Presets
-                        IconButton(
-                            onClick = { showPresetDialog = true },
-                            modifier = Modifier.testTag("btn_presets")
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.AutoAwesome, contentDescription = "Reaction Presets")
-                        }
-                        // Reset
-                        IconButton(
-                            onClick = { viewModel.reset() },
-                            modifier = Modifier.testTag("btn_reset")
-                        ) {
-                            Icon(Icons.Default.Refresh, contentDescription = "Reset Inputs")
-                        }
-                        // Share
-                        ShareAction(text = viewModel.generateShareSummary())
-                        // Favorite
-                        IconButton(
-                            onClick = { dashboardViewModel.toggleFavorite("percent_yield") },
-                            modifier = Modifier.testTag("btn_favorite")
-                        ) {
-                            Icon(
-                                imageVector = if (isFavorite) Icons.Default.Star else Icons.Outlined.StarBorder,
-                                contentDescription = "Favorite",
-                                tint = if (isFavorite) Color(0xFFFFC107) else OutlineColor
-                            )
+                            IconButton(
+                                onClick = { showAudioGuide = true },
+                                modifier = Modifier.testTag("btn_audio_guide")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.HelpOutline,
+                                    contentDescription = "Audio Guide"
+                                )
+                            }
+                            IconButton(
+                                onClick = { showScienceInfo = true },
+                                modifier = Modifier.testTag("btn_science_info")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ErrorOutline,
+                                    contentDescription = "Science Behind Percent Yield"
+                                )
+                            }
+                            Box {
+                                IconButton(
+                                    onClick = { showOverflowMenu = true },
+                                    modifier = Modifier.testTag("btn_more_options")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "More options"
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showOverflowMenu,
+                                    onDismissRequest = { showOverflowMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Load Sample") },
+                                        leadingIcon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showPresetDialog = true
+                                        },
+                                        modifier = Modifier.testTag("menu_load_sample")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Reset Values") },
+                                        leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            viewModel.reset()
+                                        },
+                                        modifier = Modifier.testTag("menu_reset_values")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Share Report") },
+                                        leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            val sendIntent = Intent().apply {
+                                                action = Intent.ACTION_SEND
+                                                putExtra(Intent.EXTRA_TEXT, viewModel.generateShareSummary())
+                                                type = "text/plain"
+                                            }
+                                            context.startActivity(Intent.createChooser(sendIntent, "Export Report"))
+                                        },
+                                        modifier = Modifier.testTag("menu_share_report")
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Formula Reference") },
+                                        leadingIcon = { Icon(Icons.Outlined.MenuBook, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            if (result.isValid) {
+                                                showWorkingsSheet = true
+                                            } else {
+                                                scope.launch {
+                                                    snackbarHostState.showSnackbar("Enter valid reactant and product values to view formulas.")
+                                                }
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("menu_formula_reference")
+                                    )
+                                }
+                            }
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
@@ -324,7 +424,10 @@ fun PercentYieldCalculatorScreen(
                     )
 
                     if (result.isValid) {
-                        PercentYieldHeroCard(result = result)
+                        PercentYieldHeroCard(
+                            result = result,
+                            onSendToTapeClick = if (sendPickerOptions.isNotEmpty()) { { showTapePickerSheet = true } } else null
+                        )
                         TheoreticalBreakdownCard(result = result)
                         if (result.excessAnalysis.isNotEmpty()) {
                             ExcessReagentsCard(excessList = result.excessAnalysis)
@@ -450,9 +553,9 @@ fun PercentYieldCalculatorScreen(
                     ReactionStepGuideCard(
                         step = "STEP 2: THEORETICAL CEILING",
                         title = "Theoretical Yield Calculation",
-                        subtitle = "Multiplies limiting reactant mmol by the stoichiometric product factor (ν_product / ν_limiting) and molar mass to determine the 100% maximum expected yield.",
+                        subtitle = "Multiplies limiting reactant mmol by the stoichiometric product factor (νₚ / νₗ) and molar mass to determine the 100% maximum expected yield.",
                         icon = Icons.Default.Calculate,
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.35f),
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
                         iconTint = MaterialTheme.colorScheme.secondary
                     )
 
@@ -464,7 +567,10 @@ fun PercentYieldCalculatorScreen(
                     )
 
                     if (result.theoreticalYieldGrams > 0.0) {
-                        TheoreticalBreakdownCard(result = result)
+                        TheoreticalBreakdownCard(
+                            result = result,
+                            onSendToTapeClick = if (sendPickerOptions.isNotEmpty()) { { showTapePickerSheet = true } } else null
+                        )
 
                         FilledTonalButton(
                             onClick = { showWorkingsSheet = true },
@@ -514,7 +620,10 @@ fun PercentYieldCalculatorScreen(
                     )
 
                     if (result.isValid) {
-                        PercentYieldHeroCard(result = result)
+                        PercentYieldHeroCard(
+                            result = result,
+                            onSendToTapeClick = if (sendPickerOptions.isNotEmpty()) { { showTapePickerSheet = true } } else null
+                        )
                         GreenChemistryCard(
                             result = result,
                             expanded = showGreenChemistryDetails,
@@ -579,12 +688,14 @@ fun PercentYieldCalculatorScreen(
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     preset.equation,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
-                                Text(preset.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                                Text(preset.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -611,6 +722,132 @@ fun PercentYieldCalculatorScreen(
                 onDismiss = { showWorkingsSheet = false }
             )
         }
+    }
+
+    // Send to Smart Lab Tape Metric Picker Sheet
+    if (showTapePickerSheet && sendPickerOptions.isNotEmpty()) {
+        ModalBottomSheet(
+            onDismissRequest = { showTapePickerSheet = false },
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Send to Smart Lab Tape",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Choose a calculated value to transfer:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                sendPickerOptions.forEach { option ->
+                    val valText = formatTapePreviewValue(option.value)
+                    val unitSuffix = formatTapeUnitSuffix(option.unit)
+                    Surface(
+                        onClick = {
+                            showTapePickerSheet = false
+                            val payload = option.toImportResult()
+                            if (importMode) {
+                                returnTapeImportResult(navController, onSendToTape, payload)
+                            } else {
+                                pendingTapeTransfer = payload
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 52.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = option.expression,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "$valText$unitSuffix",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingTapeTransfer?.let { transfer ->
+        SendToTapeBottomSheet(
+            result = transfer,
+            navController = navController,
+            onDismiss = { pendingTapeTransfer = null },
+            onSent = {
+                scope.launch {
+                    snackbarHostState.showSnackbar("Sent to Smart Lab Tape")
+                }
+            }
+        )
+    }
+
+    if (showAudioGuide) {
+        AudioGuidePlaceholderSheet(
+            toolName = "Percent Yield",
+            title = "Audio Guide — Percent Yield",
+            subtitle = "Limiting reagent, theoretical yield & green metrics walkthrough",
+            onDismiss = { showAudioGuide = false }
+        )
+    }
+
+    if (showScienceInfo) {
+        ToolScienceSheet(
+            title = "Science Behind Stoichiometry & Percent Yield",
+            sections = listOf(
+                "Limiting Reagent" to
+                    "Each reactant's molar amount is divided by its stoichiometric coefficient (n / ν). The smallest equivalence sets the maximum reaction extent and is fully consumed first.",
+                "Theoretical Ceiling" to
+                    "Theoretical yield represents 100% conversion of the limiting reagent: n_theo = Sₘᵢₙ × νₚ and m_theo = n_theo × Mwₚ.",
+                "Percent Yield" to
+                    "% Yield = (m_actual / m_theo) × 100%. Values below 100% reflect incomplete conversion, side reactions, or purification losses; values above 100% indicate retained solvent, moisture, or impurities.",
+                "Atom Economy (AE)" to
+                    "AE = [(νₚ × Mwₚ) / Σ(νᵢ × Mwᵢ)] × 100%. Measures the fraction of reactant atoms incorporated into the desired product by balanced stoichiometry.",
+                "Reaction Mass Efficiency (RME)" to
+                    "RME = [m_actual / Σ m_reactants] × 100%. Combines chemical yield, atom economy, and excess reagent use into one mass-efficiency metric.",
+                "Environmental E-Factor" to
+                    "E-Factor = (m_reactants − m_actual) / m_actual (kg waste per kg isolated product). Lower E-Factors correspond to cleaner, less wasteful processes."
+            ),
+            onDismiss = { showScienceInfo = false }
+        )
     }
 }
 
@@ -1163,7 +1400,7 @@ private fun ProductCard(
                 OutlinedTextField(
                     value = product.stoichCoeff,
                     onValueChange = { onUpdate { p -> p.copy(stoichCoeff = it) } },
-                    label = { Text("Coeff (ν_prod)") },
+                    label = { Text("Coeff (νₚ)") },
                     placeholder = { Text("1") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     modifier = Modifier
@@ -1254,11 +1491,11 @@ private fun ProductCard(
                         Text(
                             text = "Theoretical Ceiling (100%):",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.outline
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
                             text = "${String.format("%.3f", theoreticalGrams)} g (${String.format("%.2f", theoreticalMmol)} mmol)",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.secondary
                         )
@@ -1270,29 +1507,33 @@ private fun ProductCard(
 }
 
 @Composable
-private fun PercentYieldHeroCard(result: ReactionYieldResult) {
+private fun PercentYieldHeroCard(
+    result: ReactionYieldResult,
+    onSendToTapeClick: (() -> Unit)? = null
+) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val (statusColor, statusBg, statusIcon, statusLabel) = when (result.yieldStatus) {
         YieldStatus.OPTIMAL -> Quad(
-            Color(0xFF2E7D32),
-            Color(0xFFE8F5E9),
+            if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32),
+            if (isDark) Color(0xFF1B3A22) else Color(0xFFE8F5E9),
             Icons.Default.CheckCircle,
             "OPTIMAL YIELD (75% – 100%)"
         )
         YieldStatus.ACCEPTABLE -> Quad(
-            Color(0xFFEF6C00),
-            Color(0xFFFFF3E0),
+            if (isDark) Color(0xFFFFB74D) else Color(0xFFE65100),
+            if (isDark) Color(0xFF3A2A14) else Color(0xFFFFF3E0),
             Icons.Default.Info,
             "MODERATE YIELD (40% – 75%)"
         )
         YieldStatus.LOW -> Quad(
-            Color(0xFF1565C0),
-            Color(0xFFE3F2FD),
+            if (isDark) Color(0xFF64B5F6) else Color(0xFF1565C0),
+            if (isDark) Color(0xFF162C42) else Color(0xFFE3F2FD),
             Icons.Default.Warning,
             "LOW YIELD (< 40%)"
         )
         YieldStatus.EXCEEDS_100 -> Quad(
-            Color(0xFFC62828),
-            Color(0xFFFFEBEE),
+            if (isDark) Color(0xFFEF9A9A) else Color(0xFFC62828),
+            if (isDark) Color(0xFF3F1D1D) else Color(0xFFFFEBEE),
             Icons.Default.Error,
             "WARNING: EXCEEDS 100%"
         )
@@ -1304,7 +1545,7 @@ private fun PercentYieldHeroCard(result: ReactionYieldResult) {
             .testTag("hero_result_card"),
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(containerColor = statusBg),
-        border = androidx.compose.foundation.BorderStroke(1.5.dp, statusColor)
+        border = BorderStroke(1.5.dp, statusColor)
     ) {
         Column(
             modifier = Modifier.padding(20.dp),
@@ -1313,7 +1554,7 @@ private fun PercentYieldHeroCard(result: ReactionYieldResult) {
         ) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
-                color = statusColor.copy(alpha = 0.15f)
+                color = statusColor.copy(alpha = 0.16f)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1330,13 +1571,14 @@ private fun PercentYieldHeroCard(result: ReactionYieldResult) {
                 }
             }
 
-            // Big Prominent KPI
+            // Big Prominent KPI (Proportional M3 with tabular numerals)
             Text(
                 text = "${String.format("%.2f", result.percentYield)} %",
-                style = MaterialTheme.typography.displayMedium,
-                fontWeight = FontWeight.Black,
+                style = MaterialTheme.typography.displayMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
                 color = statusColor,
-                fontFamily = FontFamily.Monospace,
                 modifier = Modifier.testTag("percent_yield_kpi")
             )
 
@@ -1344,11 +1586,11 @@ private fun PercentYieldHeroCard(result: ReactionYieldResult) {
                 text = "PERCENT YIELD",
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
-                letterSpacing = 2.sp,
-                color = statusColor.copy(alpha = 0.85f)
+                letterSpacing = 1.6.sp,
+                color = statusColor
             )
 
-            HorizontalDivider(color = statusColor.copy(alpha = 0.2f), thickness = 1.dp)
+            HorizontalDivider(color = statusColor.copy(alpha = 0.25f), thickness = 1.dp)
 
             Text(
                 text = result.diagnosticTip,
@@ -1357,12 +1599,39 @@ private fun PercentYieldHeroCard(result: ReactionYieldResult) {
                 textAlign = TextAlign.Center,
                 fontWeight = FontWeight.Medium
             )
+
+            if (onSendToTapeClick != null) {
+                Spacer(modifier = Modifier.height(2.dp))
+                FilledTonalButton(
+                    onClick = onSendToTapeClick,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = statusColor.copy(alpha = if (isDark) 0.24f else 0.14f),
+                        contentColor = statusColor
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_hero_send_to_tape")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Send to Smart Lab Tape", fontWeight = FontWeight.Bold)
+                }
+            }
         }
     }
 }
 
 @Composable
-private fun TheoreticalBreakdownCard(result: ReactionYieldResult) {
+private fun TheoreticalBreakdownCard(
+    result: ReactionYieldResult,
+    onSendToTapeClick: (() -> Unit)? = null
+) {
     ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -1384,14 +1653,15 @@ private fun TheoreticalBreakdownCard(result: ReactionYieldResult) {
                 Text(
                     "Theoretical & Stoichiometric Baseline",
                     style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
 
             // Limiting reagent highlight banner
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1399,11 +1669,11 @@ private fun TheoreticalBreakdownCard(result: ReactionYieldResult) {
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             "Limiting Reagent",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
                         )
                         Text(
                             result.limitingReactantName,
@@ -1418,7 +1688,7 @@ private fun TheoreticalBreakdownCard(result: ReactionYieldResult) {
                     ) {
                         Text(
                             "${String.format("%.3f", result.limitingStoichMmol)} mmol eq",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -1430,13 +1700,13 @@ private fun TheoreticalBreakdownCard(result: ReactionYieldResult) {
             // Grid of 2x2 stats
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 MetricTile(
-                    label = "Theoretical Mass (m_theo)",
+                    label = "Theoretical Mass",
                     value = "${String.format("%.3f", result.theoreticalYieldGrams)} g",
                     subValue = "${String.format("%.1f", result.theoreticalYieldGrams * 1000.0)} mg",
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(
-                    label = "Theoretical Moles (n_theo)",
+                    label = "Theoretical Moles",
                     value = "${String.format("%.2f", result.theoreticalYieldMmol)} mmol",
                     subValue = "${String.format("%.5f", result.theoreticalYieldMmol / 1000.0)} mol",
                     modifier = Modifier.weight(1f)
@@ -1445,17 +1715,36 @@ private fun TheoreticalBreakdownCard(result: ReactionYieldResult) {
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 MetricTile(
-                    label = "Actual Isolated (m_actual)",
+                    label = "Actual Isolated",
                     value = "${String.format("%.3f", result.actualYieldGrams)} g",
                     subValue = "${String.format("%.1f", result.actualYieldGrams * 1000.0)} mg",
                     modifier = Modifier.weight(1f)
                 )
                 MetricTile(
-                    label = "Actual Moles (n_actual)",
+                    label = "Actual Moles (n Actual)",
                     value = "${String.format("%.2f", result.actualYieldMmol)} mmol",
                     subValue = "${String.format("%.5f", result.actualYieldMmol / 1000.0)} mol",
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            if (onSendToTapeClick != null) {
+                FilledTonalButton(
+                    onClick = onSendToTapeClick,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("btn_theo_send_to_tape")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Send to Smart Lab Tape", fontWeight = FontWeight.Bold)
+                }
             }
         }
     }
@@ -1494,10 +1783,13 @@ private fun ExcessReagentsCard(excessList: List<ExcessReagentAnalysis>) {
                 }
             }
 
+            val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+            val emeraldText = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
             excessList.forEach { analysis ->
                 Surface(
                     shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Column(
@@ -1512,14 +1804,15 @@ private fun ExcessReagentsCard(excessList: List<ExcessReagentAnalysis>) {
                             Text(
                                 analysis.reactantName,
                                 style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             if (analysis.isLimiting) {
                                 Text(
                                     "100% Consumed",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = emeraldText
                                 )
                             } else {
                                 Surface(
@@ -1528,7 +1821,7 @@ private fun ExcessReagentsCard(excessList: List<ExcessReagentAnalysis>) {
                                 ) {
                                     Text(
                                         "+${String.format("%.1f", analysis.percentExcess)}% Excess",
-                                        style = MaterialTheme.typography.labelSmall,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onTertiaryContainer,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -1542,20 +1835,21 @@ private fun ExcessReagentsCard(excessList: List<ExcessReagentAnalysis>) {
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column {
-                                Text("Consumed", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                                Text("Consumed", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     "${String.format("%.2f", analysis.consumedMmol)} mmol (${String.format("%.3f", analysis.consumedGrams)} g)",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    fontWeight = FontWeight.Medium
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("Unreacted Remaining", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                                Text("Unreacted Remaining", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     if (analysis.isLimiting) "0.000 g" else "${String.format("%.2f", analysis.remainingMmol)} mmol (${String.format("%.3f", analysis.remainingGrams)} g)",
-                                    style = MaterialTheme.typography.bodySmall,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                                     fontWeight = FontWeight.Bold,
-                                    color = if (analysis.isLimiting) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.tertiary
+                                    color = if (analysis.isLimiting) emeraldText else MaterialTheme.colorScheme.tertiary
                                 )
                             }
                         }
@@ -1572,6 +1866,9 @@ private fun GreenChemistryCard(
     expanded: Boolean,
     onToggleExpand: () -> Unit
 ) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val ecoGreen = if (isDark) Color(0xFF81C784) else Color(0xFF2E7D32)
+
     ElevatedCard(
         modifier = Modifier
             .fillMaxWidth()
@@ -1585,6 +1882,7 @@ private fun GreenChemistryCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clickable { onToggleExpand() },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -1593,20 +1891,21 @@ private fun GreenChemistryCard(
                     Icon(
                         Icons.Default.Eco,
                         contentDescription = null,
-                        tint = Color(0xFF2E7D32),
+                        tint = ecoGreen,
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         "Green Chemistry & Mass Efficiency",
                         style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 Icon(
                     imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.outline
+                    contentDescription = if (expanded) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -1625,14 +1924,15 @@ private fun GreenChemistryCard(
                         MetricTile(
                             label = "Reaction Mass Eff. (RME)",
                             value = "${String.format("%.1f", result.reactionMassEfficiencyPercent)} %",
-                            subValue = "Product mass / Reactants mass",
+                            subValue = "Product / Reactants mass",
                             modifier = Modifier.weight(1f)
                         )
                     }
 
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
@@ -1640,20 +1940,22 @@ private fun GreenChemistryCard(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
-                                Text("Environmental E-Factor", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("E-Factor (Waste Ratio)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     "${String.format("%.2f", result.eFactor)} kg waste / kg product",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text("Total Reactants Mass", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                                Text("Total Reactants Mass", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(
                                     "${String.format("%.3f", result.totalReactantMassGrams)} g",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.Bold
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -1673,14 +1975,36 @@ private fun MetricTile(
 ) {
     Surface(
         shape = RoundedCornerShape(10.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(10.dp)) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline, maxLines = 1)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
             Spacer(modifier = Modifier.height(2.dp))
-            Text(value, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, fontFamily = FontFamily.Monospace)
-            Text(subValue, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subValue,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1725,16 +2049,16 @@ private fun CalculationWorkingsContent(
             val eqMmol = if (coeff > 0) initMmol / coeff else initMmol
             Text(
                 text = "• ${r.name}: n = ${String.format("%.3f", initMmol)} mmol (Stoichiometric Eq = ${String.format("%.3f", initMmol)} / $coeff = ${String.format("%.3f", eqMmol)} mmol/ν)",
-                style = MaterialTheme.typography.bodySmall,
-                fontFamily = FontFamily.Monospace
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
 
         // Step 2: Identify Limiting Reagent
         Text("2. Limiting Reagent Determination:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         Text(
-            text = "Smallest stoichiometric equivalence S_min = ${String.format("%.3f", result.limitingStoichMmol)} mmol.\nTherefore, '${result.limitingReactantName}' is the Limiting Reagent.",
-            style = MaterialTheme.typography.bodySmall,
+            text = "Smallest stoichiometric equivalence Sₘᵢₙ = ${String.format("%.3f", result.limitingStoichMmol)} mmol.\nTherefore, '${result.limitingReactantName}' is the Limiting Reagent.",
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.Medium
         )
@@ -1742,32 +2066,33 @@ private fun CalculationWorkingsContent(
         // Step 3: Theoretical Yield
         Text("3. Theoretical Product Yield:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         Text(
-            text = "n_theo = S_min × ν_product = ${String.format("%.3f", result.limitingStoichMmol)} × ${product.stoichCoeff} = ${String.format("%.3f", result.theoreticalYieldMmol)} mmol\n" +
-                    "m_theo = (n_theo × Mw_product) / 1000 = (${String.format("%.3f", result.theoreticalYieldMmol)} × ${product.molarMass}) / 1000 = ${String.format("%.4f", result.theoreticalYieldGrams)} g",
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace
+            text = "n (Theo) = Sₘᵢₙ × νₚ = ${String.format("%.3f", result.limitingStoichMmol)} × ${product.stoichCoeff} = ${String.format("%.3f", result.theoreticalYieldMmol)} mmol\n" +
+                    "m (Theo) = (n (Theo) × Mwₚ) / 1000 = (${String.format("%.3f", result.theoreticalYieldMmol)} × ${product.molarMass}) / 1000 = ${String.format("%.4f", result.theoreticalYieldGrams)} g",
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurface
         )
 
         // Step 4: Percent Yield Formula
         Text("4. Percent Yield (%):", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         Text(
-            text = "% Yield = (m_actual / m_theo) × 100%\n" +
+            text = "% Yield = (m (Actual) / m (Theo)) × 100%\n" +
                     "= (${String.format("%.4f", result.actualYieldGrams)} g / ${String.format("%.4f", result.theoreticalYieldGrams)} g) × 100%\n" +
                     "= ${String.format("%.2f", result.percentYield)} %",
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontWeight = FontWeight.Bold,
+                fontFeatureSettings = "tnum"
+            ),
             color = MaterialTheme.colorScheme.primary
         )
 
         // Step 5: Green Chemistry Formulas
         Text("5. Green Chemistry Metric Formulas:", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
         Text(
-            text = "• Atom Economy (AE) = [ (ν_p × Mw_p) / Σ (ν_i × Mw_i) ] × 100% = ${String.format("%.1f", result.atomEconomyPercent)}%\n" +
-                    "• Reaction Mass Efficiency (RME) = [ m_actual / Σ m_reactants ] × 100% = ${String.format("%.1f", result.reactionMassEfficiencyPercent)}%\n" +
-                    "• E-Factor = (m_reactants - m_actual) / m_actual = ${String.format("%.2f", result.eFactor)}",
-            style = MaterialTheme.typography.bodySmall,
-            fontFamily = FontFamily.Monospace
+            text = "• Atom Economy (AE) = [ (νₚ × Mwₚ) / Σ (νᵢ × Mwᵢ) ] × 100% = ${String.format("%.1f", result.atomEconomyPercent)}%\n" +
+                    "• Reaction Mass Efficiency (RME) = [ m (Actual) / Σ m (Reactants) ] × 100% = ${String.format("%.1f", result.reactionMassEfficiencyPercent)}%\n" +
+                    "• E-Factor = (m (Reactants) − m (Actual)) / m (Actual) = ${String.format("%.2f", result.eFactor)}",
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+            color = MaterialTheme.colorScheme.onSurface
         )
 
         Spacer(modifier = Modifier.height(16.dp))

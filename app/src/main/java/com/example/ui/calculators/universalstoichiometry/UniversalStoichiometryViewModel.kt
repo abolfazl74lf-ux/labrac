@@ -4,6 +4,8 @@ import android.app.Application
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.lifecycle.ViewModel
+import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.TapeUnitConverter
 import com.example.ui.calculators.molarmass.MolarMassViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -12,6 +14,8 @@ import java.math.BigDecimal
 import java.math.MathContext
 import java.math.RoundingMode
 import java.text.DecimalFormat
+import java.text.DecimalFormatSymbols
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -125,7 +129,7 @@ class UniversalStoichiometryViewModel @JvmOverloads constructor(
     fun onToggleManualMw(isManual: Boolean) {
         val current = _uiState.value
         if (isManual) {
-            val mw = current.manualMwText.toDoubleOrNull() ?: current.molarMass
+            val mw = current.manualMwText.replace(",", "").toDoubleOrNull() ?: current.molarMass
             _uiState.value = current.copy(
                 isManualMw = true,
                 molarMass = if (mw > 0) mw else 18.015,
@@ -140,7 +144,7 @@ class UniversalStoichiometryViewModel @JvmOverloads constructor(
 
     fun onManualMwChanged(newMwText: String) {
         val current = _uiState.value
-        val mw = newMwText.toDoubleOrNull()
+        val mw = newMwText.replace(",", "").toDoubleOrNull()
         if (mw != null && mw > 0) {
             _uiState.value = current.copy(
                 manualMwText = newMwText,
@@ -654,6 +658,137 @@ class UniversalStoichiometryViewModel @JvmOverloads constructor(
         """.trimIndent()
     }
 
+    /**
+     * Builds Smart Lab Tape export chips directly from unrounded internal Double state
+     * with valid computable exp4j expressions scaled to each field's active unit.
+     */
+    fun buildTapeOutputOptions(state: UniversalStoichiometryState = _uiState.value): List<TapeOutputOption> {
+        val fLabel = if (state.isManualMw) "Custom" else state.formula.trim().ifBlank { "Substance" }
+        val molesMol = state.baseMoles?.takeIf { it.isFinite() && it > 0.0 }
+        val mw = state.molarMass.takeIf { it.isFinite() && it > 0.0 }
+
+        return buildList {
+            if (molesMol != null) {
+                val molarFactor = 1.0 / state.molarUnit.factorToMol
+                val valueInUnit = molesMol * molarFactor
+                if (valueInUnit.isFinite()) {
+                    val baseExpr = if (mw != null) {
+                        "${formatExprNumber(molesMol * mw)} / ${formatExprNumber(mw)}"
+                    } else {
+                        formatExprNumber(molesMol)
+                    }
+                    add(
+                        TapeOutputOption(
+                            label = "Moles ($fLabel)",
+                            expression = TapeUnitConverter.wrapWithFactor(baseExpr, molarFactor),
+                            value = valueInUnit,
+                            unit = state.molarUnit.label
+                        )
+                    )
+                }
+            }
+
+            if (molesMol != null && mw != null) {
+                val massGrams = molesMol * mw
+                val massFactor = 1.0 / state.massUnit.factorToGrams
+                val valueInUnit = massGrams * massFactor
+                if (valueInUnit.isFinite()) {
+                    val baseExpr = "${formatExprNumber(molesMol)} * ${formatExprNumber(mw)}"
+                    add(
+                        TapeOutputOption(
+                            label = "Mass ($fLabel)",
+                            expression = TapeUnitConverter.wrapWithFactor(baseExpr, massFactor),
+                            value = valueInUnit,
+                            unit = state.massUnit.label
+                        )
+                    )
+                }
+            }
+
+            if (molesMol != null) {
+                val vm = calculateMolarVolume(state)
+                if (vm.isFinite() && vm > 0.0) {
+                    val gasVolL = molesMol * vm
+                    val gasFactor = 1.0 / state.gasUnit.factorToLiters
+                    val valueInUnit = gasVolL * gasFactor
+                    if (valueInUnit.isFinite()) {
+                        val baseExpr = if (state.gasCondition == GasCondition.CUSTOM) {
+                            val pRaw = parseScientific(state.customPressureText) ?: 1.0
+                            val pAtm = pRaw * state.pressureUnit.factorToAtm
+                            val tRaw = parseScientific(state.customTempText) ?: 25.0
+                            val tKelvin = if (state.tempUnit == TemperatureUnit.CELSIUS) tRaw + 273.15 else tRaw
+                            if (pAtm.isFinite() && pAtm > 0.0 && tKelvin.isFinite() && tKelvin > 0.0) {
+                                "(${formatExprNumber(molesMol)} * ${formatExprNumber(UniversalStoichiometryData.GAS_CONSTANT_R)} * ${formatExprNumber(tKelvin)}) / ${formatExprNumber(pAtm)}"
+                            } else {
+                                "${formatExprNumber(molesMol)} * ${formatExprNumber(vm)}"
+                            }
+                        } else {
+                            "${formatExprNumber(molesMol)} * ${formatExprNumber(vm)}"
+                        }
+                        add(
+                            TapeOutputOption(
+                                label = "Gas Volume ($fLabel)",
+                                expression = TapeUnitConverter.wrapWithFactor(baseExpr, gasFactor),
+                                value = valueInUnit,
+                                unit = state.gasUnit.label
+                            )
+                        )
+                    }
+                }
+            }
+
+            if (molesMol != null) {
+                if (state.solutionMode == SolutionCardMode.SOLUTION_CONCENTRATION) {
+                    val molarityVal = parseScientific(state.solutionMolarityText)?.takeIf { it.isFinite() && it > 0.0 }
+                    if (molarityVal != null) {
+                        val concM = molarityVal * state.molarityUnit.factorToMolar
+                        val solVolL = molesMol / concM
+                        val solVolFactor = 1.0 / state.solutionVolumeUnit.factorToLiters
+                        val valueInUnit = solVolL * solVolFactor
+                        if (valueInUnit.isFinite() && valueInUnit > 0.0) {
+                            val baseExpr = "${formatExprNumber(molesMol)} / ${formatExprNumber(concM)}"
+                            add(
+                                TapeOutputOption(
+                                    label = "Solution Volume ($fLabel)",
+                                    expression = TapeUnitConverter.wrapWithFactor(baseExpr, solVolFactor),
+                                    value = valueInUnit,
+                                    unit = state.solutionVolumeUnit.label
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    val densityVal = parseScientific(state.liquidDensityText)?.takeIf { it.isFinite() && it > 0.0 }
+                    if (densityVal != null && mw != null) {
+                        val massGrams = molesMol * mw
+                        val liquidVolMl = massGrams / densityVal
+                        if (liquidVolMl.isFinite() && liquidVolMl > 0.0) {
+                            add(
+                                TapeOutputOption(
+                                    label = "Liquid Volume ($fLabel)",
+                                    expression = "${formatExprNumber(massGrams)} / ${formatExprNumber(densityVal)}",
+                                    value = liquidVolMl,
+                                    unit = "mL"
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (mw != null) {
+                add(
+                    TapeOutputOption(
+                        label = "Molar Mass ($fLabel)",
+                        expression = formatExprNumber(mw),
+                        value = mw,
+                        unit = "g/mol"
+                    )
+                )
+            }
+        }
+    }
+
     // --- FORMULA PARSER ---
     private fun parseFormula(formula: String): Map<String, Int> {
         val parts = formula.replace(" ", "").split('.', '*')
@@ -740,6 +875,7 @@ class UniversalStoichiometryViewModel @JvmOverloads constructor(
 
         fun parseScientific(text: String): Double? {
             val cleaned = text.trim()
+                .replace(",", "")
                 .replace(" ", "")
                 .replace("⁰", "0").replace("¹", "1").replace("²", "2").replace("³", "3").replace("⁴", "4")
                 .replace("⁵", "5").replace("⁶", "6").replace("⁷", "7").replace("⁸", "8").replace("⁹", "9")
@@ -763,13 +899,37 @@ class UniversalStoichiometryViewModel @JvmOverloads constructor(
             return cleaned.toDoubleOrNull()
         }
 
+        private val US_SYMBOLS = DecimalFormatSymbols(Locale.US)
+
+        fun formatExprNumber(value: Double): String {
+            if (!value.isFinite()) return "0"
+            val absVal = abs(value)
+            if (absVal == 0.0) return "0"
+            return if (absVal >= 1e7 || absVal < 1e-4) {
+                val raw = String.format(Locale.US, "%.6g", value)
+                val parts = raw.split('e', 'E')
+                if (parts.size == 2) {
+                    val mantissa = parts[0].trimEnd('0').trimEnd('.')
+                    val exp = parts[1].toIntOrNull() ?: 0
+                    "${mantissa}e$exp"
+                } else {
+                    raw
+                }
+            } else {
+                BigDecimal.valueOf(value)
+                    .round(MathContext(8, RoundingMode.HALF_UP))
+                    .stripTrailingZeros()
+                    .toPlainString()
+            }
+        }
+
         fun formatValue(value: Double): String {
             if (value.isNaN() || value.isInfinite()) return "0"
             val absVal = abs(value)
             return when {
                 absVal == 0.0 -> "0"
                 absVal >= 1e6 || absVal < 1e-4 -> {
-                    val df = DecimalFormat("0.####E0")
+                    val df = DecimalFormat("0.####E0", US_SYMBOLS)
                     val sci = df.format(value)
                     val parts = sci.split("E")
                     if (parts.size == 2) {
@@ -779,7 +939,9 @@ class UniversalStoichiometryViewModel @JvmOverloads constructor(
                     } else sci
                 }
                 else -> {
-                    val df = DecimalFormat("#,##0.####")
+                    val df = DecimalFormat("0.####", US_SYMBOLS).apply {
+                        isGroupingUsed = false
+                    }
                     df.format(value)
                 }
             }
@@ -788,7 +950,7 @@ class UniversalStoichiometryViewModel @JvmOverloads constructor(
         fun formatScientific(value: Double): String {
             if (value.isNaN() || value.isInfinite()) return "0"
             if (value == 0.0) return "0"
-            val df = DecimalFormat("0.####E0")
+            val df = DecimalFormat("0.####E0", US_SYMBOLS)
             val formatted = df.format(value)
             val parts = formatted.split("E")
             return if (parts.size == 2) {

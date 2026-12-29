@@ -3,10 +3,11 @@ package com.example.ui.calculators.universalstoichiometry
 import java.util.UUID
 
 enum class MassUnit(val label: String, val factorToGrams: Double) {
+    KILOGRAMS("kg", 1e3),
     GRAMS("g", 1.0),
     MILLIGRAMS("mg", 1e-3),
-    KILOGRAMS("kg", 1e3),
     MICROGRAMS("µg", 1e-6),
+    NANOGRAMS("ng", 1e-9),
     POUNDS("lb", 453.59237),
     OUNCES("oz", 28.349523125)
 }
@@ -15,18 +16,20 @@ enum class MolarUnit(val label: String, val factorToMol: Double) {
     MOLES("mol", 1.0),
     MILLIMOLES("mmol", 1e-3),
     MICROMOLES("µmol", 1e-6),
+    NANOMOLES("nmol", 1e-9),
+    PICOMOLES("pmol", 1e-12),
     KILOMOLES("kmol", 1e3)
 }
 
 enum class ParticleMode(val label: String) {
-    MOLECULES("Molecules / Formula Units"),
+    MOLECULES("Molecules / Units"),
     TOTAL_ATOMS("Total Atoms")
 }
 
 enum class GasCondition(val label: String) {
-    STP("STP (0°C, 1 atm)"),
-    RTP("RTP (25°C, 1 atm)"),
-    CUSTOM("Custom (P, T)")
+    STP("STP (0°C)"),
+    RTP("RTP (25°C)"),
+    CUSTOM("Custom P,T")
 }
 
 enum class GasVolumeUnit(val label: String, val factorToLiters: Double) {
@@ -49,18 +52,20 @@ enum class TemperatureUnit(val label: String) {
 }
 
 enum class SolutionCardMode(val label: String) {
-    SOLUTION_CONCENTRATION("Solution Molarity (M, mM)"),
+    SOLUTION_CONCENTRATION("Solution Molarity (M, mM, µM, nM)"),
     PURE_LIQUID("Pure Liquid Volume & Density")
 }
 
 enum class ConcentrationUnit(val label: String, val factorToMolar: Double) {
     MOLAR("M", 1.0),
-    MILLIMOLAR("mM", 1e-3)
+    MILLIMOLAR("mM", 1e-3),
+    MICROMOLAR("µM", 1e-6),
+    NANOMOLAR("nM", 1e-9)
 }
 
 enum class SolutionVolumeUnit(val label: String, val factorToLiters: Double) {
-    MILLILITERS("mL", 1e-3),
     LITERS("L", 1.0),
+    MILLILITERS("mL", 1e-3),
     MICROLITERS("µL", 1e-6)
 }
 

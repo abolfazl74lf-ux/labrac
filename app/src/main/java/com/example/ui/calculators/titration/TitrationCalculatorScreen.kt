@@ -1,6 +1,8 @@
 package com.example.ui.calculators.titration
 
+import android.content.Intent
 import androidx.compose.animation.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -14,35 +16,35 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.HelpOutline
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation.NavController
+import com.example.ui.calculators.labtape.SendToTapeBottomSheet
 import com.example.ui.calculators.labtape.SmartLabTapeModeBanner
 import com.example.ui.calculators.labtape.SmartLabTapeReturnBar
 import com.example.ui.calculators.labtape.SmartLabTapeTopBarBadge
+import com.example.ui.calculators.labtape.TapeImportResult
 import com.example.ui.calculators.labtape.TapeOutputOption
+import com.example.ui.calculators.labtape.formatTapePreviewValue
+import com.example.ui.calculators.labtape.formatTapeUnitSuffix
 import com.example.ui.calculators.labtape.returnTapeImportResult
-import com.example.ui.components.ShareAction
-import com.example.ui.components.TitrationTheoryContent
-import com.example.ui.dashboard.LocalDashboardViewModel
-import com.example.ui.theme.OutlineColor
-import com.example.ui.theme.PrimaryPurple
+import com.example.ui.components.AudioGuidePlaceholderSheet
+import com.example.ui.components.ToolScienceSheet
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -58,40 +60,103 @@ fun TitrationCalculatorScreen(
     val modeBRes by viewModel.modeBResult.collectAsStateWithLifecycle()
     val presetRes by viewModel.presetResult.collectAsStateWithLifecycle()
     val modeDRes by viewModel.modeDResult.collectAsStateWithLifecycle()
-    val dashboardViewModel = LocalDashboardViewModel.current
-    val favorites by dashboardViewModel.favorites.collectAsStateWithLifecycle()
-    val isFavorite = favorites.contains("titration")
+    val activePreset by viewModel.activePreset.collectAsStateWithLifecycle()
+    val sampleTypeB by viewModel.modeBSampleType.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
 
-    var showTheorySheet by remember { mutableStateOf(false) }
+    var showAudioGuide by remember { mutableStateOf(false) }
+    var showScienceSheet by remember { mutableStateOf(false) }
     var showWorkingsSheet by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
+    var showTapePickerSheet by remember { mutableStateOf(false) }
+    var pendingTapeTransfer by remember { mutableStateOf<TapeImportResult?>(null) }
 
-    val tapeOptions = remember(selectedMode, modeARes, modeBRes, presetRes, modeDRes) {
+    val tapeOptions = remember(selectedMode, modeARes, modeBRes, presetRes, activePreset, modeDRes, sampleTypeB) {
         when (selectedMode) {
             TitrationMode.UNIVERSAL -> if (!modeARes.isValid) emptyList() else buildList {
-                if (modeARes.analyteMolarity.isFinite()) add(TapeOutputOption("Analyte M", "Titration analyte molarity", modeARes.analyteMolarity, "M"))
-                if (modeARes.analyteNormality.isFinite()) add(TapeOutputOption("Analyte N", "Titration analyte normality", modeARes.analyteNormality, "N"))
-                if (modeARes.analyteMmol.isFinite()) add(TapeOutputOption("Analyte mmol", "Titration analyte amount", modeARes.analyteMmol, "mmol"))
+                if (modeARes.analyteMolarity.isFinite()) {
+                    add(TapeOutputOption("Analyte Concentration (M)", "Titration analyte molarity", modeARes.analyteMolarity, "M"))
+                    add(TapeOutputOption("Analyte Concentration (mM)", "Titration analyte millimolarity", modeARes.analyteMolarity * 1000.0, "mM"))
+                }
+                if (modeARes.analyteMmol.isFinite()) {
+                    add(TapeOutputOption("Analyte Moles", "Titration analyte amount", modeARes.analyteMmol, "mmol"))
+                }
+                if (modeARes.titrantMmol.isFinite()) {
+                    add(TapeOutputOption("Titrant Moles", "Titration titrant consumed", modeARes.titrantMmol, "mmol"))
+                }
             }
             TitrationMode.ASSAY_PURITY -> if (!modeBRes.isValid) emptyList() else buildList {
-                if (modeBRes.assayPercent.isFinite()) add(TapeOutputOption("Assay %", "Titration purity assay", modeBRes.assayPercent, "%"))
-                if (modeBRes.pureAnalyteMg.isFinite()) add(TapeOutputOption("Pure Analyte", "Titration pure analyte", modeBRes.pureAnalyteMg, "mg"))
-                if (modeBRes.concentrationGL.isFinite()) add(TapeOutputOption("Conc (g/L)", "Titration concentration", modeBRes.concentrationGL, "g/L"))
-                if (modeBRes.concentrationPpm.isFinite()) add(TapeOutputOption("Conc (ppm)", "Titration concentration", modeBRes.concentrationPpm, "ppm"))
+                val assayLabel = if (sampleTypeB == SampleInputType.SOLID_WEIGHT) "Assay (% w/w)" else "Assay (% w/v)"
+                if (modeBRes.assayPercent.isFinite()) add(TapeOutputOption(assayLabel, "Titration purity assay", modeBRes.assayPercent, "%"))
+                if (modeBRes.pureAnalyteGrams.isFinite()) add(TapeOutputOption("Pure Analyte Mass (g)", "Titration pure analyte", modeBRes.pureAnalyteGrams, "g"))
+                if (modeBRes.pureAnalyteMg.isFinite()) add(TapeOutputOption("Pure Analyte Mass (mg)", "Titration pure analyte", modeBRes.pureAnalyteMg, "mg"))
+                if (modeBRes.analyteMmolAliquot.isFinite()) add(TapeOutputOption("Analyte in Aliquot", "Aliquot analyte amount", modeBRes.analyteMmolAliquot, "mmol"))
+                if (modeBRes.analyteMmolTotal.isFinite()) add(TapeOutputOption("Total in Sample", "Total analyte in sample", modeBRes.analyteMmolTotal, "mmol"))
+                if (modeBRes.concentrationPpm.isFinite() && modeBRes.concentrationPpm > 0.0) {
+                    add(TapeOutputOption("Concentration (ppm)", "Concentration mg/L", modeBRes.concentrationPpm, "ppm"))
+                }
             }
             TitrationMode.STANDARD_PRESETS -> if (!presetRes.isValid) emptyList() else buildList {
                 val match = Regex("""(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*(.*)$""").find(presetRes.primaryMetricValue.trim())
                 val v = match?.groupValues?.getOrNull(1)?.toDoubleOrNull()?.takeIf { it.isFinite() }
-                val u = match?.groupValues?.getOrNull(2)?.trim().orEmpty().ifBlank { "none" }
-                if (v != null) add(TapeOutputOption(presetRes.primaryMetricLabel.take(20).ifBlank { "Assay" }, presetRes.primaryMetricLabel, v, u))
-                if (presetRes.pureAnalyteMg.isFinite() && presetRes.pureAnalyteMg > 0.0) {
-                    add(TapeOutputOption("Pure Analyte", "Titration pure analyte", presetRes.pureAnalyteMg, "mg"))
+                val rawUnit = match?.groupValues?.getOrNull(2)?.trim().orEmpty()
+                val u = when {
+                    rawUnit.contains("%") -> "%"
+                    rawUnit.contains("ppm") -> "ppm"
+                    rawUnit.contains("mg/L") -> "mg/L"
+                    rawUnit.contains("mg") -> "mg"
+                    else -> rawUnit.ifBlank { "none" }
+                }
+                if (v != null) {
+                    val primaryShort = when (activePreset.id) {
+                        "h2o2_kmno4" -> "H₂O₂ Assay (%)"
+                        "water_hardness_edta" -> "Water Hardness (ppm CaCO₃)"
+                        "vinegar_naoh" -> "Acetic Acid (%)"
+                        "vit_c_iodine" -> "Ascorbic Acid (mg)"
+                        "chloride_argentometry" -> "Chloride (mg/L)"
+                        "iron_redox" -> "Iron Assay (% w/w)"
+                        else -> presetRes.primaryMetricLabel.take(24).ifBlank { "Assay" }
+                    }
+                    add(TapeOutputOption(primaryShort, presetRes.primaryMetricLabel, v, u))
+                }
+                if (activePreset.id == "vit_c_iodine") {
+                    val sAmt = viewModel.presetSampleAmount.value.toDoubleOrNull()
+                    if (sAmt != null && sAmt > 0.0 && presetRes.pureAnalyteMg.isFinite()) {
+                        add(TapeOutputOption("Vitamin C (% w/w)", "Ascorbic acid % w/w", (presetRes.pureAnalyteMg / sAmt) * 100.0, "%"))
+                    }
+                }
+                if (presetRes.pureAnalyteMg.isFinite() && presetRes.pureAnalyteMg > 0.0 && activePreset.id != "vit_c_iodine") {
+                    add(TapeOutputOption("Pure Analyte (mg)", "Titration pure analyte", presetRes.pureAnalyteMg, "mg"))
                 }
             }
             TitrationMode.BACK_TITRATION -> if (!modeDRes.isValid) emptyList() else buildList {
-                if (modeDRes.assayPercent.isFinite()) add(TapeOutputOption("Assay %", "Back titration assay", modeDRes.assayPercent, "%"))
-                if (modeDRes.pureAnalyteMg.isFinite()) add(TapeOutputOption("Pure Analyte", "Back titration pure analyte", modeDRes.pureAnalyteMg, "mg"))
-                if (modeDRes.consumedAnalyteMmol.isFinite()) add(TapeOutputOption("Analyte mmol", "Consumed analyte mmol", modeDRes.consumedAnalyteMmol, "mmol"))
+                if (modeDRes.pureAnalyteGrams.isFinite()) add(TapeOutputOption("Net Pure Analyte (g)", "Back-titration pure analyte", modeDRes.pureAnalyteGrams, "g"))
+                if (modeDRes.pureAnalyteMg.isFinite()) add(TapeOutputOption("Net Pure Analyte (mg)", "Back-titration pure analyte", modeDRes.pureAnalyteMg, "mg"))
+                if (modeDRes.assayPercent.isFinite() && modeDRes.assayPercent > 0.0) {
+                    add(TapeOutputOption("Assay / Purity (%)", "Back-titration purity", modeDRes.assayPercent, "%"))
+                }
+                if (modeDRes.consumedAnalyteMmol.isFinite()) add(TapeOutputOption("Analyte Consumed", "Consumed analyte mmol", modeDRes.consumedAnalyteMmol, "mmol"))
+                if (modeDRes.excessT1Mmol.isFinite()) add(TapeOutputOption("Excess T1 Consumed", "Excess reagent 1 mmol", modeDRes.excessT1Mmol, "mmol"))
             }
+        }
+    }
+
+    fun triggerSendToSmartLabTab() {
+        when {
+            tapeOptions.isEmpty() -> scope.launch {
+                snackbarHostState.showSnackbar("Enter valid values before sending to Smart Lab Tab")
+            }
+            tapeOptions.size == 1 -> {
+                val payload = tapeOptions.first().toImportResult()
+                if (importMode) {
+                    returnTapeImportResult(navController, onSendToTape, payload)
+                } else {
+                    pendingTapeTransfer = payload
+                }
+            }
+            else -> showTapePickerSheet = true
         }
     }
 
@@ -105,9 +170,12 @@ fun TitrationCalculatorScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f, fill = false)) {
                             Text(
-                                text = "Titration & Assay Suite",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                text = "Titration & Assay",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -133,39 +201,80 @@ fun TitrationCalculatorScreen(
                     }
                 },
                 actions = {
-                    IconButton(
-                        onClick = { showTheorySheet = true },
-                        modifier = Modifier.testTag("titration_theory_button")
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.AutoMirrored.Filled.HelpOutline, contentDescription = "Theory & Guidelines")
-                    }
-                    IconButton(
-                        onClick = {
-                            when (selectedMode) {
-                                TitrationMode.UNIVERSAL -> viewModel.resetModeA()
-                                TitrationMode.ASSAY_PURITY -> viewModel.resetModeB()
-                                TitrationMode.STANDARD_PRESETS -> viewModel.loadPreset(viewModel.activePreset.value)
-                                TitrationMode.BACK_TITRATION -> viewModel.resetModeD()
+                        IconButton(
+                            onClick = { showAudioGuide = true },
+                            modifier = Modifier.testTag("titration_audio_guide_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.HelpOutline,
+                                contentDescription = "Audio Guide",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(
+                            onClick = { showScienceSheet = true },
+                            modifier = Modifier.testTag("titration_science_info_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.ErrorOutline,
+                                contentDescription = "Science Info",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Box {
+                            IconButton(
+                                onClick = { showOverflowMenu = true },
+                                modifier = Modifier.testTag("titration_overflow_menu_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.MoreVert,
+                                    contentDescription = "More options",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
-                        },
-                        modifier = Modifier.testTag("titration_reset_button")
-                    ) {
-                        Icon(Icons.Default.Refresh, contentDescription = "Reset Inputs")
-                    }
-                    ShareAction(text = viewModel.generateShareSummary())
-                    IconButton(
-                        onClick = { dashboardViewModel.toggleFavorite("titration") },
-                        modifier = Modifier.testTag("titration_favorite_button")
-                    ) {
-                        Icon(
-                            imageVector = if (isFavorite) Icons.Default.Star else Icons.Outlined.StarBorder,
-                            contentDescription = "Favorite",
-                            tint = if (isFavorite) Color(0xFFFFC107) else OutlineColor
-                        )
+                            DropdownMenu(
+                                expanded = showOverflowMenu,
+                                onDismissRequest = { showOverflowMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Reset Values") },
+                                    leadingIcon = { Icon(Icons.Default.Refresh, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        when (selectedMode) {
+                                            TitrationMode.UNIVERSAL -> viewModel.resetModeA()
+                                            TitrationMode.ASSAY_PURITY -> viewModel.resetModeB()
+                                            TitrationMode.STANDARD_PRESETS -> viewModel.loadPreset(viewModel.activePreset.value)
+                                            TitrationMode.BACK_TITRATION -> viewModel.resetModeD()
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("titration_menu_reset")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Share Report") },
+                                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        val sendIntent = Intent().apply {
+                                            action = Intent.ACTION_SEND
+                                            putExtra(Intent.EXTRA_TEXT, viewModel.generateShareSummary())
+                                            type = "text/plain"
+                                        }
+                                        context.startActivity(Intent.createChooser(sendIntent, "Share Titration Report"))
+                                    },
+                                    modifier = Modifier.testTag("titration_menu_share")
+                                )
+                            }
+                        }
                     }
                 }
             )
         },
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             if (importMode || onSendToTape != null) {
                 SmartLabTapeReturnBar(
@@ -186,7 +295,7 @@ fun TitrationCalculatorScreen(
         ) {
             if (importMode) {
                 SmartLabTapeModeBanner(
-                    hint = "Pick the calculated molarity, normality, assay %, or analyte mass below to return to Smart Lab Tape.",
+                    hint = "Pick the calculated molarity, normality, assay %, or analyte mass below to return to Smart Lab Tab.",
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }
@@ -233,33 +342,77 @@ fun TitrationCalculatorScreen(
                 when (selectedMode) {
                     TitrationMode.UNIVERSAL -> UniversalTitrationContent(
                         viewModel = viewModel,
-                        onShowWorkings = { showWorkingsSheet = true }
+                        onShowWorkings = { showWorkingsSheet = true },
+                        onSendToSmartLabTab = if (modeARes.isValid) ({ triggerSendToSmartLabTab() }) else null
                     )
                     TitrationMode.ASSAY_PURITY -> AssayPurityContent(
                         viewModel = viewModel,
-                        onShowWorkings = { showWorkingsSheet = true }
+                        onShowWorkings = { showWorkingsSheet = true },
+                        onSendToSmartLabTab = if (modeBRes.isValid) ({ triggerSendToSmartLabTab() }) else null
                     )
                     TitrationMode.STANDARD_PRESETS -> StandardPresetsContent(
                         viewModel = viewModel,
-                        onShowWorkings = { showWorkingsSheet = true }
+                        onShowWorkings = { showWorkingsSheet = true },
+                        onSendToSmartLabTab = if (presetRes.isValid) ({ triggerSendToSmartLabTab() }) else null
                     )
                     TitrationMode.BACK_TITRATION -> BackTitrationContent(
                         viewModel = viewModel,
-                        onShowWorkings = { showWorkingsSheet = true }
+                        onShowWorkings = { showWorkingsSheet = true },
+                        onSendToSmartLabTab = if (modeDRes.isValid) ({ triggerSendToSmartLabTab() }) else null
                     )
                 }
             }
         }
     }
 
-    // Theory Bottom Sheet
-    if (showTheorySheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showTheorySheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ) {
-            TitrationTheoryContent()
-        }
+    // Audio Guide Placeholder Sheet (?)
+    if (showAudioGuide) {
+        AudioGuidePlaceholderSheet(
+            toolName = "Titration & Assay",
+            title = "Audio Guide — Titration & Assay",
+            subtitle = "Stoichiometry, assay purity & back-titration walkthrough",
+            onDismiss = { showAudioGuide = false }
+        )
+    }
+
+    // Science Info Sheet (!) — migrated all content from TitrationTheoryContent
+    if (showScienceSheet) {
+        ToolScienceSheet(
+            title = "Science Behind Titration & Assay",
+            onDismiss = { showScienceSheet = false },
+            sections = listOf(
+                "1. Stoichiometric Equivalence Principle" to
+                    "Titrimetric analysis is grounded in the exact stoichiometric equivalence between a titrant of known concentration and an analyte in solution:\n\n" +
+                    "a Titrant + b Analyte → Products\n" +
+                    "n(Analyte) = n(Titrant) × (b / a)\n" +
+                    "C(Analyte) × V(Analyte) = C(Titrant) × V(Titrant) × (b / a)",
+                "Equivalence Formulas" to
+                    "• Analyte Molarity: C_analyte = (C_titrant × V_titrant × b) / (V_analyte × a)\n" +
+                    "• Millimoles Reacted: mmol_titrant = C_titrant(M) × V_titrant(mL); mmol_analyte = mmol_titrant × (b / a)\n" +
+                    "• Normality Relationship: N_analyte × V_analyte = N_titrant × V_titrant",
+                "2. Assay & Sample Purity (% w/w and % w/v)" to
+                    "When assaying active pharmaceutical ingredients (API) or raw materials, pure mass is derived from molecular weight (Mw) and total consumed moles scaled by the dilution factor (Total Flask Volume / Aliquot Pipetted):\n\n" +
+                    "• Pure Analyte Mass (mg) = mmol(Analyte, aliquot) × Dilution Factor × Mw (g/mol)\n" +
+                    "• % Assay (w/w, solid) = [Pure Mass (g) / Sample Weighed (g)] × 100%\n" +
+                    "• % Assay (w/v, liquid) = [Pure Mass (g) / Sample Volume (mL)] × 100%",
+                "3. Back-Titration Principle" to
+                    "Back-titration is deployed when the primary reaction is sluggish, the analyte is an insoluble solid (e.g., CaCO₃, antacids, aspirin), or direct endpoint detection lacks a sharp indicator transition:\n\n" +
+                    "• Step 1: Known stoichiometric excess of Reagent 1 is added to the sample.\n" +
+                    "• Step 2: Unreacted excess Reagent 1 is quantified by back-titration with standard Reagent 2.\n" +
+                    "• Balance: Reacted Reagent 1 = Total Initial Reagent 1 − Unreacted Excess Reagent 1",
+                "4. Key Analytical Presets & Indicators" to
+                    "• H₂O₂ Assay: Permanganate self-indicating redox (faint pink at endpoint).\n" +
+                    "• Water Hardness: Complexometric EDTA titration with Eriochrome Black T at buffered pH 10 (wine-red to sky-blue).\n" +
+                    "• Vinegar Acidity: Standard NaOH neutralization with Phenolphthalein (colorless to faint pink, pH ~8.2).\n" +
+                    "• Vitamin C: Direct redox with I₂ or DCPIP using starch indicator (colorless to blue-black).\n" +
+                    "• Chloride (Mohr): Argentometric precipitation with AgNO₃ using K₂CrO₄ indicator (white AgCl to brick-red Ag₂CrO₄).",
+                "Practical Lab Best Practices" to
+                    "1. Eliminate all air bubbles in the buret tip prior to taking the initial reading.\n" +
+                    "2. Read the bottom of the meniscus at eye level (or top for dark solutions like KMnO₄).\n" +
+                    "3. Standardize secondary titrants (e.g., NaOH against KHP, KMnO₄ against sodium oxalate) before sample titration.\n" +
+                    "4. Perform titrations in triplicate (concordant within ±0.05 – 0.10 mL) for high analytical precision."
+            )
+        )
     }
 
     // Mathematical Workings & Formula Bottom Sheet
@@ -271,6 +424,101 @@ fun TitrationCalculatorScreen(
             TitrationWorkingsSheet(viewModel = viewModel, mode = selectedMode)
         }
     }
+
+    // Send to Smart Lab Tab 1-tap picker sheet
+    if (showTapePickerSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showTapePickerSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Send to Smart Lab Tab",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "Choose a calculated ${selectedMode.shortTitle} value to transfer:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                tapeOptions.forEach { option ->
+                    val valText = formatTapePreviewValue(option.value)
+                    val unitSuffix = formatTapeUnitSuffix(option.unit)
+                    Surface(
+                        onClick = {
+                            showTapePickerSheet = false
+                            val payload = option.toImportResult()
+                            if (importMode) {
+                                returnTapeImportResult(navController, onSendToTape, payload)
+                            } else {
+                                pendingTapeTransfer = payload
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("titration_tape_option_${option.label.lowercase().replace(Regex("[^a-z0-9]+"), "_")}")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = option.expression,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = "$valText$unitSuffix",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pendingTapeTransfer?.let { transfer ->
+        SendToTapeBottomSheet(
+            result = transfer,
+            navController = navController,
+            onDismiss = { pendingTapeTransfer = null },
+            onSent = {
+                scope.launch {
+                    snackbarHostState.showSnackbar("Sent to Smart Lab Tab")
+                }
+            }
+        )
+    }
 }
 
 // =========================================================================
@@ -280,7 +528,8 @@ fun TitrationCalculatorScreen(
 @Composable
 private fun UniversalTitrationContent(
     viewModel: TitrationViewModel,
-    onShowWorkings: () -> Unit
+    onShowWorkings: () -> Unit,
+    onSendToSmartLabTab: (() -> Unit)?
 ) {
     val rA by viewModel.modeARatioA.collectAsStateWithLifecycle()
     val rB by viewModel.modeARatioB.collectAsStateWithLifecycle()
@@ -437,6 +686,7 @@ private fun UniversalTitrationContent(
                 "Equivalence Ratio" to "$rA : $rB"
             ),
             onShowWorkings = onShowWorkings,
+            onSendToSmartLabTab = onSendToSmartLabTab,
             testTag = "modeA_result_card"
         )
     }
@@ -449,7 +699,8 @@ private fun UniversalTitrationContent(
 @Composable
 private fun AssayPurityContent(
     viewModel: TitrationViewModel,
-    onShowWorkings: () -> Unit
+    onShowWorkings: () -> Unit,
+    onSendToSmartLabTab: (() -> Unit)?
 ) {
     val tConc by viewModel.modeBTitrantConc.collectAsStateWithLifecycle()
     val tConcUnit by viewModel.modeBTitrantConcUnit.collectAsStateWithLifecycle()
@@ -674,6 +925,7 @@ private fun AssayPurityContent(
             ),
             warningMessage = if (result.isPurityOver100) "Calculated purity exceeds 100%. Verify moisture content or possible over-titration endpoint." else null,
             onShowWorkings = onShowWorkings,
+            onSendToSmartLabTab = onSendToSmartLabTab,
             testTag = "modeB_result_card"
         )
     }
@@ -713,7 +965,12 @@ private fun AssayPurityContent(
                                     Text(comp.name, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodyMedium)
                                     Text(comp.formula, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text("${comp.molarMass} g/mol", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                                Text(
+                                    text = "${comp.molarMass} g/mol",
+                                    fontWeight = FontWeight.SemiBold,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                             }
                         }
                     }
@@ -735,7 +992,8 @@ private fun AssayPurityContent(
 @Composable
 private fun StandardPresetsContent(
     viewModel: TitrationViewModel,
-    onShowWorkings: () -> Unit
+    onShowWorkings: () -> Unit,
+    onSendToSmartLabTab: (() -> Unit)?
 ) {
     val activePreset by viewModel.activePreset.collectAsStateWithLifecycle()
     val tConc by viewModel.presetTitrantConc.collectAsStateWithLifecycle()
@@ -783,12 +1041,16 @@ private fun StandardPresetsContent(
                 modifier = Modifier.padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(activePreset.title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = activePreset.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
                         shape = RoundedCornerShape(6.dp)
@@ -796,21 +1058,29 @@ private fun StandardPresetsContent(
                         Text(
                             text = activePreset.subtitle,
                             style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
                 }
 
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
-                    shape = RoundedCornerShape(8.dp),
+                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = activePreset.reactionEquation,
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier.padding(10.dp)
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
                     )
                 }
 
@@ -883,6 +1153,7 @@ private fun StandardPresetsContent(
             secondaryItems = if (result.isValid) result.secondaryMetrics else emptyList(),
             badgeText = if (result.isValid && result.interpretation.isNotBlank()) result.interpretation else null,
             onShowWorkings = onShowWorkings,
+            onSendToSmartLabTab = onSendToSmartLabTab,
             testTag = "preset_result_card"
         )
     }
@@ -895,7 +1166,8 @@ private fun StandardPresetsContent(
 @Composable
 private fun BackTitrationContent(
     viewModel: TitrationViewModel,
-    onShowWorkings: () -> Unit
+    onShowWorkings: () -> Unit,
+    onSendToSmartLabTab: (() -> Unit)?
 ) {
     val cT1 by viewModel.modeDInitialConcT1.collectAsStateWithLifecycle()
     val cUnitT1 by viewModel.modeDInitialConcUnitT1.collectAsStateWithLifecycle()
@@ -1107,19 +1379,67 @@ private fun BackTitrationContent(
         // Back-Titration Molar Balance Visual Card
         if (result.isValid) {
             Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Stoichiometric Molar Balance", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        "Initial Reagent 1: ${String.format("%.3f", result.initialT1Mmol)} mmol\n" +
-                                "  - Unreacted Excess: ${String.format("%.3f", result.excessT1Mmol)} mmol\n" +
-                                "  = Consumed with Analyte: ${String.format("%.3f", result.consumedT1Mmol)} mmol",
-                        style = MaterialTheme.typography.bodySmall,
-                        fontFamily = FontFamily.Monospace
+                        text = "Stoichiometric Molar Balance",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Initial Reagent 1",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = String.format("%.3f mmol", result.initialT1Mmol),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "− Unreacted Excess",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = String.format("%.3f mmol", result.excessT1Mmol),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "= Consumed with Analyte",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = String.format("%.3f mmol", result.consumedT1Mmol),
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }
@@ -1136,6 +1456,7 @@ private fun BackTitrationContent(
             ),
             warningMessage = if (result.isExcessGreaterThanInitial) result.errorMessage else null,
             onShowWorkings = onShowWorkings,
+            onSendToSmartLabTab = onSendToSmartLabTab,
             testTag = "modeD_result_card"
         )
     }
@@ -1216,6 +1537,7 @@ private fun ResultHeroCard(
     badgeText: String? = null,
     warningMessage: String? = null,
     onShowWorkings: () -> Unit,
+    onSendToSmartLabTab: (() -> Unit)? = null,
     testTag: String
 ) {
     Card(
@@ -1240,7 +1562,8 @@ private fun ResultHeroCard(
                 Text(
                     text = primaryTitle,
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                    modifier = Modifier.weight(1f)
                 )
 
                 TextButton(
@@ -1250,13 +1573,13 @@ private fun ResultHeroCard(
                 ) {
                     Icon(Icons.Default.Calculate, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Show Workings", style = MaterialTheme.typography.labelMedium)
+                    Text("Show Workings", style = MaterialTheme.typography.labelMedium, maxLines = 1, softWrap = false)
                 }
             }
 
             Text(
                 text = primaryValue,
-                style = MaterialTheme.typography.headlineMedium,
+                style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.ExtraBold,
                 color = MaterialTheme.colorScheme.onPrimaryContainer
             )
@@ -1307,17 +1630,40 @@ private fun ResultHeroCard(
                                     Text(
                                         text = label,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
                                     )
                                     Text(
                                         text = value,
-                                        style = MaterialTheme.typography.bodyMedium,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
                         }
                     }
+                }
+            }
+
+            if (onSendToSmartLabTab != null) {
+                FilledTonalButton(
+                    onClick = onSendToSmartLabTab,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("${testTag}_send_to_tape_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        contentColor = MaterialTheme.colorScheme.primary
+                    )
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Send,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Send to Smart Lab Tab", fontWeight = FontWeight.Bold, maxLines = 1, softWrap = false)
                 }
             }
         }
@@ -1360,21 +1706,29 @@ private fun TitrationWorkingsSheet(
 
                 Text(
                     text = "Reaction Stoichiometry Formula:\n" +
-                            "  a Titrant + b Analyte → Products\n" +
-                            "  n(Analyte) = n(Titrant) × (b / a)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(12.dp).fillMaxWidth()
+                            "a Titrant + b Analyte → Products\n" +
+                            "n(Analyte) = n(Titrant) × (b / a)",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium),
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)).padding(12.dp).fillMaxWidth()
                 )
 
                 Text("Step 1: Calculate Titrant Millimoles", fontWeight = FontWeight.Bold)
-                Text("mmol(Titrant) = C_titrant × V_titrant(mL) = $tC M × $tV mL = ${String.format("%.4f", res.titrantMmol)} mmol")
+                Text(
+                    "mmol(Titrant) = C_titrant × V_titrant(mL) = $tC M × $tV mL = ${String.format("%.4f", res.titrantMmol)} mmol",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+                )
 
                 Text("Step 2: Apply Stoichiometric Factor ($rA : $rB)", fontWeight = FontWeight.Bold)
-                Text("mmol(Analyte) = mmol(Titrant) × ($rB / $rA) = ${String.format("%.4f", res.titrantMmol)} × ($rB / $rA) = ${String.format("%.4f", res.analyteMmol)} mmol")
+                Text(
+                    "mmol(Analyte) = mmol(Titrant) × ($rB / $rA) = ${String.format("%.4f", res.titrantMmol)} × ($rB / $rA) = ${String.format("%.4f", res.analyteMmol)} mmol",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+                )
 
                 Text("Step 3: Solve for Analyte Concentration", fontWeight = FontWeight.Bold)
-                Text("C(Analyte) = mmol(Analyte) / V_analyte(mL) = ${String.format("%.4f", res.analyteMmol)} / $aV mL = ${String.format("%.4f", res.analyteMolarity)} M")
+                Text(
+                    "C(Analyte) = mmol(Analyte) / V_analyte(mL) = ${String.format("%.4f", res.analyteMmol)} / $aV mL = ${String.format("%.4f", res.analyteMolarity)} M",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+                )
             }
             TitrationMode.ASSAY_PURITY -> {
                 val res = viewModel.modeBResult.collectAsStateWithLifecycle().value
@@ -1385,24 +1739,35 @@ private fun TitrationWorkingsSheet(
 
                 Text(
                     text = "Assay Percentage Formula:\n" +
-                            "  Pure Mass (mg) = mmol(Analyte, aliquot) × DilutionFactor × Mw\n" +
-                            "  % Assay = [Pure Mass (g) / Sample Taken] × 100%",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(12.dp).fillMaxWidth()
+                            "Pure Mass (mg) = mmol(Analyte, aliquot) × DilutionFactor × Mw\n" +
+                            "% Assay = [Pure Mass (g) / Sample Taken] × 100%",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium),
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)).padding(12.dp).fillMaxWidth()
                 )
 
                 Text("Step 1: Consumed Analyte in Titrated Aliquot", fontWeight = FontWeight.Bold)
-                Text("mmol(Analyte) = mmol(Titrant) × ($rB / $rA) = ${String.format("%.4f", res.analyteMmolAliquot)} mmol")
+                Text(
+                    "mmol(Analyte) = mmol(Titrant) × ($rB / $rA) = ${String.format("%.4f", res.analyteMmolAliquot)} mmol",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+                )
 
                 Text("Step 2: Total Analyte in Original Flask (${dil}x Dilution)", fontWeight = FontWeight.Bold)
-                Text("Total mmol = ${String.format("%.4f", res.analyteMmolAliquot)} × $dil = ${String.format("%.4f", res.analyteMmolTotal)} mmol")
+                Text(
+                    "Total mmol = ${String.format("%.4f", res.analyteMmolAliquot)} × $dil = ${String.format("%.4f", res.analyteMmolTotal)} mmol",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+                )
 
                 Text("Step 3: Pure Analyte Mass by Molar Weight (Mw = $mw g/mol)", fontWeight = FontWeight.Bold)
-                Text("Pure Mass = ${String.format("%.4f", res.analyteMmolTotal)} mmol × $mw g/mol = ${String.format("%.2f", res.pureAnalyteMg)} mg (${String.format("%.4f", res.pureAnalyteGrams)} g)")
+                Text(
+                    "Pure Mass = ${String.format("%.4f", res.analyteMmolTotal)} mmol × $mw g/mol = ${String.format("%.2f", res.pureAnalyteMg)} mg (${String.format("%.4f", res.pureAnalyteGrams)} g)",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+                )
 
                 Text("Step 4: Assay Percentage", fontWeight = FontWeight.Bold)
-                Text("Assay % = ${String.format("%.2f", res.assayPercent)}%")
+                Text(
+                    "Assay % = ${String.format("%.2f", res.assayPercent)}%",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum")
+                )
             }
             TitrationMode.STANDARD_PRESETS -> {
                 val p = viewModel.activePreset.collectAsStateWithLifecycle().value
@@ -1413,16 +1778,15 @@ private fun TitrationWorkingsSheet(
                             "Reaction: ${p.reactionEquation}\n" +
                             "Stoichiometric Ratio: ${p.ratioA} Titrant : ${p.ratioB} Analyte\n" +
                             "Analyte Mw: ${p.analyteMw} g/mol",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(12.dp).fillMaxWidth()
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium),
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)).padding(12.dp).fillMaxWidth()
                 )
 
                 Text("Mathematical Derivation", fontWeight = FontWeight.Bold)
-                Text("• Titrant Consumed: ${String.format("%.4f", res.titrantMmol)} mmol")
-                Text("• Analyte Reacted: ${String.format("%.4f", res.analyteMmol)} mmol")
-                Text("• Pure Analyte Yield: ${String.format("%.2f", res.pureAnalyteMg)} mg (${String.format("%.4f", res.pureAnalyteGrams)} g)")
-                Text("• Primary Metric (${res.primaryMetricLabel}): ${res.primaryMetricValue}")
+                Text("• Titrant Consumed: ${String.format("%.4f", res.titrantMmol)} mmol", style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
+                Text("• Analyte Reacted: ${String.format("%.4f", res.analyteMmol)} mmol", style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
+                Text("• Pure Analyte Yield: ${String.format("%.2f", res.pureAnalyteMg)} mg (${String.format("%.4f", res.pureAnalyteGrams)} g)", style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
+                Text("• Primary Metric (${res.primaryMetricLabel}): ${res.primaryMetricValue}", style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"))
             }
             TitrationMode.BACK_TITRATION -> {
                 val res = viewModel.modeDResult.collectAsStateWithLifecycle().value
@@ -1434,13 +1798,12 @@ private fun TitrationWorkingsSheet(
 
                 Text(
                     text = "Back-Titration Balance Equations:\n" +
-                            "  Total T1 Added = C₁ × V₁\n" +
-                            "  Excess Unreacted T1 = n(T2) × (a₂ / c)\n" +
-                            "  Consumed T1 = Total T1 Added - Excess T1\n" +
-                            "  Analyte Consumed = Consumed T1 × (b / a₁)",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
-                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp)).padding(12.dp).fillMaxWidth()
+                            "Total T1 Added = C₁ × V₁\n" +
+                            "Excess Unreacted T1 = n(T2) × (a₂ / c)\n" +
+                            "Consumed T1 = Total T1 Added − Excess T1\n" +
+                            "Analyte Consumed = Consumed T1 × (b / a₁)",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum", fontWeight = FontWeight.Medium),
+                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(10.dp)).padding(12.dp).fillMaxWidth()
                 )
 
                 Text("Step 1: Total Initial Reagent 1 Added", fontWeight = FontWeight.Bold)

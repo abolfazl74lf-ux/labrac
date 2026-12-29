@@ -8,9 +8,11 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.SharingStarted
-import kotlin.math.pow
+import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.log10
+import kotlin.math.pow
 
 class TonTofViewModel : ViewModel() {
 
@@ -65,6 +67,9 @@ class TonTofViewModel : ViewModel() {
     private val _detailedCatalystMw = MutableStateFlow("300.0")
     val detailedCatalystMw: StateFlow<String> = _detailedCatalystMw.asStateFlow()
 
+    private val _detailedCatalystActivePct = MutableStateFlow("100")
+    val detailedCatalystActivePct: StateFlow<String> = _detailedCatalystActivePct.asStateFlow()
+
     private val _detailedProductMode = MutableStateFlow(ProductInputMode.YIELD_PERCENT)
     val detailedProductMode: StateFlow<ProductInputMode> = _detailedProductMode.asStateFlow()
 
@@ -106,6 +111,7 @@ class TonTofViewModel : ViewModel() {
         val catalystMass: String,
         val catalystMassUnit: MassUnit,
         val catalystMw: String,
+        val catalystActivePct: String,
         val productMode: ProductInputMode,
         val productMass: String,
         val productMassUnit: MassUnit,
@@ -140,8 +146,8 @@ class TonTofViewModel : ViewModel() {
         combine(_detailedSubstrateMass, _detailedSubstrateMassUnit, _detailedSubstrateMw, _detailedCatalystMass, _detailedCatalystMassUnit) { sMass, sUnit, sMw, cMass, cUnit ->
             Tuple5(sMass, sUnit, sMw, cMass, cUnit)
         },
-        combine(_detailedCatalystMw, _detailedProductMode, _detailedProductMass, _detailedProductMassUnit) { cMw, pMode, pMass, pUnit ->
-            Tuple4(cMw, pMode, pMass, pUnit)
+        combine(_detailedCatalystMw, _detailedCatalystActivePct, _detailedProductMode, _detailedProductMass, _detailedProductMassUnit) { cMw, cActive, pMode, pMass, pUnit ->
+            Tuple5(cMw, cActive, pMode, pMass, pUnit)
         },
         combine(_detailedProductMw, _detailedYieldPct, _detailedTimeValue, _detailedTimeUnit) { pMw, yield, timeVal, timeUnit ->
             Tuple4(pMw, yield, timeVal, timeUnit)
@@ -154,9 +160,10 @@ class TonTofViewModel : ViewModel() {
             catalystMass = t1.v4,
             catalystMassUnit = t1.v5,
             catalystMw = t2.v1,
-            productMode = t2.v2,
-            productMass = t2.v3,
-            productMassUnit = t2.v4,
+            catalystActivePct = t2.v2,
+            productMode = t2.v3,
+            productMass = t2.v4,
+            productMassUnit = t2.v5,
             productMw = t3.v1,
             yieldPct = t3.v2,
             timeValue = t3.v3,
@@ -197,6 +204,7 @@ class TonTofViewModel : ViewModel() {
     fun setDetailedCatalystMass(value: String) { _detailedCatalystMass.value = value }
     fun setDetailedCatalystMassUnit(unit: MassUnit) { _detailedCatalystMassUnit.value = unit }
     fun setDetailedCatalystMw(value: String) { _detailedCatalystMw.value = value }
+    fun setDetailedCatalystActivePct(value: String) { _detailedCatalystActivePct.value = value }
     fun setDetailedProductMode(mode: ProductInputMode) { _detailedProductMode.value = mode }
     fun setDetailedProductMass(value: String) { _detailedProductMass.value = value }
     fun setDetailedProductMassUnit(unit: MassUnit) { _detailedProductMassUnit.value = unit }
@@ -244,8 +252,8 @@ class TonTofViewModel : ViewModel() {
             simpleTimeUnit = TimeUnit.HOURS
         ),
         TonTofPreset(
-            name = "Detailed: Pd-Catalyzed Coupling (500mg)",
-            description = "Substrate (MW 150), 1 wt% Pd(PPh3)4 (MW 1155), isolated yield 92%, 16h",
+            name = "Detailed: Pd-Catalyzed Coupling (500 mg)",
+            description = "Substrate (MW 150), 1 wt% Pd(PPh₃)₄ (MW 1155), isolated yield 92%, 16 h",
             mode = TonTofMode.DETAILED,
             detailedSubstrateMass = "500.0",
             detailedSubstrateMassUnit = MassUnit.MG,
@@ -253,13 +261,30 @@ class TonTofViewModel : ViewModel() {
             detailedCatalystMass = "5.0",
             detailedCatalystMassUnit = MassUnit.MG,
             detailedCatalystMw = "1155.0",
+            detailedCatalystActivePct = "100",
             detailedProductMode = ProductInputMode.YIELD_PERCENT,
             detailedYieldPct = "92.0",
             detailedTimeValue = "16",
             detailedTimeUnit = TimeUnit.HOURS
         ),
         TonTofPreset(
-            name = "Biocatalysis / Enzymatic (1h fast)",
+            name = "5 wt% Pd/C Hydrogenation",
+            description = "Supported catalyst (5% active Pd, MW 106.42 g/mol), 1.0 g substrate, 98% yield, 4 h",
+            mode = TonTofMode.DETAILED,
+            detailedSubstrateMass = "1.0",
+            detailedSubstrateMassUnit = MassUnit.G,
+            detailedSubstrateMw = "150.0",
+            detailedCatalystMass = "50.0",
+            detailedCatalystMassUnit = MassUnit.MG,
+            detailedCatalystMw = "106.42",
+            detailedCatalystActivePct = "5",
+            detailedProductMode = ProductInputMode.YIELD_PERCENT,
+            detailedYieldPct = "98.0",
+            detailedTimeValue = "4",
+            detailedTimeUnit = TimeUnit.HOURS
+        ),
+        TonTofPreset(
+            name = "Biocatalysis / Enzymatic (10 min fast)",
             description = "Enzyme with high turnover rate in 10 minutes",
             mode = TonTofMode.SIMPLE,
             simpleSubstrateAmount = "100.0",
@@ -292,6 +317,7 @@ class TonTofViewModel : ViewModel() {
             _detailedCatalystMass.value = preset.detailedCatalystMass
             _detailedCatalystMassUnit.value = preset.detailedCatalystMassUnit
             _detailedCatalystMw.value = preset.detailedCatalystMw
+            _detailedCatalystActivePct.value = preset.detailedCatalystActivePct
             _detailedProductMode.value = preset.detailedProductMode
             _detailedProductMass.value = preset.detailedProductMass
             _detailedProductMassUnit.value = preset.detailedProductMassUnit
@@ -320,6 +346,7 @@ class TonTofViewModel : ViewModel() {
             _detailedCatalystMass.value = "15.0"
             _detailedCatalystMassUnit.value = MassUnit.MG
             _detailedCatalystMw.value = "300.0"
+            _detailedCatalystActivePct.value = "100"
             _detailedProductMode.value = ProductInputMode.YIELD_PERCENT
             _detailedProductMass.value = "450.0"
             _detailedProductMassUnit.value = MassUnit.MG
@@ -370,8 +397,10 @@ class TonTofViewModel : ViewModel() {
         val ton = (yieldVal / 100.0) * (nSubstrateMmol / nCatalystMmol)
         val timeInHours = timeVal * p.timeUnit.toHours
         val timeInSeconds = timeVal * p.timeUnit.toSeconds
+        val timeInMinutes = timeInSeconds / 60.0
 
         val tofPerHour = if (timeInHours > 0.0) ton / timeInHours else 0.0
+        val tofPerMin = if (timeInMinutes > 0.0) ton / timeInMinutes else 0.0
         val tofPerSec = if (timeInSeconds > 0.0) ton / timeInSeconds else 0.0
 
         return TonTofResult(
@@ -380,11 +409,15 @@ class TonTofViewModel : ViewModel() {
             catalystMmol = nCatalystMmol,
             catLoadingMolPct = catLoadingMolPct,
             catLoadingWtPct = null,
+            activeContentPct = 100.0,
+            isDetailedMode = false,
             yieldPct = yieldVal,
             ton = ton,
             tofPerHour = tofPerHour,
+            tofPerMin = tofPerMin,
             tofPerSec = tofPerSec,
             timeInHours = timeInHours,
+            timeInMinutes = timeInMinutes,
             timeInSeconds = timeInSeconds
         )
     }
@@ -396,18 +429,25 @@ class TonTofViewModel : ViewModel() {
         val catMw = p.catalystMw.toDoubleOrNull() ?: return TonTofResult(isValid = false, errorMessage = "Invalid catalyst MW.")
         val timeVal = p.timeValue.toDoubleOrNull() ?: return TonTofResult(isValid = false, errorMessage = "Reaction time must be greater than 0.")
 
+        val activePct = if (p.catalystActivePct.isBlank()) 100.0 else (p.catalystActivePct.toDoubleOrNull()
+            ?: return TonTofResult(isValid = false, errorMessage = "Invalid active metal / site content (%)."))
+
         if (subMassGrams <= 0.0 || subMw <= 0.0) {
             return TonTofResult(isValid = false, errorMessage = "Substrate mass and MW must be > 0.")
         }
         if (catMassGrams <= 0.0 || catMw <= 0.0) {
             return TonTofResult(isValid = false, errorMessage = "Catalyst mass and MW must be > 0.")
         }
+        if (activePct <= 0.0 || activePct > 100.0) {
+            return TonTofResult(isValid = false, errorMessage = "Active metal / site content must be between 0 and 100%.")
+        }
         if (timeVal <= 0.0) {
             return TonTofResult(isValid = false, errorMessage = "Reaction time must be > 0.")
         }
 
         val nSubstrateMmol = (subMassGrams / subMw) * 1000.0
-        val nCatalystMmol = (catMassGrams / catMw) * 1000.0
+        val activeCatMassGrams = catMassGrams * (activePct / 100.0)
+        val nCatalystMmol = (activeCatMassGrams / catMw) * 1000.0
 
         if (nCatalystMmol <= 0.0) {
             return TonTofResult(isValid = false, errorMessage = "Catalyst molar amount cannot be zero.")
@@ -432,8 +472,10 @@ class TonTofViewModel : ViewModel() {
         val ton = (computedYieldPct / 100.0) * (nSubstrateMmol / nCatalystMmol)
         val timeInHours = timeVal * p.timeUnit.toHours
         val timeInSeconds = timeVal * p.timeUnit.toSeconds
+        val timeInMinutes = timeInSeconds / 60.0
 
         val tofPerHour = if (timeInHours > 0.0) ton / timeInHours else 0.0
+        val tofPerMin = if (timeInMinutes > 0.0) ton / timeInMinutes else 0.0
         val tofPerSec = if (timeInSeconds > 0.0) ton / timeInSeconds else 0.0
 
         return TonTofResult(
@@ -442,11 +484,15 @@ class TonTofViewModel : ViewModel() {
             catalystMmol = nCatalystMmol,
             catLoadingMolPct = catLoadingMolPct,
             catLoadingWtPct = catLoadingWtPct,
+            activeContentPct = activePct,
+            isDetailedMode = true,
             yieldPct = computedYieldPct,
             ton = ton,
             tofPerHour = tofPerHour,
+            tofPerMin = tofPerMin,
             tofPerSec = tofPerSec,
             timeInHours = timeInHours,
+            timeInMinutes = timeInMinutes,
             timeInSeconds = timeInSeconds
         )
     }
@@ -457,37 +503,72 @@ class TonTofViewModel : ViewModel() {
 
         val tonStr = formatSciOrDec(res.ton)
         val tofHStr = formatSciOrDec(res.tofPerHour)
+        val tofMStr = formatSciOrDec(res.tofPerMin)
         val tofSStr = formatSciOrDec(res.tofPerSec)
 
         return buildString {
-            appendLine("⚗️ Catalyst TON & TOF Calculation (LabRAC)")
+            appendLine("Catalyst TON & TOF Calculation (LabRAC)")
             appendLine("--------------------------------------------")
             appendLine("Mode: ${_mode.value.name}")
-            appendLine("Substrate: ${String.format("%.4g", res.substrateMmol)} mmol")
-            appendLine("Catalyst: ${String.format("%.4g", res.catalystMmol)} mmol")
-            appendLine("Catalyst Loading: ${String.format("%.3f", res.catLoadingMolPct)} mol%")
+            appendLine("Substrate: ${formatMolarSmart(res.substrateMmol)}")
+            appendLine("Active Catalyst: ${formatMolarSmart(res.catalystMmol)}" + if (res.isDetailedMode && res.activeContentPct < 100.0) " (${formatSciOrDec(res.activeContentPct)} wt% active content)" else "")
+            appendLine("Catalyst Loading: ${formatSciOrDec(res.catLoadingMolPct)} mol%")
             if (res.catLoadingWtPct != null) {
-                appendLine("Catalyst Loading (wt%): ${String.format("%.3f", res.catLoadingWtPct)} wt%")
+                appendLine("Catalyst Loading (wt%): ${formatSciOrDec(res.catLoadingWtPct)} wt%")
             }
-            appendLine("Reaction Yield: ${String.format("%.2f", res.yieldPct)}%")
-            appendLine("Reaction Time: ${String.format("%.2f", res.timeInHours)} hours (${String.format("%.1f", res.timeInSeconds)} s)")
+            appendLine("Substrate / Catalyst (S/C): ${formatSciOrDec(if (res.catalystMmol > 0.0) res.substrateMmol / res.catalystMmol else 0.0)} : 1")
+            appendLine("Reaction Yield: ${String.format(Locale.US, "%.2f", res.yieldPct)}%")
+            appendLine("Reaction Time: ${formatSciOrDec(res.timeInHours)} h (${formatSciOrDec(res.timeInSeconds)} s)")
             appendLine("--------------------------------------------")
-            appendLine("🏆 Turnover Number (TON): $tonStr")
-            appendLine("⚡ Turnover Frequency (TOF):")
+            appendLine("Turnover Number (TON): $tonStr")
+            appendLine("Turnover Frequency (TOF):")
             appendLine("   • $tofHStr h⁻¹")
+            appendLine("   • $tofMStr min⁻¹")
             appendLine("   • $tofSStr s⁻¹")
         }
     }
 
     companion object {
+        private val SUPERSCRIPT_MAP = mapOf(
+            '-' to '⁻',
+            '0' to '⁰',
+            '1' to '¹',
+            '2' to '²',
+            '3' to '³',
+            '4' to '⁴',
+            '5' to '⁵',
+            '6' to '⁶',
+            '7' to '⁷',
+            '8' to '⁸',
+            '9' to '⁹'
+        )
+
+        private fun toSuperscript(exponent: Int): String =
+            exponent.toString().map { SUPERSCRIPT_MAP[it] ?: it }.joinToString("")
+
         fun formatSciOrDec(value: Double): String {
-            if (value.isNaN() || value.isInfinite()) return "0"
-            return if (value >= 10000.0 || (value > 0.0 && value < 0.001)) {
-                val exponent = kotlin.math.floor(kotlin.math.log10(value)).toInt()
-                val mantissa = value / Math.pow(10.0, exponent.toDouble())
-                String.format("%.2f × 10^%d", mantissa, exponent)
-            } else {
-                String.format("%.2f", value)
+            if (value.isNaN() || value.isInfinite() || value == 0.0) return "0"
+            val absVal = abs(value)
+            return when {
+                absVal < 0.01 || absVal >= 100_000.0 -> {
+                    val exponent = floor(log10(absVal)).toInt()
+                    val mantissa = value / 10.0.pow(exponent.toDouble())
+                    String.format(Locale.US, "%.2f × 10%s", mantissa, toSuperscript(exponent))
+                }
+                absVal < 0.1 -> String.format(Locale.US, "%.4f", value)
+                absVal < 1.0 -> String.format(Locale.US, "%.3f", value)
+                else -> String.format(Locale.US, "%.2f", value)
+            }
+        }
+
+        fun formatMolarSmart(mmol: Double): String {
+            if (mmol.isNaN() || mmol.isInfinite() || mmol == 0.0) return "0 mmol"
+            val absMmol = abs(mmol)
+            return when {
+                absMmol >= 1000.0 -> "${formatSciOrDec(mmol / 1000.0)} mol"
+                absMmol >= 0.01 -> "${formatSciOrDec(mmol)} mmol"
+                absMmol >= 0.00001 -> "${formatSciOrDec(mmol * 1000.0)} µmol"
+                else -> "${formatSciOrDec(mmol * 1_000_000.0)} nmol"
             }
         }
     }

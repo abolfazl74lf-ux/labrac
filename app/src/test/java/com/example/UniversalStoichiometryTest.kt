@@ -1,6 +1,9 @@
 package com.example
 
+import com.example.ui.calculators.labtape.SmartTapeViewModel
+import com.example.ui.calculators.labtape.TapeUnitConverter
 import com.example.ui.calculators.universalstoichiometry.*
+import net.objecthunter.exp4j.ExpressionBuilder
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
@@ -181,5 +184,104 @@ class UniversalStoichiometryTest {
         assertEquals("H2O", state.formula)
         assertEquals(18.015, state.molarMass, 0.01)
         assertEquals(1.0, state.baseMoles!!, 0.001)
+    }
+
+    @Test
+    fun testExpandedMolarUnitsNmolAndPmol() {
+        viewModel.onMolesChanged("1")
+        viewModel.onMolarUnitChanged(MolarUnit.NANOMOLES)
+        var state = viewModel.uiState.value
+        assertEquals(1.0, state.baseMoles!!, 1e-12)
+        assertTrue(state.molesText.contains("10⁹"))
+
+        viewModel.onMolesChanged("500")
+        state = viewModel.uiState.value
+        assertEquals(500e-9, state.baseMoles!!, 1e-15)
+
+        viewModel.onMolarUnitChanged(MolarUnit.PICOMOLES)
+        state = viewModel.uiState.value
+        assertEquals("500000", state.molesText)
+        assertFalse(state.molesText.contains(","))
+    }
+
+    @Test
+    fun testExpandedMassAndConcentrationUnits() {
+        assertEquals(1e-9, MassUnit.NANOGRAMS.factorToGrams, 1e-18)
+        assertEquals(1e-6, ConcentrationUnit.MICROMOLAR.factorToMolar, 1e-15)
+        assertEquals(1e-9, ConcentrationUnit.NANOMOLAR.factorToMolar, 1e-18)
+
+        viewModel.onFormulaChanged("NaCl") // Mw = 58.44
+        viewModel.onMolesChanged("1")
+        viewModel.onMassUnitChanged(MassUnit.MILLIGRAMS)
+        val mgText = viewModel.uiState.value.massText
+        assertEquals("58440", mgText)
+        assertFalse(mgText.contains(","))
+    }
+
+    @Test
+    fun testCommaStrippingAndNoGrouping() {
+        assertEquals("1000", UniversalStoichiometryViewModel.formatValue(1000.0))
+        assertEquals("58440", UniversalStoichiometryViewModel.formatValue(58440.0))
+        assertEquals(58440.0, UniversalStoichiometryViewModel.parseScientific("58,440")!!, 1e-6)
+        assertEquals(1000.0, UniversalStoichiometryViewModel.parseScientific("1,000")!!, 1e-6)
+    }
+
+    @Test
+    fun testTapeOptionsAlwaysPresentAndValidExp4jAtLargeScales() {
+        viewModel.onFormulaChanged("NaCl") // Mw = 58.44
+        viewModel.onMolesChanged("1")
+        viewModel.onMolarUnitChanged(MolarUnit.MILLIMOLES) // 1000 mmol
+        viewModel.onMassUnitChanged(MassUnit.MILLIGRAMS)   // 58440 mg
+
+        var opts = viewModel.buildTapeOutputOptions()
+        assertEquals(5, opts.size)
+        val molesOpt = opts.first { it.label == "Moles (NaCl)" }
+        assertEquals("mmol", molesOpt.unit)
+        assertEquals(1000.0, molesOpt.value, 1e-6)
+        assertEquals("(58.44 / 58.44) * 1000", molesOpt.expression)
+
+        val massOpt = opts.first { it.label == "Mass (NaCl)" }
+        assertEquals("mg", massOpt.unit)
+        assertEquals(58440.0, massOpt.value, 1e-2)
+
+        // Verify every generated expression evaluates cleanly in exp4j
+        opts.forEach { opt ->
+            val evaluated = ExpressionBuilder(opt.expression).build().evaluate()
+            assertEquals("Mismatch for ${opt.label}: ${opt.expression}", opt.value, evaluated, Math.max(1e-4, opt.value * 1e-4))
+        }
+
+        // Switch molar unit to nmol (1e9) and pmol (1e12)
+        viewModel.onMolarUnitChanged(MolarUnit.NANOMOLES)
+        opts = viewModel.buildTapeOutputOptions()
+        val nmolOpt = opts.first { it.label == "Moles (NaCl)" }
+        assertEquals("nmol", nmolOpt.unit)
+        assertEquals(1e9, nmolOpt.value, 1e2)
+        assertEquals(1e9, ExpressionBuilder(nmolOpt.expression).build().evaluate(), 1e2)
+
+        viewModel.onMolarUnitChanged(MolarUnit.PICOMOLES)
+        opts = viewModel.buildTapeOutputOptions()
+        val pmolOpt = opts.first { it.label == "Moles (NaCl)" }
+        assertEquals("pmol", pmolOpt.unit)
+        assertEquals(1e12, pmolOpt.value, 1e5)
+        assertEquals(1e12, ExpressionBuilder(pmolOpt.expression).build().evaluate(), 1e5)
+    }
+
+    @Test
+    fun testTapeUnitConverterAmountFamilySupportsNmolPmolKmol() {
+        val amountCat = SmartTapeViewModel.UNIT_CATEGORIES.first { it.first == "Mass & Amount of Substance" }.second
+        val umolIdx = amountCat.indexOf("µmol")
+        assertTrue(umolIdx >= 0)
+        assertEquals("nmol", amountCat[umolIdx + 1])
+        assertEquals("pmol", amountCat[umolIdx + 2])
+        assertEquals("kmol", amountCat[umolIdx + 3])
+
+        assertEquals(1e9, TapeUnitConverter.convertValue(1.0, "mol", "nmol")!!, 1.0)
+        assertEquals(1e12, TapeUnitConverter.convertValue(1.0, "mol", "pmol")!!, 1e3)
+        assertEquals(1e-3, TapeUnitConverter.convertValue(1.0, "mol", "kmol")!!, 1e-12)
+        assertEquals(1e-6, TapeUnitConverter.convertValue(1000.0, "nmol", "mol")!!, 1e-15)
+
+        val convertedExpr = TapeUnitConverter.convertExpression("(58.44 / 58.44) * 1e9", "nmol", "mmol")
+        assertEquals("(58.44 / 58.44) * 1000", convertedExpr)
+        assertEquals(1000.0, ExpressionBuilder(convertedExpr).build().evaluate(), 1e-6)
     }
 }

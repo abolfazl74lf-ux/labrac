@@ -35,15 +35,19 @@ object TapeUnitConverter {
                 "kg" to 1e-3,
                 "g" to 1.0,
                 "mg" to 1e3,
-                "µg" to 1e6
+                "µg" to 1e6,
+                "ng" to 1e9
             )
         ),
         UnitFamily(
             name = "Amount",
             unitsToFactorFromBase = linkedMapOf(
+                "kmol" to 1e-3,
                 "mol" to 1.0,
                 "mmol" to 1e3,
-                "µmol" to 1e6
+                "µmol" to 1e6,
+                "nmol" to 1e9,
+                "pmol" to 1e12
             )
         ),
         UnitFamily(
@@ -308,8 +312,8 @@ object TapeUnitConverter {
         "% (w/v)", "% w/v", "% (w/w)", "% (v/v)", "g/mol", "kJ/mol", "J/mol",
         "kJ/(mol·K)", "J/(mol·K)", "L/(mol·cm)", "M⁻¹·cm⁻¹", "mg/mL", "µg/mL",
         "ng/mL", "mg/L", "g/L", "g/cm³", "g/mL", "kg/L", "mol/kg", "mol/L",
-        "mol/s", "L/mol", "cm³", "mmHg", "torr", "kcal", "mmol", "µmol",
-        "mM", "µM", "uM", "nM", "pM", "ppm", "ppb", "kPa", "mV", "µg", "ug",
+        "mol/s", "L/mol", "cm³", "mmHg", "torr", "kcal", "kmol", "mmol", "µmol", "nmol", "pmol",
+        "mM", "µM", "uM", "nM", "pM", "ppm", "ppb", "kPa", "mV", "µg", "ug", "ng",
         "mg", "kg", "µL", "uL", "mL", "min", "pKa", "pOH", "pH", "atm", "bar",
         "psi", "Pa", "°C", "°F", "mol", "kJ", "cal", "eV", "Hz", "nm", "µm",
         "cm", "mm", "s⁻¹", "min⁻¹", "h⁻¹", "eq", "M", "N", "g", "L", "J", "V",

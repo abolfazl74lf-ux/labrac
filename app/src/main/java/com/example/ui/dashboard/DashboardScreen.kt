@@ -669,7 +669,7 @@ val categories = listOf(
                 name = "Molar Mass of Gas Calculator",
                 route = "molar_mass_gas",
                 icon = Icons.Default.Air,
-                subtitle = "Ideal Gas Law PV=nRT & gas density"
+                subtitle = "Dumas/PV=nRT, Density, Graham's Law, Mixtures & Gas ID"
             ),
             CalculatorItem(
                 name = "Percent Yield Calculator",
@@ -690,22 +690,10 @@ val categories = listOf(
                 subtitle = "Equivalence point, pH curves & neutralization stoichiometry"
             ),
             CalculatorItem(
-                name = "Chemical Kinetics & Model Fitter",
-                route = "chemical_kinetics",
-                icon = Icons.Default.Speed,
-                subtitle = "12-Model Fitting, AIC & Half-Life"
-            ),
-            CalculatorItem(
                 name = "Catalyst TON & TOF Calculator",
                 route = "/reactions/ton-tof",
                 icon = Icons.Default.ElectricBolt,
                 subtitle = "Turnover Number (TON), Turnover Frequency (TOF) & loading"
-            ),
-            CalculatorItem(
-                name = "Atom Economy Calculator",
-                route = "atom_economy",
-                icon = Icons.Default.Eco,
-                subtitle = "Green chemistry metric & theoretical atom utilization"
             ),
             CalculatorItem(
                 name = "Reagent Selector",

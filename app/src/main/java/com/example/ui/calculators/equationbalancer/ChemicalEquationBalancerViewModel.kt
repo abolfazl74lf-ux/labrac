@@ -1,15 +1,15 @@
 package com.example.ui.calculators.equationbalancer
 
-import androidx.lifecycle.ViewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlin.math.abs
-import kotlin.math.roundToInt
+import androidx.lifecycle.ViewModel
 
 data class BalancedSpecies(
     val formula: String,
-    val coefficient: Int
+    val coefficient: Int,
+    val state: String? = null,
+    val charge: Int = 0
 )
 
 data class ElementBalanceCheck(
@@ -19,11 +19,49 @@ data class ElementBalanceCheck(
     val isBalanced: Boolean
 )
 
+/**
+ * Conservation audit entry for total ionic charge on reactants vs products.
+ */
+data class ChargeBalanceCheck(
+    val reactantCharge: Int,
+    val productCharge: Int,
+    val isBalanced: Boolean
+) {
+    val reactantDisplay: String get() = ChemicalFormatter.formatChargeSigned(reactantCharge)
+    val productDisplay: String get() = ChemicalFormatter.formatChargeSigned(productCharge)
+}
+
+/**
+ * Unified conservation audit row supporting both element atoms and net ionic `Charge`.
+ */
+data class ConservationAuditEntry(
+    val label: String,
+    val reactantValue: Int,
+    val productValue: Int,
+    val isBalanced: Boolean,
+    val isCharge: Boolean = false
+) {
+    val reactantDisplay: String
+        get() = if (isCharge) ChemicalFormatter.formatChargeSigned(reactantValue) else reactantValue.toString()
+    val productDisplay: String
+        get() = if (isCharge) ChemicalFormatter.formatChargeSigned(productValue) else productValue.toString()
+}
+
 data class ReactionPreset(
     val name: String,
     val category: String,
     val rawEquation: String,
     val description: String
+)
+
+data class ReactionAlgebraUiState(
+    val steps: List<AlgebraReactionStep> = ReactionAlgebraEngine.presets.first().steps,
+    val normalizeToIntegers: Boolean = false,
+    val result: AlgebraReactionResult? = ReactionAlgebraEngine.combine(
+        ReactionAlgebraEngine.presets.first().steps,
+        normalizeToIntegers = false
+    ),
+    val activePresetName: String? = ReactionAlgebraEngine.presets.first().name
 )
 
 data class BalancerUiState(
@@ -43,23 +81,207 @@ data class BalancerUiState(
         ElementBalanceCheck("O", 18, 18, true)
     ),
     val isBalanced: Boolean = true,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    // Step 1 extended fields (defaulted for 100% backward compatibility with existing UI)
+    val chargeCheck: ChargeBalanceCheck? = null,
+    val conservationAudit: List<ConservationAuditEntry> = listOf(
+        ConservationAuditEntry("C", 6, 6, true),
+        ConservationAuditEntry("H", 12, 12, true),
+        ConservationAuditEntry("O", 18, 18, true)
+    ),
+    val hasIonicSpecies: Boolean = false,
+    val arrow: String = "→",
+    val balancedUnicode: String = "C₆H₁₂O₆ + 6 O₂ → 6 CO₂ + 6 H₂O",
+    val balancedLatex: String = "\\ce{C6H12O6 + 6 O2 -> 6 CO2 + 6 H2O}",
+    // Step 2 UI fields
+    val arrowCondition: String = "",
+    val ionicResult: IonicEquationResult? = null,
+    val algebraState: ReactionAlgebraUiState = ReactionAlgebraUiState()
 )
+
+/**
+ * Pure Kotlin balanced-equation result returned by [balanceChemicalEquation]
+ * so the ionic engine, algebra engine, and unit tests can share identical logic.
+ */
+data class BalancedEquationResult(
+    val isSuccess: Boolean,
+    val arrow: String = "→",
+    val reactants: List<BalancedSpecies> = emptyList(),
+    val products: List<BalancedSpecies> = emptyList(),
+    val elementChecks: List<ElementBalanceCheck> = emptyList(),
+    val chargeCheck: ChargeBalanceCheck? = null,
+    val conservationAudit: List<ConservationAuditEntry> = emptyList(),
+    val hasIonicSpecies: Boolean = false,
+    val balancedPlain: String = "",
+    val balancedUnicode: String = "",
+    val balancedLatex: String = "",
+    val errorMessage: String? = null
+) {
+    val isBalanced: Boolean
+        get() = isSuccess &&
+            elementChecks.all { it.isBalanced } &&
+            (chargeCheck == null || chargeCheck.isBalanced)
+}
+
+/**
+ * Pure Kotlin entry point for balancing molecular, ionic, and redox chemical equations.
+ */
+fun balanceChemicalEquation(raw: String): BalancedEquationResult {
+    val trimmed = raw.trim()
+    if (trimmed.isBlank()) {
+        return BalancedEquationResult(
+            isSuccess = false,
+            errorMessage = "Please enter a chemical equation (e.g., H2 + O2 -> H2O)"
+        )
+    }
+
+    val split = ChemicalSpeciesParser.splitEquationSides(trimmed)
+        ?: return BalancedEquationResult(
+            isSuccess = false,
+            errorMessage = "Equation must contain one reaction arrow (e.g. '->' or '=') separating reactants and products."
+        )
+
+    if (split.reactants.isEmpty() || split.products.isEmpty()) {
+        return BalancedEquationResult(
+            isSuccess = false,
+            arrow = split.arrow,
+            errorMessage = "Both sides must have at least one chemical species."
+        )
+    }
+
+    return try {
+        val parsedReactants = split.reactants.map { ChemicalSpeciesParser.parseSpecies(it) }
+        val parsedProducts = split.products.map { ChemicalSpeciesParser.parseSpecies(it) }
+
+        val allElements = (parsedReactants.flatMap { it.atomCounts.keys } + parsedProducts.flatMap { it.atomCounts.keys })
+            .distinct()
+            .sorted()
+
+        val rElements = parsedReactants.flatMap { it.atomCounts.keys }.toSet()
+        val pElements = parsedProducts.flatMap { it.atomCounts.keys }.toSet()
+        val missingInP = rElements - pElements
+        val missingInR = pElements - rElements
+
+        if (missingInP.isNotEmpty() || missingInR.isNotEmpty()) {
+            val err = buildString {
+                if (missingInP.isNotEmpty()) {
+                    append("Elements present in reactants but missing in products: ${missingInP.joinToString(", ")}. ")
+                }
+                if (missingInR.isNotEmpty()) {
+                    append("Elements present in products but missing in reactants: ${missingInR.joinToString(", ")}.")
+                }
+            }.trim()
+            return BalancedEquationResult(
+                isSuccess = false,
+                arrow = split.arrow,
+                reactants = parsedReactants.map { BalancedSpecies(it.coreFormula, 1, it.state, it.charge) },
+                products = parsedProducts.map { BalancedSpecies(it.coreFormula, 1, it.state, it.charge) },
+                errorMessage = err
+            )
+        }
+
+        val coeffs = ChemicalMatrixSolver.solveBalancedCoefficients(parsedReactants, parsedProducts)
+        if (coeffs == null || coeffs.any { it <= 0 }) {
+            return BalancedEquationResult(
+                isSuccess = false,
+                arrow = split.arrow,
+                reactants = parsedReactants.map { BalancedSpecies(it.coreFormula, 1, it.state, it.charge) },
+                products = parsedProducts.map { BalancedSpecies(it.coreFormula, 1, it.state, it.charge) },
+                errorMessage = "Could not balance equation. Ensure chemical formulas, states, and ionic charges are valid."
+            )
+        }
+
+        val rCoeffs = coeffs.subList(0, parsedReactants.size)
+        val pCoeffs = coeffs.subList(parsedReactants.size, parsedReactants.size + parsedProducts.size)
+
+        val rTerms = parsedReactants.zip(rCoeffs).map { (sp, c) -> sp.toSpeciesTerm(c.toDouble()) }
+        val pTerms = parsedProducts.zip(pCoeffs).map { (sp, c) -> sp.toSpeciesTerm(c.toDouble()) }
+
+        val rSpecies = parsedReactants.zip(rCoeffs).map { (sp, c) ->
+            BalancedSpecies(sp.coreFormula, c, sp.state, sp.charge)
+        }
+        val pSpecies = parsedProducts.zip(pCoeffs).map { (sp, c) ->
+            BalancedSpecies(sp.coreFormula, c, sp.state, sp.charge)
+        }
+
+        val checks = allElements.map { elem ->
+            val rCount = parsedReactants.zip(rCoeffs).sumOf { (sp, c) -> (sp.atomCounts[elem] ?: 0) * c }
+            val pCount = parsedProducts.zip(pCoeffs).sumOf { (sp, c) -> (sp.atomCounts[elem] ?: 0) * c }
+            ElementBalanceCheck(elem, rCount, pCount, rCount == pCount)
+        }
+
+        val hasIonic = parsedReactants.any { it.charge != 0 } || parsedProducts.any { it.charge != 0 }
+        val chargeCheck = if (hasIonic) {
+            val rCharge = parsedReactants.zip(rCoeffs).sumOf { (sp, c) -> sp.charge * c }
+            val pCharge = parsedProducts.zip(pCoeffs).sumOf { (sp, c) -> sp.charge * c }
+            ChargeBalanceCheck(rCharge, pCharge, rCharge == pCharge)
+        } else {
+            null
+        }
+
+        val audit = buildList {
+            checks.forEach { ch ->
+                add(ConservationAuditEntry(ch.element, ch.reactantAtoms, ch.productAtoms, ch.isBalanced, isCharge = false))
+            }
+            if (chargeCheck != null) {
+                add(
+                    ConservationAuditEntry(
+                        label = "Charge",
+                        reactantValue = chargeCheck.reactantCharge,
+                        productValue = chargeCheck.productCharge,
+                        isBalanced = chargeCheck.isBalanced,
+                        isCharge = true
+                    )
+                )
+            }
+        }
+
+        val plainArrow = if (split.arrow == "⇌") "<=>" else "->"
+        val balancedPlain = ChemicalFormatter.formatEquationPlain(rTerms, pTerms, plainArrow)
+        val balancedUnicode = ChemicalFormatter.formatEquationUnicode(rTerms, pTerms, split.arrow)
+        val balancedLatex = ChemicalFormatter.formatEquationLatex(rTerms, pTerms, plainArrow)
+
+        BalancedEquationResult(
+            isSuccess = true,
+            arrow = split.arrow,
+            reactants = rSpecies,
+            products = pSpecies,
+            elementChecks = checks,
+            chargeCheck = chargeCheck,
+            conservationAudit = audit,
+            hasIonicSpecies = hasIonic,
+            balancedPlain = balancedPlain,
+            balancedUnicode = balancedUnicode,
+            balancedLatex = balancedLatex,
+            errorMessage = null
+        )
+    } catch (e: Exception) {
+        BalancedEquationResult(
+            isSuccess = false,
+            arrow = split.arrow,
+            errorMessage = e.message ?: "Failed to parse formula."
+        )
+    }
+}
 
 class ChemicalEquationBalancerViewModel : ViewModel() {
     private val _uiState = MutableStateFlow(BalancerUiState())
     val uiState: StateFlow<BalancerUiState> = _uiState.asStateFlow()
 
     val presets = listOf(
-        ReactionPreset("Cellular Respiration / Combustion", "Combustion", "C6H12O6 + O2 -> CO2 + H2O", "Complete aerobic oxidation of glucose"),
-        ReactionPreset("Methane Combustion", "Combustion", "CH4 + O2 -> CO2 + H2O", "Clean hydrocarbon combustion"),
-        ReactionPreset("Haber-Bosch Process", "Synthesis", "N2 + H2 -> NH3", "Industrial ammonia synthesis"),
-        ReactionPreset("Photosynthesis", "Redox", "CO2 + H2O -> C6H12O6 + O2", "Solar carbohydrate generation"),
-        ReactionPreset("Thermite Reaction", "Redox", "Fe2O3 + Al -> Al2O3 + Fe", "Exothermic pyrotechnic displacement"),
+        ReactionPreset("Precipitation (AgCl)", "Precipitation", "AgNO3 + CaCl2 -> AgCl + Ca(NO3)2", "Double displacement precipitation"),
+        ReactionPreset("Acid-Base Neutralization", "Neutralization", "HCl + NaOH -> NaCl + H2O", "Strong acid-base neutralization"),
+        ReactionPreset("Cellular Respiration", "Combustion", "C6H12O6 + O2 -> CO2 + H2O", "Complete aerobic oxidation of glucose"),
+        ReactionPreset("Permanganate Redox (Ionic)", "Ionic Redox", "MnO4- + Fe2+ + H+ -> Mn2+ + Fe3+ + H2O", "Balanced by both atoms and net charge (+17 = +17)"),
+        ReactionPreset("Combustion of Methane", "Combustion", "CH4 + O2 -> CO2 + H2O", "Clean hydrocarbon combustion"),
+        ReactionPreset("Dichromate Redox (Ionic)", "Ionic Redox", "Cr2O7^2- + Fe2+ + H+ -> Cr3+ + Fe3+ + H2O", "Acidic dichromate redox titration"),
+        ReactionPreset("Haber-Bosch Process", "Synthesis", "N2 + H2 <=> NH3", "Industrial equilibrium ammonia synthesis"),
         ReactionPreset("Potassium Permanganate Redox", "Redox", "KMnO4 + HCl -> KCl + MnCl2 + Cl2 + H2O", "Strong oxidative reduction in acid"),
-        ReactionPreset("Acid Neutralization", "Neutralization", "H3PO4 + Ca(OH)2 -> Ca3(PO4)2 + H2O", "Polyprotic acid neutralization"),
-        ReactionPreset("Precipitation of Silver Chloride", "Precipitation", "AgNO3 + CaCl2 -> AgCl + Ca(NO3)2", "Double displacement precipitation")
+        ReactionPreset("Photosynthesis", "Redox", "CO2 + H2O -> C6H12O6 + O2", "Solar carbohydrate generation"),
+        ReactionPreset("Thermite Reaction", "Redox", "Fe2O3 + Al -> Al2O3 + Fe", "Exothermic pyrotechnic displacement")
     )
+
+    private var nextStepId = 10
 
     init {
         balanceEquation(_uiState.value.inputEquation)
@@ -70,389 +292,152 @@ class ChemicalEquationBalancerViewModel : ViewModel() {
         balanceEquation(newEquation)
     }
 
+    fun onArrowConditionChanged(condition: String) {
+        _uiState.value = _uiState.value.copy(arrowCondition = condition)
+    }
+
     fun selectPreset(preset: ReactionPreset) {
         onEquationChanged(preset.rawEquation)
     }
 
     fun balanceEquation(raw: String) {
-        val trimmed = raw.trim()
-        if (trimmed.isBlank()) {
+        val result = balanceChemicalEquation(raw)
+        if (!result.isSuccess) {
             _uiState.value = _uiState.value.copy(
                 balancedEquation = "",
-                reactants = emptyList(),
-                products = emptyList(),
+                reactants = result.reactants,
+                products = result.products,
                 elementChecks = emptyList(),
                 isBalanced = false,
-                errorMessage = "Please enter a chemical equation (e.g., H2 + O2 -> H2O)"
+                errorMessage = result.errorMessage,
+                chargeCheck = null,
+                conservationAudit = emptyList(),
+                hasIonicSpecies = false,
+                arrow = result.arrow,
+                balancedUnicode = "",
+                balancedLatex = "",
+                ionicResult = null
             )
             return
         }
 
-        // Delimiters for reaction: ->, =, ⇌, <->, ==>
-        val arrowRegex = Regex("->|⇌|<->|==>|=")
-        val sides = trimmed.split(arrowRegex)
-        if (sides.size != 2) {
-            _uiState.value = _uiState.value.copy(
-                balancedEquation = "",
-                reactants = emptyList(),
-                products = emptyList(),
-                elementChecks = emptyList(),
-                isBalanced = false,
-                errorMessage = "Equation must contain one reaction arrow (e.g. '->' or '=') separating reactants and products."
+        val ionicResult = IonicEquationEngine.generateFromBalanced(result)
+
+        _uiState.value = _uiState.value.copy(
+            balancedEquation = result.balancedPlain,
+            reactants = result.reactants,
+            products = result.products,
+            elementChecks = result.elementChecks,
+            isBalanced = result.isBalanced,
+            errorMessage = null,
+            chargeCheck = result.chargeCheck,
+            conservationAudit = result.conservationAudit,
+            hasIonicSpecies = result.hasIonicSpecies,
+            arrow = result.arrow,
+            balancedUnicode = result.balancedUnicode,
+            balancedLatex = result.balancedLatex,
+            ionicResult = ionicResult
+        )
+    }
+
+    // -----------------------------------------------------------------------
+    // Reaction Algebra / Hess's Law Actions
+    // -----------------------------------------------------------------------
+
+    fun selectAlgebraPreset(preset: AlgebraPreset) {
+        val freshSteps = preset.steps.mapIndexed { idx, s -> s.copy(id = "step_${idx + 1}") }
+        recomputeAlgebra(
+            steps = freshSteps,
+            normalize = _uiState.value.algebraState.normalizeToIntegers,
+            activePresetName = preset.name
+        )
+    }
+
+    fun addAlgebraStep() {
+        val current = _uiState.value.algebraState.steps
+        if (current.size >= 6) return
+        val newStep = AlgebraReactionStep(
+            id = "step_${nextStepId++}",
+            equationText = "",
+            multiplier = 1.0,
+            isReversed = false
+        )
+        recomputeAlgebra(
+            steps = current + newStep,
+            normalize = _uiState.value.algebraState.normalizeToIntegers,
+            activePresetName = null
+        )
+    }
+
+    fun removeAlgebraStep(stepId: String) {
+        val current = _uiState.value.algebraState.steps
+        if (current.size <= 2) return
+        recomputeAlgebra(
+            steps = current.filterNot { it.id == stepId },
+            normalize = _uiState.value.algebraState.normalizeToIntegers,
+            activePresetName = null
+        )
+    }
+
+    fun updateAlgebraStepEquation(stepId: String, newEquation: String) {
+        val updated = _uiState.value.algebraState.steps.map {
+            if (it.id == stepId) it.copy(equationText = newEquation) else it
+        }
+        recomputeAlgebra(updated, _uiState.value.algebraState.normalizeToIntegers, activePresetName = null)
+    }
+
+    fun updateAlgebraStepMultiplier(stepId: String, multiplier: Double) {
+        if (!multiplier.isFinite() || multiplier <= 0.0) return
+        val updated = _uiState.value.algebraState.steps.map {
+            if (it.id == stepId) it.copy(multiplier = multiplier) else it
+        }
+        recomputeAlgebra(updated, _uiState.value.algebraState.normalizeToIntegers, activePresetName = null)
+    }
+
+    fun toggleAlgebraStepReverse(stepId: String) {
+        val updated = _uiState.value.algebraState.steps.map {
+            if (it.id == stepId) it.copy(isReversed = !it.isReversed) else it
+        }
+        recomputeAlgebra(updated, _uiState.value.algebraState.normalizeToIntegers, activePresetName = null)
+    }
+
+    fun updateAlgebraStepDeltaH(stepId: String, rawText: String) {
+        val parsed = rawText.trim().replace("−", "-").toDoubleOrNull()
+        val updated = _uiState.value.algebraState.steps.map {
+            if (it.id == stepId) it.copy(deltaHKj = if (rawText.isBlank()) null else parsed) else it
+        }
+        recomputeAlgebra(updated, _uiState.value.algebraState.normalizeToIntegers, activePresetName = null)
+    }
+
+    fun updateAlgebraStepEquilibriumK(stepId: String, rawText: String) {
+        val parsed = rawText.trim().toDoubleOrNull()?.takeIf { it > 0.0 }
+        val updated = _uiState.value.algebraState.steps.map {
+            if (it.id == stepId) it.copy(equilibriumK = if (rawText.isBlank()) null else parsed) else it
+        }
+        recomputeAlgebra(updated, _uiState.value.algebraState.normalizeToIntegers, activePresetName = null)
+    }
+
+    fun toggleNormalizeToIntegers(enabled: Boolean) {
+        recomputeAlgebra(
+            steps = _uiState.value.algebraState.steps,
+            normalize = enabled,
+            activePresetName = _uiState.value.algebraState.activePresetName
+        )
+    }
+
+    private fun recomputeAlgebra(
+        steps: List<AlgebraReactionStep>,
+        normalize: Boolean,
+        activePresetName: String?
+    ) {
+        val combined = ReactionAlgebraEngine.combine(steps, normalizeToIntegers = normalize)
+        _uiState.value = _uiState.value.copy(
+            algebraState = ReactionAlgebraUiState(
+                steps = steps,
+                normalizeToIntegers = normalize,
+                result = combined,
+                activePresetName = activePresetName
             )
-            return
-        }
-
-        val reactantFormulas = sides[0].split("+").map { cleanFormula(it) }.filter { it.isNotEmpty() }
-        val productFormulas = sides[1].split("+").map { cleanFormula(it) }.filter { it.isNotEmpty() }
-
-        if (reactantFormulas.isEmpty() || productFormulas.isEmpty()) {
-            _uiState.value = _uiState.value.copy(
-                balancedEquation = "",
-                reactants = emptyList(),
-                products = emptyList(),
-                elementChecks = emptyList(),
-                isBalanced = false,
-                errorMessage = "Both sides must have at least one chemical species."
-            )
-            return
-        }
-
-        try {
-            val reactantMaps = reactantFormulas.map { parseFormula(it) }
-            val productMaps = productFormulas.map { parseFormula(it) }
-
-            // Collect all unique elements
-            val allElements = (reactantMaps.flatMap { it.keys } + productMaps.flatMap { it.keys }).distinct().sorted()
-
-            // Verify that all elements on reactants exist in products and vice versa
-            val rElements = reactantMaps.flatMap { it.keys }.toSet()
-            val pElements = productMaps.flatMap { it.keys }.toSet()
-            val missingInP = rElements - pElements
-            val missingInR = pElements - rElements
-            if (missingInP.isNotEmpty() || missingInR.isNotEmpty()) {
-                val err = buildString {
-                    if (missingInP.isNotEmpty()) append("Elements present in reactants but missing in products: ${missingInP.joinToString(", ")}. ")
-                    if (missingInR.isNotEmpty()) append("Elements present in products but missing in reactants: ${missingInR.joinToString(", ")}.")
-                }
-                _uiState.value = _uiState.value.copy(
-                    balancedEquation = "",
-                    reactants = reactantFormulas.map { BalancedSpecies(it, 1) },
-                    products = productFormulas.map { BalancedSpecies(it, 1) },
-                    elementChecks = emptyList(),
-                    isBalanced = false,
-                    errorMessage = err
-                )
-                return
-            }
-
-            // Solve system of linear equations using Gaussian elimination / null space
-            val totalSpecies = reactantFormulas.size + productFormulas.size
-            val coeffs = solveLinearEquationCoefficients(reactantMaps, productMaps, allElements)
-
-            if (coeffs == null || coeffs.any { it <= 0 }) {
-                _uiState.value = _uiState.value.copy(
-                    balancedEquation = "",
-                    reactants = reactantFormulas.map { BalancedSpecies(it, 1) },
-                    products = productFormulas.map { BalancedSpecies(it, 1) },
-                    elementChecks = emptyList(),
-                    isBalanced = false,
-                    errorMessage = "Could not balance equation. Ensure chemical formulas and oxidation states are valid."
-                )
-                return
-            }
-
-            val rCoeffs = coeffs.subList(0, reactantFormulas.size)
-            val pCoeffs = coeffs.subList(reactantFormulas.size, totalSpecies)
-
-            val rSpecies = reactantFormulas.zip(rCoeffs).map { BalancedSpecies(it.first, it.second) }
-            val pSpecies = productFormulas.zip(pCoeffs).map { BalancedSpecies(it.first, it.second) }
-
-            val rStr = rSpecies.joinToString(" + ") { if (it.coefficient == 1) it.formula else "${it.coefficient} ${it.formula}" }
-            val pStr = pSpecies.joinToString(" + ") { if (it.coefficient == 1) it.formula else "${it.coefficient} ${it.formula}" }
-            val formattedEquation = "$rStr -> $pStr"
-
-            // Element tally checks
-            val checks = allElements.map { elem ->
-                var rCount = 0
-                rSpecies.forEach { sp ->
-                    rCount += (parseFormula(sp.formula)[elem] ?: 0) * sp.coefficient
-                }
-                var pCount = 0
-                pSpecies.forEach { sp ->
-                    pCount += (parseFormula(sp.formula)[elem] ?: 0) * sp.coefficient
-                }
-                ElementBalanceCheck(elem, rCount, pCount, rCount == pCount)
-            }
-
-            _uiState.value = _uiState.value.copy(
-                balancedEquation = formattedEquation,
-                reactants = rSpecies,
-                products = pSpecies,
-                elementChecks = checks,
-                isBalanced = checks.all { it.isBalanced },
-                errorMessage = null
-            )
-        } catch (e: Exception) {
-            _uiState.value = _uiState.value.copy(
-                balancedEquation = "",
-                reactants = emptyList(),
-                products = emptyList(),
-                elementChecks = emptyList(),
-                isBalanced = false,
-                errorMessage = e.message ?: "Failed to parse formula."
-            )
-        }
-    }
-
-    private fun cleanFormula(raw: String): String {
-        // Strip leading coefficients if user typed e.g. "2 H2" or "3O2"
-        var s = raw.trim()
-        var i = 0
-        while (i < s.length && s[i].isDigit()) {
-            i++
-        }
-        return s.substring(i).trim()
-    }
-
-    private fun parseFormula(formula: String): Map<String, Int> {
-        val parts = formula.replace(" ", "").split('.', '*')
-        val totalCounts = mutableMapOf<String, Int>()
-
-        for (part in parts) {
-            if (part.isEmpty()) continue
-            var i = 0
-            while (i < part.length && part[i].isDigit()) {
-                i++
-            }
-            val leadingMultiplier = if (i > 0) part.substring(0, i).toInt() else 1
-            val subFormula = part.substring(i)
-
-            val stack = ArrayDeque<MutableMap<String, Int>>()
-            stack.addLast(mutableMapOf())
-
-            var j = 0
-            while (j < subFormula.length) {
-                val c = subFormula[j]
-                when {
-                    c == '(' || c == '[' || c == '{' -> {
-                        stack.addLast(mutableMapOf())
-                        j++
-                    }
-                    c == ')' || c == ']' || c == '}' -> {
-                        if (stack.size < 2) throw IllegalArgumentException("Unbalanced brackets in $formula")
-                        val topMap = stack.removeLast()
-                        j++
-                        var multStr = ""
-                        while (j < subFormula.length && subFormula[j].isDigit()) {
-                            multStr += subFormula[j]
-                            j++
-                        }
-                        val mult = if (multStr.isNotEmpty()) multStr.toInt() else 1
-                        val peekMap = stack.last()
-                        for ((elem, count) in topMap) {
-                            peekMap[elem] = peekMap.getOrDefault(elem, 0) + count * mult
-                        }
-                    }
-                    c.isUpperCase() -> {
-                        var elem = c.toString()
-                        j++
-                        while (j < subFormula.length && subFormula[j].isLowerCase()) {
-                            elem += subFormula[j]
-                            j++
-                        }
-                        var countStr = ""
-                        while (j < subFormula.length && subFormula[j].isDigit()) {
-                            countStr += subFormula[j]
-                            j++
-                        }
-                        val count = if (countStr.isNotEmpty()) countStr.toInt() else 1
-                        val peekMap = stack.last()
-                        peekMap[elem] = peekMap.getOrDefault(elem, 0) + count
-                    }
-                    else -> {
-                        j++
-                    }
-                }
-            }
-
-            if (stack.size != 1) throw IllegalArgumentException("Unbalanced brackets in $formula")
-            for ((elem, count) in stack.last()) {
-                totalCounts[elem] = totalCounts.getOrDefault(elem, 0) + count * leadingMultiplier
-            }
-        }
-        return totalCounts
-    }
-
-    /**
-     * Solve system of linear equations A * x = 0 with integer solution x > 0.
-     * Reactants contribute +atoms, products contribute -atoms.
-     */
-    private fun solveLinearEquationCoefficients(
-        reactantMaps: List<Map<String, Int>>,
-        productMaps: List<Map<String, Int>>,
-        elements: List<String>
-    ): List<Int>? {
-        val numCols = reactantMaps.size + productMaps.size
-        val numRows = elements.size
-
-        // Build matrix M[row][col]
-        val matrix = Array(numRows) { DoubleArray(numCols) }
-        for (r in elements.indices) {
-            val elem = elements[r]
-            for (c in reactantMaps.indices) {
-                matrix[r][c] = (reactantMaps[c][elem] ?: 0).toDouble()
-            }
-            for (c in productMaps.indices) {
-                matrix[r][reactantMaps.size + c] = -(productMaps[c][elem] ?: 0).toDouble()
-            }
-        }
-
-        // We search small integer coefficients (up to 40) or solve nullspace
-        // A systematic brute-force / recursive search for the lowest integer vector x in null space
-        // is guaranteed to find the true minimal integer stoichiometric coefficients quickly for up to 8 compounds
-        val result = findLowestIntegerNullVector(matrix, numRows, numCols)
-        return result
-    }
-
-    private fun findLowestIntegerNullVector(
-        matrix: Array<DoubleArray>,
-        numRows: Int,
-        numCols: Int
-    ): List<Int>? {
-        // Test combinations of coefficients for small equations (most chemical equations have max coeff <= 25)
-        // For larger ones or fallback, we use Gaussian Elimination with free variables
-        return solveViaRowReduction(matrix, numRows, numCols) ?: searchSmallCoefficients(matrix, numRows, numCols)
-    }
-
-    private fun solveViaRowReduction(
-        matrix: Array<DoubleArray>,
-        numRows: Int,
-        numCols: Int
-    ): List<Int>? {
-        // Copy matrix
-        val m = Array(numRows) { r -> matrix[r].copyOf() }
-        var lead = 0
-        val pivotCols = mutableListOf<Int>()
-
-        for (r in 0 until numRows) {
-            if (lead >= numCols) break
-            var i = r
-            while (i < numRows && abs(m[i][lead]) < 1e-7) {
-                i++
-            }
-            if (i == numRows) {
-                lead++
-                continue
-            }
-            // Swap rows
-            val temp = m[i]
-            m[i] = m[r]
-            m[r] = temp
-
-            // Normalize row r
-            val div = m[r][lead]
-            for (c in 0 until numCols) {
-                m[r][c] /= div
-            }
-
-            // Eliminate column in other rows
-            for (rowIdx in 0 until numRows) {
-                if (rowIdx != r) {
-                    val factor = m[rowIdx][lead]
-                    for (c in 0 until numCols) {
-                        m[rowIdx][c] -= factor * m[r][c]
-                    }
-                }
-            }
-            pivotCols.add(lead)
-            lead++
-        }
-
-        // If rank == numCols, only zero solution exists
-        if (pivotCols.size >= numCols) return null
-
-        // Free variables: all columns not in pivotCols
-        val freeCols = (0 until numCols).filter { !pivotCols.contains(it) }
-        if (freeCols.isEmpty()) return null
-
-        // Set last free variable to multiple positive integer multipliers to find smallest integer solution
-        for (scale in 1..240) {
-            val sol = DoubleArray(numCols)
-            // assign 1 to last free variable
-            sol[freeCols.last()] = scale.toDouble()
-            for (f in 0 until freeCols.size - 1) {
-                sol[freeCols[f]] = 1.0 * scale
-            }
-
-            for (r in pivotCols.indices.reversed()) {
-                val pCol = pivotCols[r]
-                var sum = 0.0
-                for (c in pCol + 1 until numCols) {
-                    sum += m[r][c] * sol[c]
-                }
-                sol[pCol] = -sum
-            }
-
-            // Check if all positive integers
-            val isAllPositiveInts = sol.all { it > 1e-4 && abs(it - it.roundToInt()) < 1e-4 }
-            if (isAllPositiveInts) {
-                val intVec = sol.map { it.roundToInt() }
-                // Compute GCD of all
-                val commonGcd = intVec.reduce { acc, v -> gcd(acc, v) }
-                return intVec.map { it / commonGcd }
-            }
-        }
-        return null
-    }
-
-    private fun searchSmallCoefficients(
-        matrix: Array<DoubleArray>,
-        numRows: Int,
-        numCols: Int
-    ): List<Int>? {
-        if (numCols > 6) return null
-        val current = IntArray(numCols) { 1 }
-
-        fun check(): Boolean {
-            for (r in 0 until numRows) {
-                var sum = 0.0
-                for (c in 0 until numCols) {
-                    sum += matrix[r][c] * current[c]
-                }
-                if (abs(sum) > 1e-4) return false
-            }
-            return true
-        }
-
-        // Recursive search for coefficients up to 16
-        fun dfs(col: Int, maxCoeff: Int): Boolean {
-            if (col == numCols) {
-                return check()
-            }
-            for (v in 1..maxCoeff) {
-                current[col] = v
-                if (dfs(col + 1, maxCoeff)) return true
-            }
-            return false
-        }
-
-        if (dfs(0, 16)) {
-            val list = current.toList()
-            val commonGcd = list.reduce { acc, v -> gcd(acc, v) }
-            return list.map { it / commonGcd }
-        }
-        return null
-    }
-
-    private fun gcd(a: Int, b: Int): Int {
-        var x = abs(a)
-        var y = abs(b)
-        while (y != 0) {
-            val t = y
-            y = x % y
-            x = t
-        }
-        return if (x == 0) 1 else x
+        )
     }
 }
