@@ -17,9 +17,12 @@ import android.text.TextPaint
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.min
+import kotlin.math.sin
 
 /**
  * High-DPI native Android Canvas renderer producing crisp publication-grade (2000 px wide)
@@ -278,19 +281,25 @@ object SchemeExportRenderer {
             return
         }
         val graph = buildMotifGraph(motif) ?: return
-        if (graph.atoms.isEmpty()) return
+        if (graph.atoms.isEmpty() && graph.hexagons.isEmpty()) return
 
         var minX = Float.POSITIVE_INFINITY
         var maxX = Float.NEGATIVE_INFINITY
         var minY = Float.POSITIVE_INFINITY
         var maxY = Float.NEGATIVE_INFINITY
         for (a in graph.atoms) {
-            val padX = if (a.label != null) 0.45f else 0.1f
+            val padX = if (a.label != null) 0.36f + a.label.length * 0.08f else 0.1f
             val padY = if (a.label != null) 0.36f else 0.1f
             minX = min(minX, a.x - padX)
             maxX = maxOf(maxX, a.x + padX)
             minY = min(minY, a.y - padY)
             maxY = maxOf(maxY, a.y + padY)
+        }
+        for (h in graph.hexagons) {
+            minX = min(minX, h.centerX - h.radius - 0.1f)
+            maxX = maxOf(maxX, h.centerX + h.radius + 0.1f)
+            minY = min(minY, h.centerY - h.radius - 0.1f)
+            maxY = maxOf(maxY, h.centerY + h.radius + 0.1f)
         }
 
         val spanX = (maxX - minX).coerceAtLeast(1.2f)
@@ -303,8 +312,10 @@ object SchemeExportRenderer {
         val cx = (minX + maxX) / 2f
         val cy = (minY + maxY) / 2f
 
-        fun toPt(n: AtomNode): Pair<Float, Float> =
-            (bounds.centerX() + (n.x - cx) * unitScale) to (bounds.centerY() + (n.y - cy) * unitScale)
+        fun toPtXY(x: Float, y: Float): Pair<Float, Float> =
+            (bounds.centerX() + (x - cx) * unitScale) to (bounds.centerY() + (y - cy) * unitScale)
+
+        fun toPt(n: AtomNode): Pair<Float, Float> = toPtXY(n.x, n.y)
 
         val atomMap = graph.atoms.associateBy { it.id }
         val strokeW = 7.5f * scale
@@ -333,6 +344,21 @@ object SchemeExportRenderer {
                 halfW = tw / 2f + 10f * scale,
                 halfH = textBounds.height() / 2f + 9f * scale,
                 color = palColor(node.role, pal)
+            )
+        }
+
+        // Draw aromatic/alicyclic hexagons with inward-interpolated double bonds
+        for (hex in graph.hexagons) {
+            val (hx, hy) = toPtXY(hex.centerX, hex.centerY)
+            drawHexagonOnCanvas(
+                canvas = canvas,
+                cx = hx,
+                cy = hy,
+                radius = hex.radius * unitScale,
+                startAngleDeg = hex.startAngleDeg,
+                doubleEdgeIndices = hex.doubleEdgeIndices,
+                color = pal.carbon,
+                strokeW = strokeW
             )
         }
 
@@ -393,6 +419,56 @@ object SchemeExportRenderer {
         canvas.drawText(text, bounds.centerX(), bounds.centerY() - (fm.ascent + fm.descent) / 2f, textPaint)
     }
 
+    private fun drawHexagonOnCanvas(
+        canvas: Canvas,
+        cx: Float,
+        cy: Float,
+        radius: Float,
+        startAngleDeg: Float,
+        doubleEdgeIndices: Set<Int>,
+        color: Int,
+        strokeW: Float
+    ) {
+        val outerX = FloatArray(6)
+        val outerY = FloatArray(6)
+        val innerX = FloatArray(6)
+        val innerY = FloatArray(6)
+        val innerR = radius * 0.78f
+        for (i in 0 until 6) {
+            val rad = (startAngleDeg + i * 60.0) * PI / 180.0
+            val c = cos(rad).toFloat()
+            val s = sin(rad).toFloat()
+            outerX[i] = cx + radius * c
+            outerY[i] = cy + radius * s
+            innerX[i] = cx + innerR * c
+            innerY[i] = cy + innerR * s
+        }
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            this.color = color
+            style = Paint.Style.STROKE
+            strokeWidth = strokeW
+            strokeCap = Paint.Cap.ROUND
+        }
+        for (i in 0 until 6) {
+            val next = (i + 1) % 6
+            paint.strokeWidth = strokeW
+            canvas.drawLine(outerX[i], outerY[i], outerX[next], outerY[next], paint)
+            if (i in doubleEdgeIndices) {
+                val dx = innerX[next] - innerX[i]
+                val dy = innerY[next] - innerY[i]
+                val inset = 0.08f
+                paint.strokeWidth = strokeW * 0.90f
+                canvas.drawLine(
+                    innerX[i] + dx * inset,
+                    innerY[i] + dy * inset,
+                    innerX[next] - dx * inset,
+                    innerY[next] - dy * inset,
+                    paint
+                )
+            }
+        }
+    }
+
     private fun palColor(role: AtomRole, pal: ExportPalette): Int = when (role) {
         AtomRole.CARBON -> pal.carbon
         AtomRole.OXYGEN -> pal.oxygen
@@ -400,6 +476,7 @@ object SchemeExportRenderer {
         AtomRole.HALOGEN -> pal.halogen
         AtomRole.SULFUR -> pal.sulfur
         AtomRole.METAL -> pal.metal
+        AtomRole.ACCENT -> pal.primary
         AtomRole.NEUTRAL_LABEL -> pal.carbon
     }
 

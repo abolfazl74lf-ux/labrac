@@ -19,7 +19,6 @@ object SiteReactivityEngine {
         val category: SiteReactionCategory,
         val explanation: String,
         val reagentKeyHint: String?,
-        val mutationSpec: MutationSpec,
         val competesWith: Set<SiteType> = emptySet(),
         val isFriedelCrafts: Boolean = false,
         val isEasSubstitution: Boolean = false
@@ -61,8 +60,7 @@ object SiteReactivityEngine {
                 selectivityNote = note,
                 competingGroups = competing,
                 linkedReagentId = linkedId,
-                explanation = cand.explanation,
-                mutationSpec = cand.mutationSpec
+                explanation = cand.explanation
             )
         }
 
@@ -159,7 +157,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Phenols (pKa ≈ 10) are cleanly deprotonated by mild base (K₂CO₃) to give phenoxide nucleophiles for O-alkylation.",
                 reagentKeyHint = "k2co3",
-                mutationSpec = MutationSpec.MethylateHeteroatom,
                 competesWith = setOf(SiteType.CARBOXYLIC_ACID, SiteType.THIOL)
             ),
             CandidateReaction(
@@ -171,7 +168,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Protects the phenolic –OH as an ester and tones down its strong ring activation before Friedel-Crafts or nitration.",
                 reagentKeyHint = "ac2o",
-                mutationSpec = MutationSpec.AcylateHeteroatom,
                 competesWith = setOf(SiteType.PRIMARY_ALCOHOL, SiteType.SECONDARY_ALCOHOL, SiteType.PRIMARY_AMINE, SiteType.ANILINE)
             ),
             CandidateReaction(
@@ -183,7 +179,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Converts phenol into an excellent cross-coupling pseudohalide for Suzuki, Heck, or Buchwald–Hartwig reactions.",
                 reagentKeyHint = "tscl",
-                mutationSpec = MutationSpec.TriflateHeteroatom,
                 competesWith = setOf(SiteType.PRIMARY_ALCOHOL, SiteType.SECONDARY_ALCOHOL, SiteType.PRIMARY_AMINE, SiteType.ANILINE)
             )
         )
@@ -198,7 +193,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Dess–Martin Periodinane (or PCC) stops cleanly at the aldehyde without over-oxidation to the carboxylic acid.",
                 reagentKeyHint = "dmp",
-                mutationSpec = MutationSpec.ChangeBondOrder(SynthesisBondOrder.DOUBLE),
                 competesWith = setOf(SiteType.SECONDARY_ALCOHOL, SiteType.THIOL)
             ),
             CandidateReaction(
@@ -210,7 +204,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Aqueous acidic Cr(VI) oxidizes primary alcohols completely via the aldehyde hydrate to the carboxylic acid.",
                 reagentKeyHint = "jones",
-                mutationSpec = MutationSpec.OxidizePrimaryAlcoholToAcid,
                 competesWith = setOf(SiteType.SECONDARY_ALCOHOL, SiteType.ALDEHYDE, SiteType.ALKENE, SiteType.PHENOL, SiteType.ANILINE, SiteType.THIOL)
             ),
             CandidateReaction(
@@ -222,7 +215,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Converts –OH into a good leaving group with Sₙ2 substitution to give the primary alkyl chloride.",
                 reagentKeyHint = "socl2",
-                mutationSpec = MutationSpec.SwapTerminalAtom("Cl", setOf("O")),
                 competesWith = setOf(SiteType.CARBOXYLIC_ACID, SiteType.SECONDARY_ALCOHOL, SiteType.TERTIARY_ALCOHOL)
             ),
             CandidateReaction(
@@ -234,7 +226,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Cleanly converts 1° alcohols to alkyl bromides with minimal rearrangement.",
                 reagentKeyHint = "pbr3",
-                mutationSpec = MutationSpec.SwapTerminalAtom("Br", setOf("O")),
                 competesWith = setOf(SiteType.SECONDARY_ALCOHOL, SiteType.TERTIARY_ALCOHOL)
             ),
             CandidateReaction(
@@ -246,7 +237,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Transforms –OH into a sulfonate leaving group while retaining stereochemistry at carbon.",
                 reagentKeyHint = "tscl",
-                mutationSpec = MutationSpec.TosylateHeteroatom,
                 competesWith = setOf(SiteType.SECONDARY_ALCOHOL, SiteType.PHENOL, SiteType.PRIMARY_AMINE, SiteType.ANILINE)
             ),
             CandidateReaction(
@@ -258,7 +248,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Fast, neutral acylation of 1° alcohols with acetic anhydride.",
                 reagentKeyHint = "ac2o",
-                mutationSpec = MutationSpec.AcylateHeteroatom,
                 competesWith = setOf(SiteType.PHENOL, SiteType.PRIMARY_AMINE, SiteType.ANILINE)
             )
         )
@@ -273,7 +262,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Mild, chemoselective oxidation of secondary alcohols to ketones under neutral/buffered conditions.",
                 reagentKeyHint = "dmp",
-                mutationSpec = MutationSpec.ChangeBondOrder(SynthesisBondOrder.DOUBLE),
                 competesWith = setOf(SiteType.PRIMARY_ALCOHOL, SiteType.THIOL)
             ),
             CandidateReaction(
@@ -285,7 +273,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Proceeds with Sₙ2 inversion of configuration at the secondary carbon.",
                 reagentKeyHint = "pbr3",
-                mutationSpec = MutationSpec.SwapTerminalAtom("Br", setOf("O")),
                 competesWith = setOf(SiteType.PRIMARY_ALCOHOL)
             ),
             CandidateReaction(
@@ -297,7 +284,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Converts the secondary alcohol to an alkyl chloride with inversion when pyridine is present.",
                 reagentKeyHint = "socl2",
-                mutationSpec = MutationSpec.SwapTerminalAtom("Cl", setOf("O")),
                 competesWith = setOf(SiteType.PRIMARY_ALCOHOL, SiteType.CARBOXYLIC_ACID)
             ),
             CandidateReaction(
@@ -309,7 +295,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "E1 elimination favoring the more substituted (Zaitsev) alkene product.",
                 reagentKeyHint = "h2so4",
-                mutationSpec = MutationSpec.DehydrateAlcoholToAlkene,
                 competesWith = setOf(SiteType.TERTIARY_ALCOHOL, SiteType.EPOXIDE, SiteType.ESTER)
             )
         )
@@ -324,7 +309,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Tertiary alcohols dehydrate rapidly via a stabilized 3° carbocation (or E2 with POCl₃/py).",
                 reagentKeyHint = "h2so4",
-                mutationSpec = MutationSpec.DehydrateAlcoholToAlkene,
                 competesWith = setOf(SiteType.EPOXIDE, SiteType.ESTER)
             ),
             CandidateReaction(
@@ -336,7 +320,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Rapid Sₙ1 substitution via a tertiary carbocation gives the 3° halide.",
                 reagentKeyHint = "hbr",
-                mutationSpec = MutationSpec.SwapTerminalAtom("Br", setOf("O")),
                 competesWith = setOf(SiteType.ALKENE, SiteType.EPOXIDE, SiteType.PRIMARY_AMINE)
             )
         )
@@ -351,7 +334,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Mild hydride donor reduces ketones & aldehydes rapidly while leaving esters, carboxylic acids, amides, and nitriles completely untouched.",
                 reagentKeyHint = "nabh4",
-                mutationSpec = MutationSpec.ReduceCarbonylToAlcohol,
                 competesWith = setOf(SiteType.ALDEHYDE, SiteType.ACID_CHLORIDE)
             ),
             CandidateReaction(
@@ -363,7 +345,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Powerful nucleophilic hydride; reduces nearly all carbonyl derivatives, nitriles, and epoxides non-selectively.",
                 reagentKeyHint = "lialh4",
-                mutationSpec = MutationSpec.ReduceCarbonylToAlcohol,
                 competesWith = setOf(SiteType.ESTER, SiteType.CARBOXYLIC_ACID, SiteType.AMIDE, SiteType.NITRILE, SiteType.ACID_CHLORIDE, SiteType.ALDEHYDE, SiteType.EPOXIDE, SiteType.NITRO, SiteType.ALKYL_HALIDE)
             ),
             CandidateReaction(
@@ -375,7 +356,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Forms a new C–C bond to yield a tertiary alcohol; incompatible with protic groups (–OH, –NH, –COOH).",
                 reagentKeyHint = "grignard",
-                mutationSpec = MutationSpec.GrignardOnCarbonyl,
                 competesWith = setOf(SiteType.ALDEHYDE, SiteType.ESTER, SiteType.ACID_CHLORIDE, SiteType.CARBOXYLIC_ACID, SiteType.PRIMARY_ALCOHOL, SiteType.SECONDARY_ALCOHOL, SiteType.TERTIARY_ALCOHOL, SiteType.PHENOL, SiteType.PRIMARY_AMINE, SiteType.ANILINE, SiteType.THIOL)
             ),
             CandidateReaction(
@@ -387,7 +367,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Converts the carbonyl C=O directly into a regio-defined C=C double bond.",
                 reagentKeyHint = "wittig",
-                mutationSpec = MutationSpec.ReplaceCarbonylWithAlkene,
                 competesWith = setOf(SiteType.ALDEHYDE, SiteType.ACID_CHLORIDE)
             ),
             CandidateReaction(
@@ -399,7 +378,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Condensation with hydroxylamine yields a crystalline oxime derivative (precursor to Beckmann rearrangement).",
                 reagentKeyHint = "nh2oh",
-                mutationSpec = MutationSpec.ConvertCarbonylToOximeOrImine,
                 competesWith = setOf(SiteType.ALDEHYDE)
             )
         )
@@ -414,7 +392,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Selective reduction of aldehydes even in the presence of esters, amides, acids, and alkenes.",
                 reagentKeyHint = "nabh4",
-                mutationSpec = MutationSpec.ReduceCarbonylToAlcohol,
                 competesWith = setOf(SiteType.KETONE, SiteType.ACID_CHLORIDE)
             ),
             CandidateReaction(
@@ -426,7 +403,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Strong hydride reducing agent — will also reduce esters, acids, amides, and nitriles elsewhere.",
                 reagentKeyHint = "lialh4",
-                mutationSpec = MutationSpec.ReduceCarbonylToAlcohol,
                 competesWith = setOf(SiteType.ESTER, SiteType.CARBOXYLIC_ACID, SiteType.AMIDE, SiteType.NITRILE, SiteType.KETONE, SiteType.EPOXIDE, SiteType.NITRO)
             ),
             CandidateReaction(
@@ -438,7 +414,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Pinnick oxidation cleanly converts aldehydes to carboxylic acids with high functional-group tolerance.",
                 reagentKeyHint = "jones",
-                mutationSpec = MutationSpec.OxidizePrimaryAlcoholToAcid,
                 competesWith = setOf(SiteType.PRIMARY_ALCOHOL, SiteType.SECONDARY_ALCOHOL, SiteType.THIOL)
             ),
             CandidateReaction(
@@ -450,7 +425,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Adds a carbon nucleophile to the aldehyde carbonyl to build a secondary alcohol.",
                 reagentKeyHint = "grignard",
-                mutationSpec = MutationSpec.GrignardOnCarbonyl,
                 competesWith = setOf(SiteType.KETONE, SiteType.ESTER, SiteType.ACID_CHLORIDE, SiteType.CARBOXYLIC_ACID, SiteType.PRIMARY_ALCOHOL, SiteType.SECONDARY_ALCOHOL, SiteType.PHENOL, SiteType.PRIMARY_AMINE, SiteType.ANILINE)
             ),
             CandidateReaction(
@@ -462,7 +436,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Transforms the aldehyde directly into a terminal C=C alkene.",
                 reagentKeyHint = "wittig",
-                mutationSpec = MutationSpec.ReplaceCarbonylWithAlkene,
                 competesWith = setOf(SiteType.KETONE)
             )
         )
@@ -477,7 +450,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Cleaves the ester completely down to the corresponding primary alcohol.",
                 reagentKeyHint = "lialh4",
-                mutationSpec = MutationSpec.ReduceEsterOrAcidToAlcohol,
                 competesWith = setOf(SiteType.KETONE, SiteType.ALDEHYDE, SiteType.CARBOXYLIC_ACID, SiteType.AMIDE, SiteType.NITRILE, SiteType.EPOXIDE, SiteType.NITRO)
             ),
             CandidateReaction(
@@ -489,7 +461,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Bulky electrophilic hydride stops at the tetrahedral hemiacetal intermediate at −78 °C to give the aldehyde.",
                 reagentKeyHint = "dibal-h",
-                mutationSpec = MutationSpec.ChangeBondOrder(SynthesisBondOrder.DOUBLE),
                 competesWith = setOf(SiteType.NITRILE, SiteType.ALDEHYDE, SiteType.KETONE)
             ),
             CandidateReaction(
@@ -501,7 +472,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Irreversible alkaline cleavage of the ester followed by acid workup yields the free acid.",
                 reagentKeyHint = "naoh",
-                mutationSpec = MutationSpec.HydrolyzeToCarboxylicAcid,
                 competesWith = setOf(SiteType.ACID_CHLORIDE, SiteType.AMIDE, SiteType.EPOXIDE)
             )
         )
@@ -516,7 +486,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "BH₃·THF reduces acids chemoselectively over esters; LiAlH₄ reduces nearly all carbonyl groups.",
                 reagentKeyHint = "lialh4",
-                mutationSpec = MutationSpec.ReduceEsterOrAcidToAlcohol,
                 competesWith = setOf(SiteType.ESTER, SiteType.KETONE, SiteType.ALDEHYDE, SiteType.AMIDE, SiteType.NITRILE, SiteType.NITRO)
             ),
             CandidateReaction(
@@ -528,7 +497,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Activates the acid to a highly electrophilic acyl chloride for acylation or Friedel-Crafts chemistry.",
                 reagentKeyHint = "socl2",
-                mutationSpec = MutationSpec.ConvertAcidToChloride,
                 competesWith = setOf(SiteType.PRIMARY_ALCOHOL, SiteType.SECONDARY_ALCOHOL, SiteType.TERTIARY_ALCOHOL)
             ),
             CandidateReaction(
@@ -540,7 +508,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Acid-catalyzed equilibrium condensation with methanol.",
                 reagentKeyHint = "h2so4",
-                mutationSpec = MutationSpec.EsterifyCarboxylicAcid,
                 competesWith = setOf(SiteType.ALKENE, SiteType.EPOXIDE, SiteType.TERTIARY_ALCOHOL)
             ),
             CandidateReaction(
@@ -552,7 +519,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Mild carbodiimide-mediated peptide/amide bond formation without harsh acid chloride conditions.",
                 reagentKeyHint = "dcc",
-                mutationSpec = MutationSpec.ConvertAcidToAmide,
                 competesWith = setOf(SiteType.PRIMARY_AMINE, SiteType.SECONDARY_AMINE, SiteType.ANILINE)
             )
         )
@@ -567,7 +533,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Fast nucleophilic acyl substitution with amine and base scavenger.",
                 reagentKeyHint = "et3n",
-                mutationSpec = MutationSpec.ConvertAcidToAmide,
                 competesWith = setOf(SiteType.PRIMARY_ALCOHOL, SiteType.PHENOL)
             ),
             CandidateReaction(
@@ -579,7 +544,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Irreversible ester formation via acyl chloride.",
                 reagentKeyHint = "pyridine",
-                mutationSpec = MutationSpec.EsterifyCarboxylicAcid,
                 competesWith = setOf(SiteType.PRIMARY_AMINE, SiteType.ANILINE, SiteType.PHENOL)
             ),
             CandidateReaction(
@@ -590,8 +554,7 @@ object SiteReactivityEngine {
                 productName = "Carboxylic Acid (R–COOH)",
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Clean hydrolysis to the free carboxylic acid.",
-                reagentKeyHint = null,
-                mutationSpec = MutationSpec.HydrolyzeToCarboxylicAcid
+                reagentKeyHint = null
             )
         )
 
@@ -605,7 +568,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Deoxygenates the amide carbonyl cleanly to the corresponding amine.",
                 reagentKeyHint = "lialh4",
-                mutationSpec = MutationSpec.ReduceAmideToAmine,
                 competesWith = setOf(SiteType.ESTER, SiteType.CARBOXYLIC_ACID, SiteType.KETONE, SiteType.ALDEHYDE, SiteType.NITRILE, SiteType.NITRO)
             ),
             CandidateReaction(
@@ -617,7 +579,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Requires vigorous heating because amides are strongly resonance-stabilized.",
                 reagentKeyHint = "hcl",
-                mutationSpec = MutationSpec.HydrolyzeToCarboxylicAcid,
                 competesWith = setOf(SiteType.ESTER, SiteType.NITRILE, SiteType.EPOXIDE, SiteType.ALKENE)
             )
         )
@@ -632,7 +593,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Concerted Prilezhaev syn-epoxidation preserving alkene stereochemistry.",
                 reagentKeyHint = "mcpba",
-                mutationSpec = MutationSpec.EpoxidizeAlkene,
                 competesWith = setOf(SiteType.KETONE, SiteType.ALDEHYDE, SiteType.THIOL)
             ),
             CandidateReaction(
@@ -644,7 +604,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Syn addition of H₂ across the double bond.",
                 reagentKeyHint = "pd-c",
-                mutationSpec = MutationSpec.ChangeBondOrder(SynthesisBondOrder.SINGLE),
                 competesWith = setOf(SiteType.ALKYNE, SiteType.NITRO, SiteType.ACID_CHLORIDE)
             ),
             CandidateReaction(
@@ -656,7 +615,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Proceeds via a cyclic bromonium ion giving strict anti-dibromination.",
                 reagentKeyHint = "br2",
-                mutationSpec = MutationSpec.AddAcrossMultipleBond("Br", "Br"),
                 competesWith = setOf(SiteType.ALKYNE, SiteType.PHENOL, SiteType.ANILINE)
             ),
             CandidateReaction(
@@ -668,7 +626,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Installs –OH at the less hindered alkene carbon with syn stereoselectivity.",
                 reagentKeyHint = "bh3",
-                mutationSpec = MutationSpec.AddAcrossMultipleBond("H", "OH"),
                 competesWith = setOf(SiteType.CARBOXYLIC_ACID, SiteType.ALDEHYDE, SiteType.KETONE)
             )
         )
@@ -683,7 +640,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Poisoned Pd/CaCO₃ catalyst stops cleanly at the cis (Z) alkene.",
                 reagentKeyHint = "lindlar",
-                mutationSpec = MutationSpec.ChangeBondOrder(SynthesisBondOrder.DOUBLE),
                 competesWith = setOf(SiteType.NITRO)
             ),
             CandidateReaction(
@@ -695,7 +651,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Single-electron transfer reduction delivers the trans (E) alkene selectively.",
                 reagentKeyHint = "na_nh3",
-                mutationSpec = MutationSpec.ChangeBondOrder(SynthesisBondOrder.DOUBLE),
                 competesWith = setOf(SiteType.KETONE, SiteType.ALDEHYDE, SiteType.ESTER, SiteType.NITRO, SiteType.ALKYL_HALIDE)
             ),
             CandidateReaction(
@@ -707,7 +662,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Complete reduction of triple bond to alkane.",
                 reagentKeyHint = "pd-c",
-                mutationSpec = MutationSpec.ChangeBondOrder(SynthesisBondOrder.SINGLE),
                 competesWith = setOf(SiteType.ALKENE, SiteType.NITRO)
             )
         )
@@ -722,7 +676,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Replaces halide with –OH; 3° substrates undergo E2 elimination instead.",
                 reagentKeyHint = "naoh",
-                mutationSpec = MutationSpec.SwapTerminalAtom("O", setOf("F", "Cl", "Br", "I")),
                 competesWith = setOf(SiteType.ESTER, SiteType.ACID_CHLORIDE)
             ),
             CandidateReaction(
@@ -734,7 +687,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Sₙ2 homologation extending the carbon chain by one carbon.",
                 reagentKeyHint = "kcn",
-                mutationSpec = MutationSpec.AttachSubstituent("CN"),
                 competesWith = setOf(SiteType.ACID_CHLORIDE, SiteType.EPOXIDE)
             ),
             CandidateReaction(
@@ -746,7 +698,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Clean Sₙ2 precursor to primary amines (Staudinger/reduction) or click chemistry.",
                 reagentKeyHint = "nan3",
-                mutationSpec = MutationSpec.SwapTerminalAtom("N", setOf("F", "Cl", "Br", "I")),
                 competesWith = setOf(SiteType.ACID_CHLORIDE)
             ),
             CandidateReaction(
@@ -758,7 +709,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Bulky strong base favors the less hindered (Hofmann) alkene.",
                 reagentKeyHint = "tbuok",
-                mutationSpec = MutationSpec.NoOp,
                 competesWith = setOf(SiteType.ESTER, SiteType.ACID_CHLORIDE)
             )
         )
@@ -772,8 +722,7 @@ object SiteReactivityEngine {
                 productName = "Biaryl / Coupled Arene (Ar–R)",
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Broadly functional-group-tolerant Pd-catalyzed C(sp²)–C(sp²) bond formation.",
-                reagentKeyHint = "pd_pph3",
-                mutationSpec = MutationSpec.CrossCoupleAryl
+                reagentKeyHint = "pd_pph3"
             ),
             CandidateReaction(
                 id = "arx_grignard",
@@ -784,7 +733,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Converts Ar–Br/I into a nucleophilic organomagnesium reagent; incompatible with protic/carbonyl groups.",
                 reagentKeyHint = "grignard",
-                mutationSpec = MutationSpec.NoOp,
                 competesWith = setOf(SiteType.ALDEHYDE, SiteType.KETONE, SiteType.ESTER, SiteType.CARBOXYLIC_ACID, SiteType.PRIMARY_ALCOHOL, SiteType.SECONDARY_ALCOHOL, SiteType.PHENOL, SiteType.NITRO)
             ),
             CandidateReaction(
@@ -795,8 +743,7 @@ object SiteReactivityEngine {
                 productName = "Aryl Amine (Ar–NHR')",
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Catalytic C–N coupling of aryl halides with amines.",
-                reagentKeyHint = "pd_pph3",
-                mutationSpec = MutationSpec.SwapTerminalAtom("N", setOf("Cl", "Br", "I"))
+                reagentKeyHint = "pd_pph3"
             )
         )
 
@@ -810,7 +757,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Clean, high-yielding reduction of nitroarenes to anilines.",
                 reagentKeyHint = "pd-c",
-                mutationSpec = MutationSpec.ReduceNitroToAmine,
                 competesWith = setOf(SiteType.ALKENE, SiteType.ALKYNE, SiteType.ARYL_HALIDE)
             ),
             CandidateReaction(
@@ -821,8 +767,7 @@ object SiteReactivityEngine {
                 productName = "Aniline (Ar–NH₂)",
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Reduces –NO₂ selectively while tolerating aryl halides, alkenes, esters, and ketones.",
-                reagentKeyHint = "sncl2",
-                mutationSpec = MutationSpec.ReduceNitroToAmine
+                reagentKeyHint = "sncl2"
             )
         )
 
@@ -836,7 +781,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Complete reduction of C≡N triple bond to the primary amine.",
                 reagentKeyHint = "lialh4",
-                mutationSpec = MutationSpec.ReduceNitrileToAmine,
                 competesWith = setOf(SiteType.ESTER, SiteType.CARBOXYLIC_ACID, SiteType.KETONE, SiteType.ALDEHYDE, SiteType.AMIDE)
             ),
             CandidateReaction(
@@ -848,7 +792,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Converts the nitrile carbon into a carboxylic acid via the amide intermediate.",
                 reagentKeyHint = "hcl",
-                mutationSpec = MutationSpec.HydrolyzeToCarboxylicAcid,
                 competesWith = setOf(SiteType.ESTER, SiteType.AMIDE)
             )
         )
@@ -863,7 +806,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Protects the amine and attenuates strong ring activation so subsequent EAS gives clean mono-substitution.",
                 reagentKeyHint = "ac2o",
-                mutationSpec = MutationSpec.AcylateHeteroatom,
                 competesWith = setOf(SiteType.PHENOL, SiteType.PRIMARY_ALCOHOL, SiteType.SECONDARY_ALCOHOL)
             ),
             CandidateReaction(
@@ -874,8 +816,7 @@ object SiteReactivityEngine {
                 productName = "Arenediazonium Salt (Ar–N₂⁺)",
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Versatile intermediate convertible to Ar–Cl, Ar–Br, Ar–CN, Ar–OH, or Ar–I via Sandmeyer chemistry.",
-                reagentKeyHint = "nano2",
-                mutationSpec = MutationSpec.NoOp
+                reagentKeyHint = "nano2"
             )
         )
 
@@ -889,7 +830,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Protects the nucleophilic amine as a neutral amide.",
                 reagentKeyHint = "ac2o",
-                mutationSpec = MutationSpec.AcylateHeteroatom,
                 competesWith = setOf(SiteType.PHENOL, SiteType.PRIMARY_ALCOHOL)
             ),
             CandidateReaction(
@@ -901,7 +841,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Mild, chemoselective reductive amination avoiding over-alkylation.",
                 reagentKeyHint = "stab",
-                mutationSpec = MutationSpec.MethylateHeteroatom,
                 competesWith = setOf(SiteType.ALDEHYDE, SiteType.KETONE)
             )
         )
@@ -916,7 +855,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Cleaves C–O ether bonds (aryl ethers selectively yield phenol + alkyl halide).",
                 reagentKeyHint = "hbr",
-                mutationSpec = MutationSpec.NoOp,
                 competesWith = setOf(SiteType.ESTER, SiteType.AMIDE, SiteType.ALKENE)
             )
         )
@@ -931,7 +869,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Relieves 3-membered ring strain with strict anti stereoselectivity.",
                 reagentKeyHint = "grignard",
-                mutationSpec = MutationSpec.NoOp,
                 competesWith = setOf(SiteType.ALKYL_HALIDE, SiteType.ACID_CHLORIDE)
             )
         )
@@ -945,8 +882,7 @@ object SiteReactivityEngine {
                 productName = "Sulfide (R–S–CH₃)",
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Thiolates are highly nucleophilic soft bases that alkylate cleanly even with weak bases.",
-                reagentKeyHint = "k2co3",
-                mutationSpec = MutationSpec.MethylateHeteroatom
+                reagentKeyHint = "k2co3"
             )
         )
 
@@ -964,7 +900,6 @@ object SiteReactivityEngine {
                     category = SiteReactionCategory.INSTALL,
                     explanation = "Generates nitronium ion (NO₂⁺) for electrophilic aromatic substitution.",
                     reagentKeyHint = "hno3",
-                    mutationSpec = MutationSpec.AttachSubstituent("NO2"),
                     competesWith = if (hasPhenolOrAniline) emptySet() else setOf(SiteType.ALKENE, SiteType.THIOL),
                     isEasSubstitution = true
                 ),
@@ -977,7 +912,6 @@ object SiteReactivityEngine {
                     category = SiteReactionCategory.INSTALL,
                     explanation = if (hasPhenolOrAniline) "Strongly activated phenols/anilines react readily with Br₂ without needing FeBr₃." else "FeBr₃ polarizes Br₂ to generate the electrophilic brominating species.",
                     reagentKeyHint = "br2",
-                    mutationSpec = MutationSpec.AttachSubstituent("Br"),
                     competesWith = setOf(SiteType.ALKENE, SiteType.ALKYNE),
                     isEasSubstitution = true
                 ),
@@ -990,7 +924,6 @@ object SiteReactivityEngine {
                     category = SiteReactionCategory.INSTALL,
                     explanation = "Electrophilic aromatic chlorination using FeCl₃ Lewis acid catalyst.",
                     reagentKeyHint = "cl2",
-                    mutationSpec = MutationSpec.AttachSubstituent("Cl"),
                     competesWith = setOf(SiteType.ALKENE, SiteType.ALKYNE),
                     isEasSubstitution = true
                 ),
@@ -1003,7 +936,6 @@ object SiteReactivityEngine {
                     category = SiteReactionCategory.INSTALL,
                     explanation = "Forms an acylium ion (CH₃CO⁺) to install an acetyl group cleanly without polyalkylation.",
                     reagentKeyHint = "alcl3",
-                    mutationSpec = MutationSpec.AttachSubstituent("COCH3"),
                     isFriedelCrafts = true,
                     isEasSubstitution = true
                 ),
@@ -1016,7 +948,6 @@ object SiteReactivityEngine {
                     category = SiteReactionCategory.INSTALL,
                     explanation = "Reversible electrophilic sulfonation — often used as a removable blocking group.",
                     reagentKeyHint = "h2so4",
-                    mutationSpec = MutationSpec.AttachSubstituent("SO3H"),
                     competesWith = setOf(SiteType.ALKENE, SiteType.PRIMARY_ALCOHOL, SiteType.SECONDARY_ALCOHOL),
                     isEasSubstitution = true
                 ),
@@ -1029,7 +960,6 @@ object SiteReactivityEngine {
                     category = SiteReactionCategory.INSTALL,
                     explanation = if (isActivatedRing) "Vilsmeier–Haack cleanly formylates electron-rich aromatic rings." else "Gattermann–Koch formylates benzene/alkylbenzenes under high pressure.",
                     reagentKeyHint = "alcl3",
-                    mutationSpec = MutationSpec.AttachSubstituent("CHO"),
                     isFriedelCrafts = !isActivatedRing,
                     isEasSubstitution = true
                 )
@@ -1045,8 +975,7 @@ object SiteReactivityEngine {
                 productName = "Benzylic Bromide (Ar–C(Br)–)",
                 category = SiteReactionCategory.INSTALL,
                 explanation = "Free-radical substitution selectively targets the resonance-stabilized benzylic C–H bond.",
-                reagentKeyHint = "nbs",
-                mutationSpec = MutationSpec.AttachSubstituent("Br")
+                reagentKeyHint = "nbs"
             ),
             CandidateReaction(
                 id = "benzylic_kmno4",
@@ -1057,7 +986,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.TRANSFORM,
                 explanation = "Oxidizes any benzylic carbon bearing at least one C–H bond all the way to a benzoic acid.",
                 reagentKeyHint = "kmno4",
-                mutationSpec = MutationSpec.OxidizeBenzylicToAcid,
                 competesWith = setOf(SiteType.PRIMARY_ALCOHOL, SiteType.SECONDARY_ALCOHOL, SiteType.ALDEHYDE, SiteType.ALKENE, SiteType.PHENOL, SiteType.ANILINE)
             )
         )
@@ -1071,8 +999,7 @@ object SiteReactivityEngine {
                 productName = "Allylic Bromide",
                 category = SiteReactionCategory.INSTALL,
                 explanation = "Maintains low Br₂ concentration to favor radical allylic substitution over electrophilic addition to C=C.",
-                reagentKeyHint = "nbs",
-                mutationSpec = MutationSpec.AttachSubstituent("Br")
+                reagentKeyHint = "nbs"
             )
         )
 
@@ -1086,7 +1013,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.INSTALL,
                 explanation = if (site.siteType == SiteType.ACTIVE_METHYLENE) "Doubly stabilized active methylene deprotonates with mild base for clean alkylation." else "LDA forms the kinetic enolate irreversibly for clean α-alkylation.",
                 reagentKeyHint = "lda",
-                mutationSpec = MutationSpec.AttachSubstituent("CH3"),
                 competesWith = setOf(SiteType.PRIMARY_ALCOHOL, SiteType.SECONDARY_ALCOHOL, SiteType.PHENOL, SiteType.CARBOXYLIC_ACID)
             ),
             CandidateReaction(
@@ -1098,7 +1024,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.INSTALL,
                 explanation = "Acid-catalyzed enolization prevents polybromination and installs one –Br atom at the α-carbon.",
                 reagentKeyHint = "br2",
-                mutationSpec = MutationSpec.AttachSubstituent("Br"),
                 competesWith = setOf(SiteType.ALKENE, SiteType.PHENOL, SiteType.ANILINE)
             ),
             CandidateReaction(
@@ -1110,7 +1035,6 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.INSTALL,
                 explanation = "Classic C–C bond-forming reaction adding the α-enolate onto an aldehyde electrophile.",
                 reagentKeyHint = "lda",
-                mutationSpec = MutationSpec.AttachSubstituent("CHO"),
                 competesWith = setOf(SiteType.PRIMARY_ALCOHOL, SiteType.PHENOL, SiteType.CARBOXYLIC_ACID)
             )
         )
@@ -1125,8 +1049,43 @@ object SiteReactivityEngine {
                 category = SiteReactionCategory.INSTALL,
                 explanation = "Endothermic H-abstraction transition state follows Hammond's postulate, giving strong selectivity for 3° (or 2° over 1°) C–H bonds.",
                 reagentKeyHint = "br2",
-                mutationSpec = MutationSpec.AttachSubstituent("Br"),
                 competesWith = setOf(SiteType.BENZYLIC_CH, SiteType.ALLYLIC_CH, SiteType.ALKENE, SiteType.PHENOL)
+            )
+        )
+
+        SiteType.MICHAEL_BETA_CARBON -> listOf(
+            CandidateReaction(
+                id = "michael_gilman",
+                title = "1,4-Conjugate Addition (Gilman Cuprate)",
+                reagentLabel = "1) R₂CuLi  2) H₃O⁺",
+                conditions = "Dry Et₂O / THF, −78 °C → 0 °C",
+                productName = "β-Substituted Carbonyl",
+                category = SiteReactionCategory.INSTALL,
+                explanation = "Soft organocuprate nucleophiles selectively undergo 1,4-conjugate (Michael) addition at the electrophilic β-carbon rather than 1,2-attack on the carbonyl.",
+                reagentKeyHint = "cuprate",
+                competesWith = setOf(SiteType.ACID_CHLORIDE, SiteType.EPOXIDE, SiteType.ALKYL_HALIDE)
+            ),
+            CandidateReaction(
+                id = "michael_donor",
+                title = "Michael Addition (Soft Enolate Donor)",
+                reagentLabel = "Diethyl Malonate / NaOEt",
+                conditions = "EtOH, rt → 50 °C",
+                productName = "1,5-Dicarbonyl Adduct",
+                category = SiteReactionCategory.INSTALL,
+                explanation = "Stabilized enolate donors add reversibly to the β-carbon of α,β-unsaturated carbonyls/nitriles to form a new C–C bond.",
+                reagentKeyHint = "naoet",
+                competesWith = setOf(SiteType.ALDEHYDE, SiteType.ACID_CHLORIDE)
+            ),
+            CandidateReaction(
+                id = "michael_thiol",
+                title = "Thia-Michael Addition",
+                reagentLabel = "R–SH / Et₃N (cat.)",
+                conditions = "DCM or EtOH, rt",
+                productName = "β-Thioether Carbonyl",
+                category = SiteReactionCategory.INSTALL,
+                explanation = "Soft thiol/thiolate nucleophiles rapidly undergo chemoselective 1,4-addition under mild basic or neutral conditions.",
+                reagentKeyHint = "et3n",
+                competesWith = setOf(SiteType.EPOXIDE, SiteType.ALKYL_HALIDE)
             )
         )
     }

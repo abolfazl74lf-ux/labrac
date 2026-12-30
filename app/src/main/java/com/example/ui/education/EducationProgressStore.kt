@@ -10,7 +10,8 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
- * Atomic local JSON persistence for watched lesson progress and imported offline course packs.
+ * Atomic local JSON persistence for watched lesson progress, subtitle language preference,
+ * and imported offline course packs.
  */
 class EducationProgressStore(context: Context) {
 
@@ -18,7 +19,8 @@ class EducationProgressStore(context: Context) {
         val watchedLessonIds: List<String> = emptyList(),
         // Legacy field kept readable so previous installs don't lose completion records
         val watchedVideoIds: List<String> = emptyList(),
-        val installedPacks: List<InstalledCoursePack> = emptyList()
+        val installedPacks: List<InstalledCoursePack> = emptyList(),
+        val preferredSubtitleLang: String? = null
     )
 
     private val appContext = context.applicationContext
@@ -41,9 +43,11 @@ class EducationProgressStore(context: Context) {
                         File(pack.directoryPath).exists()
                 }
                 .associateBy { it.courseId }
+            val normalizedLang = normalizeSubtitleLang(payload.preferredSubtitleLang)
             EducationProgressState(
                 watchedLessonIds = (payload.watchedLessonIds + payload.watchedVideoIds).toSet(),
-                installedPacks = validPacks
+                installedPacks = validPacks,
+                preferredSubtitleLang = normalizedLang
             )
         }.getOrDefault(EducationProgressState())
     }
@@ -53,7 +57,8 @@ class EducationProgressStore(context: Context) {
             val payload = ProgressPayload(
                 watchedLessonIds = newState.watchedLessonIds.sorted(),
                 watchedVideoIds = emptyList(),
-                installedPacks = newState.installedPacks.values.sortedBy { it.courseId }
+                installedPacks = newState.installedPacks.values.sortedBy { it.courseId },
+                preferredSubtitleLang = normalizeSubtitleLang(newState.preferredSubtitleLang)
             )
             storageFile.parentFile?.mkdirs()
             tempFile.writeText(gson.toJson(payload), Charsets.UTF_8)
@@ -87,6 +92,15 @@ class EducationProgressStore(context: Context) {
         persist(updated)
     }
 
+    suspend fun setPreferredSubtitleLang(lang: String) {
+        val normalized = normalizeSubtitleLang(lang)
+        val current = _state.value
+        if (current.preferredSubtitleLang == normalized) return
+        val updated = current.copy(preferredSubtitleLang = normalized)
+        _state.value = updated
+        persist(updated)
+    }
+
     suspend fun saveInstalledPack(pack: InstalledCoursePack) {
         val current = _state.value
         val updated = current.copy(
@@ -106,6 +120,12 @@ class EducationProgressStore(context: Context) {
         )
         _state.value = updated
         persist(updated)
+    }
+
+    private fun normalizeSubtitleLang(lang: String?): String = when (lang?.lowercase()) {
+        EducationProgressState.SUBTITLE_LANG_FA -> EducationProgressState.SUBTITLE_LANG_FA
+        EducationProgressState.SUBTITLE_LANG_OFF -> EducationProgressState.SUBTITLE_LANG_OFF
+        else -> EducationProgressState.SUBTITLE_LANG_EN
     }
 
     companion object {

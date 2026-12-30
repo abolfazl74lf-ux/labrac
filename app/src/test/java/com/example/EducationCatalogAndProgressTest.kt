@@ -42,7 +42,14 @@ class EducationCatalogAndProgressTest {
         assertEquals(expectedIds, courses.map { it.id })
         courses.forEach { course ->
             assertTrue("Course ${course.id} must have a blank placeholder downloadPageUrl", course.downloadPageUrl.isBlank())
-            assertEquals("Persian Audio • EN Subtitles", course.languageBadge)
+            if (course.id == "excel_fundamentals") {
+                assertTrue(course.isSilentVideo)
+                assertFalse(course.isComingSoon)
+                assertEquals(9, course.expectedLessonCount)
+                assertEquals("Silent Video • CC EN & فارسی", course.languageBadge)
+            } else {
+                assertEquals("Persian Audio • EN Subtitles", course.languageBadge)
+            }
             assertTrue("Course ${course.id} title should not be blank", course.title.isNotBlank())
             assertTrue("Course ${course.id} subtitle should not be blank", course.subtitle.isNotBlank())
             assertNotNull(EducationCatalog.findCourseById(course.id))
@@ -135,10 +142,12 @@ class EducationCatalogAndProgressTest {
 
         store.saveInstalledPack(pack)
         store.markWatched("excel_fundamentals_lesson_1")
+        store.setPreferredSubtitleLang("fa")
 
         val reloaded = EducationProgressStore(context)
         assertTrue(reloaded.state.value.installedPacks.containsKey("excel_fundamentals"))
         assertTrue("excel_fundamentals_lesson_1" in reloaded.state.value.watchedLessonIds)
+        assertEquals("fa", reloaded.state.value.preferredSubtitleLang)
 
         reloaded.removeInstalledPack("excel_fundamentals")
         assertFalse(reloaded.state.value.installedPacks.containsKey("excel_fundamentals"))

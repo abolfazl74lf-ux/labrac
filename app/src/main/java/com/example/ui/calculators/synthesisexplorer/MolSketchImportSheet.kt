@@ -68,7 +68,7 @@ private data class ArchivePreviewItem(
 @Composable
 fun MolSketchImportSheet(
     onDismiss: () -> Unit,
-    onSelectMolecule: (SynthesisMolecule) -> Unit,
+    onSelectMolecule: (SynthesisMolecule, String) -> Unit,
     onDrawInMolSketch: () -> Unit
 ) {
     val context = LocalContext.current
@@ -80,9 +80,17 @@ fun MolSketchImportSheet(
                 val mol = MolSketchGraphAdapter.fromSavedProject(project)
                 if (mol.atoms.isEmpty()) null else ArchivePreviewItem(
                     id = project.id,
-                    name = project.name.ifBlank { "Untitled Structure" },
+                    name = SynthesisTitleFormatter.cleanTitle(
+                        project.name,
+                        fallback = "Untitled Structure"
+                    ),
                     formula = MolecularFormulaFormatter.format(mol),
-                    molecule = mol
+                    molecule = mol.copy(
+                        title = SynthesisTitleFormatter.cleanTitle(
+                            project.name,
+                            fallback = "Untitled Structure"
+                        )
+                    )
                 )
             }.getOrNull()
         }
@@ -208,7 +216,7 @@ fun MolSketchImportSheet(
                         SampleMolecules.all.forEach { sample ->
                             Surface(
                                 onClick = {
-                                    onSelectMolecule(sample.molecule)
+                                    onSelectMolecule(sample.molecule, "Sample Molecule")
                                     onDismiss()
                                 },
                                 shape = RoundedCornerShape(12.dp),
@@ -317,7 +325,7 @@ fun MolSketchImportSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                onSelectMolecule(item.molecule)
+                                onSelectMolecule(item.molecule, "MolSketch Archive")
                                 onDismiss()
                             }
                             .testTag("archive_item_${item.id}")

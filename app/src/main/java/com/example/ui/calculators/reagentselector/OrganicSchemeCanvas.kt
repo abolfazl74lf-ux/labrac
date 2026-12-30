@@ -67,6 +67,7 @@ private data class ChemPalette(
     val halogen: Color,
     val sulfur: Color,
     val metal: Color,
+    val accent: Color,
     val subtleText: Color,
     val pillBg: Color
 )
@@ -77,7 +78,8 @@ private fun rememberChemPalette(): ChemPalette {
     val onSurface = MaterialTheme.colorScheme.onSurface
     val onSurfaceVariant = MaterialTheme.colorScheme.onSurfaceVariant
     val surfaceContainerHighest = MaterialTheme.colorScheme.surfaceContainerHighest
-    return remember(isDark, onSurface, onSurfaceVariant, surfaceContainerHighest) {
+    val primary = MaterialTheme.colorScheme.primary
+    return remember(isDark, onSurface, onSurfaceVariant, surfaceContainerHighest, primary) {
         if (isDark) {
             ChemPalette(
                 carbon = onSurface.copy(alpha = 0.90f),
@@ -86,6 +88,7 @@ private fun rememberChemPalette(): ChemPalette {
                 halogen = Color(0xFF4DD0A7),
                 sulfur = Color(0xFFF6C15A),
                 metal = Color(0xFFC4B5FD),
+                accent = primary,
                 subtleText = onSurfaceVariant,
                 pillBg = surfaceContainerHighest
             )
@@ -97,6 +100,7 @@ private fun rememberChemPalette(): ChemPalette {
                 halogen = Color(0xFF00695C),
                 sulfur = Color(0xFFB45309),
                 metal = Color(0xFF6D28D9),
+                accent = primary,
                 subtleText = onSurfaceVariant,
                 pillBg = surfaceContainerHighest
             )
@@ -114,7 +118,7 @@ internal data class AtomNode(
     val role: AtomRole = AtomRole.CARBON
 )
 
-internal enum class AtomRole { CARBON, OXYGEN, NITROGEN, HALOGEN, SULFUR, METAL, NEUTRAL_LABEL }
+internal enum class AtomRole { CARBON, OXYGEN, NITROGEN, HALOGEN, SULFUR, METAL, ACCENT, NEUTRAL_LABEL }
 
 internal data class BondEdge(
     val from: String,
@@ -123,9 +127,18 @@ internal data class BondEdge(
     val role: AtomRole = AtomRole.CARBON
 )
 
+internal data class HexagonSpec(
+    val centerX: Float,
+    val centerY: Float,
+    val radius: Float = 0.95f,
+    val startAngleDeg: Float = -90f,
+    val doubleEdgeIndices: Set<Int> = setOf(0, 2, 4)
+)
+
 internal data class MotifGraph(
     val atoms: List<AtomNode>,
-    val bonds: List<BondEdge>
+    val bonds: List<BondEdge>,
+    val hexagons: List<HexagonSpec> = emptyList()
 )
 
 /**
@@ -477,20 +490,26 @@ fun MotifCanvas(
             drawGenericSubstrateBox(motif.label, textMeasurer, labelStyle, palette)
             return@Canvas
         }
-        if (graph == null || graph.atoms.isEmpty()) return@Canvas
+        if (graph == null || (graph.atoms.isEmpty() && graph.hexagons.isEmpty())) return@Canvas
 
-        // Compute normalized bounds with extra padding for atom labels
+        // Compute normalized bounds with extra padding for atom labels & ring hexagons
         var minX = Float.POSITIVE_INFINITY
         var maxX = Float.NEGATIVE_INFINITY
         var minY = Float.POSITIVE_INFINITY
         var maxY = Float.NEGATIVE_INFINITY
         for (a in graph.atoms) {
-            val padX = if (a.label != null) 0.42f else 0.08f
-            val padY = if (a.label != null) 0.35f else 0.08f
+            val padX = if (a.label != null) 0.34f + a.label.length * 0.08f else 0.08f
+            val padY = if (a.label != null) 0.36f else 0.08f
             minX = min(minX, a.x - padX)
             maxX = maxOf(maxX, a.x + padX)
             minY = min(minY, a.y - padY)
             maxY = maxOf(maxY, a.y + padY)
+        }
+        for (h in graph.hexagons) {
+            minX = min(minX, h.centerX - h.radius - 0.10f)
+            maxX = maxOf(maxX, h.centerX + h.radius + 0.10f)
+            minY = min(minY, h.centerY - h.radius - 0.10f)
+            maxY = maxOf(maxY, h.centerY + h.radius + 0.10f)
         }
 
         val spanX = (maxX - minX).coerceAtLeast(1.2f)
@@ -503,10 +522,12 @@ fun MotifCanvas(
         val cx = (minX + maxX) / 2f
         val cy = (minY + maxY) / 2f
 
-        fun toScreen(node: AtomNode): Offset = Offset(
-            x = size.width / 2f + (node.x - cx) * scale,
-            y = size.height / 2f + (node.y - cy) * scale
+        fun toScreenXY(x: Float, y: Float): Offset = Offset(
+            x = size.width / 2f + (x - cx) * scale,
+            y = size.height / 2f + (y - cy) * scale
         )
+
+        fun toScreen(node: AtomNode): Offset = toScreenXY(node.x, node.y)
 
         val atomMap = graph.atoms.associateBy { it.id }
         val strokeW = (if (large) 2.2.dp else 1.75.dp).toPx()
@@ -523,6 +544,18 @@ fun MotifCanvas(
                 node.id to (layout to toScreen(node))
             }
         }.toMap()
+
+        // Draw aromatic/alicyclic hexagons with inward-interpolated double bonds
+        for (hex in graph.hexagons) {
+            drawAromaticHexagon(
+                center = toScreenXY(hex.centerX, hex.centerY),
+                radius = hex.radius * scale,
+                startAngleDeg = hex.startAngleDeg,
+                doubleEdgeIndices = hex.doubleEdgeIndices,
+                color = palette.carbon,
+                strokeW = strokeW
+            )
+        }
 
         // Draw bonds trimmed against any atom label box
         for (bond in graph.bonds) {
@@ -597,6 +630,7 @@ private fun roleColor(role: AtomRole, palette: ChemPalette): Color = when (role)
     AtomRole.HALOGEN -> palette.halogen
     AtomRole.SULFUR -> palette.sulfur
     AtomRole.METAL -> palette.metal
+    AtomRole.ACCENT -> palette.accent
     AtomRole.NEUTRAL_LABEL -> palette.carbon
 }
 
@@ -702,38 +736,119 @@ private fun DrawScope.drawChemBond(
 private const val C30 = 0.8660254f // cos(30°)
 private const val S30 = 0.5f       // sin(30°)
 
-private fun hexagonAtoms(
-    prefix: String,
-    cx: Float = 0f,
-    cy: Float = 0f,
-    r: Float = 1f
-): List<AtomNode> = (0 until 6).map { i ->
-    val angle = (-90.0 + i * 60.0) * PI / 180.0
-    AtomNode(
-        id = "$prefix$i",
-        x = cx + r * cos(angle).toFloat(),
-        y = cy + r * sin(angle).toFloat()
-    )
-}
-
-private fun benzeneBonds(prefix: String, aromatic: Boolean = true): List<BondEdge> =
-    (0 until 6).map { i ->
-        val next = (i + 1) % 6
-        val order = if (aromatic && (i == 0 || i == 2 || i == 4)) BondOrder.DOUBLE_RIGHT else BondOrder.SINGLE
-        BondEdge("$prefix$i", "$prefix$next", order)
+private fun DrawScope.drawAromaticHexagon(
+    center: Offset,
+    radius: Float,
+    startAngleDeg: Float = 0f,
+    doubleEdgeIndices: Set<Int> = setOf(0, 2, 4),
+    color: Color,
+    strokeW: Float
+) {
+    val outer = Array(6) { i ->
+        val rad = (startAngleDeg + i * 60.0) * PI / 180.0
+        Offset(
+            x = center.x + radius * cos(rad).toFloat(),
+            y = center.y + radius * sin(rad).toFloat()
+        )
     }
+    val innerR = radius * 0.78f
+    val inner = Array(6) { i ->
+        val rad = (startAngleDeg + i * 60.0) * PI / 180.0
+        Offset(
+            x = center.x + innerR * cos(rad).toFloat(),
+            y = center.y + innerR * sin(rad).toFloat()
+        )
+    }
+    for (i in 0 until 6) {
+        val next = (i + 1) % 6
+        drawLine(color, outer[i], outer[next], strokeW, StrokeCap.Round)
+        if (i in doubleEdgeIndices) {
+            val a = inner[i]
+            val b = inner[next]
+            val dx = b.x - a.x
+            val dy = b.y - a.y
+            val inset = 0.08f
+            drawLine(
+                color = color,
+                start = Offset(a.x + dx * inset, a.y + dy * inset),
+                end = Offset(b.x - dx * inset, b.y - dy * inset),
+                strokeWidth = strokeW * 0.90f,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
 
 private fun areneWithSubstituent(
     label: String,
-    role: AtomRole
-): MotifGraph {
-    val ring = hexagonAtoms("r")
-    val bonds = benzeneBonds("r", aromatic = true).toMutableList()
-    // Substituent attached at top vertex (r0: 0, -1) going straight up
-    val sub = AtomNode("sub", 0f, -2.0f, label = label, role = role)
-    bonds += BondEdge("r0", "sub", BondOrder.SINGLE, role = role)
-    return MotifGraph(ring + sub, bonds)
-}
+    role: AtomRole,
+    bondLength: Float = 0.98f
+): MotifGraph = MotifGraph(
+    atoms = listOf(
+        AtomNode("r0", 0f, -0.95f),
+        AtomNode("sub", 0f, -0.95f - bondLength, label = label, role = role)
+    ),
+    bonds = listOf(
+        BondEdge("r0", "sub", BondOrder.SINGLE, role = role)
+    ),
+    hexagons = listOf(
+        HexagonSpec(centerX = 0f, centerY = 0f, radius = 0.95f, startAngleDeg = -90f, doubleEdgeIndices = setOf(0, 2, 4))
+    )
+)
+
+private fun flatAreneWithSubstituent(
+    label: String,
+    role: AtomRole,
+    bondLength: Float = 0.95f
+): MotifGraph = MotifGraph(
+    atoms = listOf(
+        AtomNode("r0", 0f, 0f),
+        AtomNode("sub", bondLength, 0f, label = label, role = role)
+    ),
+    bonds = listOf(
+        BondEdge("r0", "sub", BondOrder.SINGLE, role = role)
+    ),
+    hexagons = listOf(
+        HexagonSpec(centerX = -0.95f, centerY = 0f, radius = 0.95f, startAngleDeg = 0f, doubleEdgeIndices = setOf(0, 2, 4))
+    )
+)
+
+private fun buildGemDihalide(halogen: String): MotifGraph = MotifGraph(
+    atoms = listOf(
+        AtomNode("r1", -C30, 0.55f, "R", AtomRole.NEUTRAL_LABEL),
+        AtomNode("c", 0f, 0.05f),
+        AtomNode("r2", C30, 0.55f, "R'", AtomRole.NEUTRAL_LABEL),
+        AtomNode("x1", -0.58f, -0.82f, halogen, AtomRole.HALOGEN),
+        AtomNode("x2", 0.58f, -0.82f, halogen, AtomRole.HALOGEN)
+    ),
+    bonds = listOf(
+        BondEdge("r1", "c"),
+        BondEdge("r2", "c"),
+        BondEdge("c", "x1", role = AtomRole.HALOGEN),
+        BondEdge("c", "x2", role = AtomRole.HALOGEN)
+    )
+)
+
+private fun buildOzonideMotif(): MotifGraph = MotifGraph(
+    atoms = listOf(
+        AtomNode("oTop", 0f, -0.82f, "O", AtomRole.OXYGEN),
+        AtomNode("c1", -0.78f, -0.15f),
+        AtomNode("c2", 0.78f, -0.15f),
+        AtomNode("r1", -1.62f, -0.55f, "R", AtomRole.NEUTRAL_LABEL),
+        AtomNode("r2", 1.62f, -0.55f, "R'", AtomRole.NEUTRAL_LABEL),
+        AtomNode("o1", -0.46f, 0.76f, "O", AtomRole.OXYGEN),
+        AtomNode("o2", 0.46f, 0.76f, "O", AtomRole.OXYGEN)
+    ),
+    bonds = listOf(
+        BondEdge("oTop", "c1", role = AtomRole.OXYGEN),
+        BondEdge("oTop", "c2", role = AtomRole.OXYGEN),
+        BondEdge("c1", "o1", role = AtomRole.OXYGEN),
+        BondEdge("c2", "o2", role = AtomRole.OXYGEN),
+        BondEdge("o1", "o2", role = AtomRole.OXYGEN),
+        BondEdge("c1", "r1"),
+        BondEdge("c2", "r2")
+    )
+)
 
 internal fun buildMotifGraph(motif: FunctionalGroupMotif): MotifGraph? = when (motif) {
     // --- Hydrocarbons & pi-Systems ---
@@ -872,23 +987,39 @@ internal fun buildMotifGraph(motif: FunctionalGroupMotif): MotifGraph? = when (m
         )
     )
 
-    FunctionalGroupMotif.CYCLOHEXANE -> MotifGraph(
-        atoms = hexagonAtoms("r"),
-        bonds = benzeneBonds("r", aromatic = false)
+    FunctionalGroupMotif.SUBSTITUTED_CYCLOPROPANE -> MotifGraph(
+        atoms = listOf(
+            AtomNode("c1", 0f, -0.7f),
+            AtomNode("c2", -0.7f, 0.5f),
+            AtomNode("c3", 0.7f, 0.5f),
+            AtomNode("r1", -1.55f, 0.9f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("r2", 1.55f, 0.9f, "R'", AtomRole.NEUTRAL_LABEL)
+        ),
+        bonds = listOf(
+            BondEdge("c1", "c2"),
+            BondEdge("c2", "c3"),
+            BondEdge("c3", "c1"),
+            BondEdge("c2", "r1"),
+            BondEdge("c3", "r2")
+        )
     )
 
-    FunctionalGroupMotif.CYCLOHEXADIENE -> {
-        val ring = hexagonAtoms("r")
-        val bonds = listOf(
-            BondEdge("r0", "r1"),
-            BondEdge("r1", "r2", BondOrder.DOUBLE_RIGHT),
-            BondEdge("r2", "r3"),
-            BondEdge("r3", "r4"),
-            BondEdge("r4", "r5", BondOrder.DOUBLE_RIGHT),
-            BondEdge("r5", "r0")
+    FunctionalGroupMotif.CYCLOHEXANE -> MotifGraph(
+        atoms = emptyList(),
+        bonds = emptyList(),
+        hexagons = listOf(
+            HexagonSpec(centerX = 0f, centerY = 0f, radius = 0.95f, startAngleDeg = -90f, doubleEdgeIndices = emptySet())
         )
-        MotifGraph(ring, bonds)
-    }
+    )
+
+    FunctionalGroupMotif.CYCLOHEXADIENE,
+    FunctionalGroupMotif.CYCLOHEXADIENE_1_4 -> MotifGraph(
+        atoms = emptyList(),
+        bonds = emptyList(),
+        hexagons = listOf(
+            HexagonSpec(centerX = 0f, centerY = 0f, radius = 0.95f, startAngleDeg = -90f, doubleEdgeIndices = setOf(1, 4))
+        )
+    )
 
     // --- Oxygen Functional Groups ---
     FunctionalGroupMotif.PRIMARY_ALCOHOL -> MotifGraph(
@@ -935,6 +1066,19 @@ internal fun buildMotifGraph(motif: FunctionalGroupMotif): MotifGraph? = when (m
         )
     )
 
+    FunctionalGroupMotif.ALKOXIDE_SALT -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r", -1.55f, 0.28f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("c", -0.72f, -0.22f),
+            AtomNode("o", 0.30f, 0.28f, "O⁻", AtomRole.OXYGEN),
+            AtomNode("na", 1.18f, 0.28f, "Na⁺", AtomRole.METAL)
+        ),
+        bonds = listOf(
+            BondEdge("r", "c"),
+            BondEdge("c", "o", role = AtomRole.OXYGEN)
+        )
+    )
+
     FunctionalGroupMotif.ALDEHYDE -> MotifGraph(
         atoms = listOf(
             AtomNode("r", -C30, 0.6f, "R", AtomRole.NEUTRAL_LABEL),
@@ -946,6 +1090,28 @@ internal fun buildMotifGraph(motif: FunctionalGroupMotif): MotifGraph? = when (m
             BondEdge("r", "c"),
             BondEdge("c", "h"),
             BondEdge("c", "o", BondOrder.DOUBLE_CENTER, role = AtomRole.OXYGEN)
+        )
+    )
+
+    FunctionalGroupMotif.DUAL_ALDEHYDE -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r1", -2.35f, 0.38f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("c1", -1.62f, -0.06f),
+            AtomNode("o1", -1.62f, -0.96f, "O", AtomRole.OXYGEN),
+            AtomNode("h1", -0.90f, 0.38f, "H", AtomRole.NEUTRAL_LABEL),
+            AtomNode("plus", 0f, -0.06f, "+", AtomRole.NEUTRAL_LABEL),
+            AtomNode("h2", 0.90f, 0.38f, "H", AtomRole.NEUTRAL_LABEL),
+            AtomNode("c2", 1.62f, -0.06f),
+            AtomNode("o2", 1.62f, -0.96f, "O", AtomRole.OXYGEN),
+            AtomNode("r2", 2.35f, 0.38f, "R'", AtomRole.NEUTRAL_LABEL)
+        ),
+        bonds = listOf(
+            BondEdge("r1", "c1"),
+            BondEdge("c1", "h1"),
+            BondEdge("c1", "o1", BondOrder.DOUBLE_CENTER, AtomRole.OXYGEN),
+            BondEdge("h2", "c2"),
+            BondEdge("c2", "r2"),
+            BondEdge("c2", "o2", BondOrder.DOUBLE_CENTER, AtomRole.OXYGEN)
         )
     )
 
@@ -963,12 +1129,62 @@ internal fun buildMotifGraph(motif: FunctionalGroupMotif): MotifGraph? = when (m
         )
     )
 
+    FunctionalGroupMotif.METHYL_KETONE -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r1", -0.92f, 0.58f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("c", 0f, 0.08f),
+            AtomNode("o", 0f, -0.96f, "O", AtomRole.OXYGEN),
+            AtomNode("me", 0.96f, 0.58f, "CH₃", AtomRole.NEUTRAL_LABEL)
+        ),
+        bonds = listOf(
+            BondEdge("r1", "c"),
+            BondEdge("c", "me"),
+            BondEdge("c", "o", BondOrder.DOUBLE_CENTER, role = AtomRole.OXYGEN)
+        )
+    )
+
+    FunctionalGroupMotif.BETA_SUBSTITUTED_KETONE -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r", -2.20f, 0.32f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("cBeta", -1.35f, -0.18f),
+            AtomNode("rNew", -1.35f, -1.20f, "R''", AtomRole.ACCENT),
+            AtomNode("cAlpha", -0.50f, 0.32f),
+            AtomNode("cCarb", 0.35f, -0.18f),
+            AtomNode("o", 0.35f, -1.20f, "O", AtomRole.OXYGEN),
+            AtomNode("rPrime", 1.22f, 0.32f, "R'", AtomRole.NEUTRAL_LABEL)
+        ),
+        bonds = listOf(
+            BondEdge("r", "cBeta"),
+            BondEdge("cBeta", "rNew", role = AtomRole.ACCENT),
+            BondEdge("cBeta", "cAlpha"),
+            BondEdge("cAlpha", "cCarb"),
+            BondEdge("cCarb", "o", BondOrder.DOUBLE_CENTER, role = AtomRole.OXYGEN),
+            BondEdge("cCarb", "rPrime")
+        )
+    )
+
     FunctionalGroupMotif.CARBOXYLIC_ACID -> MotifGraph(
         atoms = listOf(
             AtomNode("r", -C30, 0.6f, "R", AtomRole.NEUTRAL_LABEL),
             AtomNode("c", 0f, 0.1f),
             AtomNode("o", 0f, -0.95f, "O", AtomRole.OXYGEN),
             AtomNode("oh", C30, 0.6f, "OH", AtomRole.OXYGEN)
+        ),
+        bonds = listOf(
+            BondEdge("r", "c"),
+            BondEdge("c", "oh", role = AtomRole.OXYGEN),
+            BondEdge("c", "o", BondOrder.DOUBLE_CENTER, role = AtomRole.OXYGEN)
+        )
+    )
+
+    FunctionalGroupMotif.HALOFORM_PRODUCT -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r", -2.18f, 0.45f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("c", -1.38f, 0f),
+            AtomNode("o", -1.38f, -0.96f, "O", AtomRole.OXYGEN),
+            AtomNode("oh", -0.55f, 0.45f, "OH", AtomRole.OXYGEN),
+            AtomNode("plus", 0.35f, 0f, "+", AtomRole.NEUTRAL_LABEL),
+            AtomNode("chi3", 1.42f, 0f, "CHI₃↓", AtomRole.HALOGEN)
         ),
         bonds = listOf(
             BondEdge("r", "c"),
@@ -1034,6 +1250,20 @@ internal fun buildMotifGraph(motif: FunctionalGroupMotif): MotifGraph? = when (m
         bonds = listOf(
             BondEdge("r1", "o", role = AtomRole.OXYGEN),
             BondEdge("o", "r2", role = AtomRole.OXYGEN)
+        )
+    )
+
+    is FunctionalGroupMotif.ETHER_CLEAVAGE_PRODUCT -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r1", -1.85f, 0f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("x", -0.88f, 0f, motif.halogen, AtomRole.HALOGEN),
+            AtomNode("plus", 0f, 0f, "+", AtomRole.NEUTRAL_LABEL),
+            AtomNode("r2", 0.88f, 0f, "R'", AtomRole.NEUTRAL_LABEL),
+            AtomNode("oh", 1.88f, 0f, "OH", AtomRole.OXYGEN)
+        ),
+        bonds = listOf(
+            BondEdge("r1", "x", role = AtomRole.HALOGEN),
+            BondEdge("r2", "oh", role = AtomRole.OXYGEN)
         )
     )
 
@@ -1121,6 +1351,18 @@ internal fun buildMotifGraph(motif: FunctionalGroupMotif): MotifGraph? = when (m
         )
     )
 
+    is FunctionalGroupMotif.SULFONATE_ESTER -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r", -C30 * 1.4f, 0.35f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("c1", -0.35f, -0.15f),
+            AtomNode("lg", 0.72f, 0.35f, motif.label, AtomRole.SULFUR)
+        ),
+        bonds = listOf(
+            BondEdge("r", "c1"),
+            BondEdge("c1", "lg", role = AtomRole.SULFUR)
+        )
+    )
+
     FunctionalGroupMotif.SILYL_ETHER -> MotifGraph(
         atoms = listOf(
             AtomNode("r", -C30 * 1.4f, 0.35f, "R", AtomRole.NEUTRAL_LABEL),
@@ -1133,22 +1375,8 @@ internal fun buildMotifGraph(motif: FunctionalGroupMotif): MotifGraph? = when (m
         )
     )
 
-    FunctionalGroupMotif.OZONIDE -> MotifGraph(
-        atoms = listOf(
-            AtomNode("oTop", 0f, -0.82f, "O", AtomRole.OXYGEN),
-            AtomNode("c1", -0.78f, -0.15f),
-            AtomNode("c2", 0.78f, -0.15f),
-            AtomNode("o1", -0.46f, 0.76f, "O", AtomRole.OXYGEN),
-            AtomNode("o2", 0.46f, 0.76f, "O", AtomRole.OXYGEN)
-        ),
-        bonds = listOf(
-            BondEdge("oTop", "c1", role = AtomRole.OXYGEN),
-            BondEdge("oTop", "c2", role = AtomRole.OXYGEN),
-            BondEdge("c1", "o1", role = AtomRole.OXYGEN),
-            BondEdge("c2", "o2", role = AtomRole.OXYGEN),
-            BondEdge("o1", "o2", role = AtomRole.OXYGEN)
-        )
-    )
+    FunctionalGroupMotif.OZONIDE,
+    FunctionalGroupMotif.SECONDARY_OZONIDE -> buildOzonideMotif()
 
     FunctionalGroupMotif.ENOLATE -> MotifGraph(
         atoms = listOf(
@@ -1186,6 +1414,20 @@ internal fun buildMotifGraph(motif: FunctionalGroupMotif): MotifGraph? = when (m
         bonds = listOf(
             BondEdge("r1", "n", role = AtomRole.NITROGEN),
             BondEdge("n", "r2", role = AtomRole.NITROGEN)
+        )
+    )
+
+    FunctionalGroupMotif.BRANCHED_SECONDARY_AMINE -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r1", -C30 * 1.05f, 0.58f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("c", 0f, 0.05f),
+            AtomNode("r2", C30 * 1.05f, 0.58f, "R'", AtomRole.NEUTRAL_LABEL),
+            AtomNode("nhr", 0f, -1.00f, "NHR''", AtomRole.NITROGEN)
+        ),
+        bonds = listOf(
+            BondEdge("r1", "c"),
+            BondEdge("r2", "c"),
+            BondEdge("c", "nhr", role = AtomRole.NITROGEN)
         )
     )
 
@@ -1357,21 +1599,50 @@ internal fun buildMotifGraph(motif: FunctionalGroupMotif): MotifGraph? = when (m
         )
     )
 
-    FunctionalGroupMotif.GEM_DIHALIDE -> MotifGraph(
+    is FunctionalGroupMotif.PRIMARY_ALKYL_HALIDE -> MotifGraph(
         atoms = listOf(
-            AtomNode("r1", -C30, 0.55f, "R", AtomRole.NEUTRAL_LABEL),
-            AtomNode("c", 0f, 0.05f),
-            AtomNode("r2", C30, 0.55f, "R'", AtomRole.NEUTRAL_LABEL),
-            AtomNode("x1", -0.58f, -0.82f, "X", AtomRole.HALOGEN),
-            AtomNode("x2", 0.58f, -0.82f, "X", AtomRole.HALOGEN)
+            AtomNode("r", -C30 * 1.4f, 0.35f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("c", -0.3f, -0.15f),
+            AtomNode("x", 0.68f, 0.35f, motif.halogen, AtomRole.HALOGEN)
+        ),
+        bonds = listOf(
+            BondEdge("r", "c"),
+            BondEdge("c", "x", role = AtomRole.HALOGEN)
+        )
+    )
+
+    is FunctionalGroupMotif.SECONDARY_ALKYL_HALIDE -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r1", -C30, 0.62f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("c", 0f, 0.12f),
+            AtomNode("r2", C30, 0.62f, "R'", AtomRole.NEUTRAL_LABEL),
+            AtomNode("x", 0f, -0.88f, motif.halogen, AtomRole.HALOGEN)
         ),
         bonds = listOf(
             BondEdge("r1", "c"),
             BondEdge("r2", "c"),
-            BondEdge("c", "x1", role = AtomRole.HALOGEN),
-            BondEdge("c", "x2", role = AtomRole.HALOGEN)
+            BondEdge("c", "x", role = AtomRole.HALOGEN)
         )
     )
+
+    is FunctionalGroupMotif.TERTIARY_ALKYL_HALIDE -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r1", -C30, 0.52f, "R", AtomRole.NEUTRAL_LABEL),
+            AtomNode("c", 0f, 0.02f),
+            AtomNode("r2", C30, 0.52f, "R'", AtomRole.NEUTRAL_LABEL),
+            AtomNode("r3", 0f, 1.02f, "R\"", AtomRole.NEUTRAL_LABEL),
+            AtomNode("x", 0f, -0.95f, motif.halogen, AtomRole.HALOGEN)
+        ),
+        bonds = listOf(
+            BondEdge("r1", "c"),
+            BondEdge("r2", "c"),
+            BondEdge("r3", "c"),
+            BondEdge("c", "x", role = AtomRole.HALOGEN)
+        )
+    )
+
+    FunctionalGroupMotif.GEM_DIHALIDE -> buildGemDihalide("Cl")
+    is FunctionalGroupMotif.GEM_DIHALIDE_PARAM -> buildGemDihalide(motif.halogen)
 
     FunctionalGroupMotif.VIC_DIHALIDE -> MotifGraph(
         atoms = listOf(
@@ -1435,40 +1706,68 @@ internal fun buildMotifGraph(motif: FunctionalGroupMotif): MotifGraph? = when (m
 
     // --- Aromatics ---
     FunctionalGroupMotif.BENZENE -> MotifGraph(
-        atoms = hexagonAtoms("r"),
-        bonds = benzeneBonds("r", aromatic = true)
+        atoms = emptyList(),
+        bonds = emptyList(),
+        hexagons = listOf(
+            HexagonSpec(centerX = 0f, centerY = 0f, radius = 0.95f, startAngleDeg = -90f, doubleEdgeIndices = setOf(0, 2, 4))
+        )
     )
 
     FunctionalGroupMotif.ALKYLARENE -> areneWithSubstituent("R", AtomRole.NEUTRAL_LABEL)
+    FunctionalGroupMotif.TOLUENE -> flatAreneWithSubstituent("CH₃", AtomRole.NEUTRAL_LABEL, bondLength = 0.95f)
+    FunctionalGroupMotif.ETHYL_BENZENE -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r0", 0f, 0f),
+            AtomNode("ch2", 0.88f, 0f),
+            AtomNode("ch3", 1.38f, -0.78f, "CH₃", AtomRole.NEUTRAL_LABEL)
+        ),
+        bonds = listOf(
+            BondEdge("r0", "ch2"),
+            BondEdge("ch2", "ch3")
+        ),
+        hexagons = listOf(
+            HexagonSpec(centerX = -0.95f, centerY = 0f, radius = 0.95f, startAngleDeg = 0f, doubleEdgeIndices = setOf(0, 2, 4))
+        )
+    )
     FunctionalGroupMotif.NITROARENE -> areneWithSubstituent("NO₂", AtomRole.NITROGEN)
     FunctionalGroupMotif.ARYL_HALIDE -> areneWithSubstituent("X", AtomRole.HALOGEN)
     FunctionalGroupMotif.PHENOL -> areneWithSubstituent("OH", AtomRole.OXYGEN)
     FunctionalGroupMotif.ANILINE -> areneWithSubstituent("NH₂", AtomRole.NITROGEN)
     FunctionalGroupMotif.BENZOIC_ACID -> areneWithSubstituent("CO₂H", AtomRole.OXYGEN)
     FunctionalGroupMotif.ARYL_SULFONIC_ACID -> areneWithSubstituent("SO₃H", AtomRole.SULFUR)
-    FunctionalGroupMotif.DIAZONIUM -> areneWithSubstituent("N₂⁺", AtomRole.NITROGEN)
+    FunctionalGroupMotif.DIAZONIUM -> flatAreneWithSubstituent("N₂⁺ Cl⁻", AtomRole.NITROGEN, bondLength = 1.55f)
 
-    FunctionalGroupMotif.ACYL_ARENE -> {
-        val ring = hexagonAtoms("r")
-        val bonds = benzeneBonds("r", aromatic = true).toMutableList()
-        val c = AtomNode("ac", 0f, -1.9f)
-        val o = AtomNode("o", -C30, -2.42f, "O", AtomRole.OXYGEN)
-        val me = AtomNode("r2", C30, -2.42f, "R", AtomRole.NEUTRAL_LABEL)
-        bonds += BondEdge("r0", "ac")
-        bonds += BondEdge("ac", "o", BondOrder.DOUBLE_CENTER, AtomRole.OXYGEN)
-        bonds += BondEdge("ac", "r2")
-        MotifGraph(ring + listOf(c, o, me), bonds)
-    }
+    FunctionalGroupMotif.ACYL_ARENE -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r0", 0f, 0f),
+            AtomNode("ac", 0.95f, 0f),
+            AtomNode("o", 0.95f, -0.98f, "O", AtomRole.OXYGEN),
+            AtomNode("me", 0.95f + C30 * 0.95f, S30 * 0.95f, "CH₃", AtomRole.NEUTRAL_LABEL)
+        ),
+        bonds = listOf(
+            BondEdge("r0", "ac"),
+            BondEdge("ac", "o", BondOrder.DOUBLE_CENTER, AtomRole.OXYGEN),
+            BondEdge("ac", "me")
+        ),
+        hexagons = listOf(
+            HexagonSpec(centerX = -0.95f, centerY = 0f, radius = 0.95f, startAngleDeg = 0f, doubleEdgeIndices = setOf(0, 2, 4))
+        )
+    )
 
-    FunctionalGroupMotif.BENZYL_HALIDE -> {
-        val ring = hexagonAtoms("r")
-        val bonds = benzeneBonds("r", aromatic = true).toMutableList()
-        val c = AtomNode("ch2", 0f, -1.9f)
-        val br = AtomNode("br", C30, -2.42f, "Br", AtomRole.HALOGEN)
-        bonds += BondEdge("r0", "ch2")
-        bonds += BondEdge("ch2", "br", role = AtomRole.HALOGEN)
-        MotifGraph(ring + listOf(c, br), bonds)
-    }
+    FunctionalGroupMotif.BENZYL_HALIDE -> MotifGraph(
+        atoms = listOf(
+            AtomNode("r0", 0f, -0.95f),
+            AtomNode("ch2", 0f, -1.85f),
+            AtomNode("br", C30, -2.36f, "Br", AtomRole.HALOGEN)
+        ),
+        bonds = listOf(
+            BondEdge("r0", "ch2"),
+            BondEdge("ch2", "br", role = AtomRole.HALOGEN)
+        ),
+        hexagons = listOf(
+            HexagonSpec(centerX = 0f, centerY = 0f, radius = 0.95f, startAngleDeg = -90f, doubleEdgeIndices = setOf(0, 2, 4))
+        )
+    )
 
     is FunctionalGroupMotif.GENERIC_SUBSTRATE -> null
 }

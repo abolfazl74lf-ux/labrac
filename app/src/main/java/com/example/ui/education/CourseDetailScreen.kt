@@ -25,12 +25,12 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -41,13 +41,18 @@ import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.VideoLibrary
+import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
@@ -63,6 +68,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -82,11 +88,12 @@ import com.example.ui.components.ToolScienceSheet
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.ui.theme.LocalLabThemeExtras
 import com.example.ui.theme.labSurfaceTexture
+import kotlinx.coroutines.launch
 
 /**
  * Level 2 — Dedicated detail screen for a single LabRAC Education course,
- * providing course pack download, `.zip`/`.labrac` offline import, English subtitle detection,
- * and numbered playable lesson rows.
+ * supporting external pCloud pack download, secure encrypted `.zip` import with auto-delete prompt,
+ * bilingual English/فارسی subtitle badges, overflow data removal, and Media3 video playback.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -98,6 +105,7 @@ fun CourseDetailScreen(
     BackHandler { onBack() }
 
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val course = remember(courseId) { viewModel.getCourse(courseId) }
     val progressState by viewModel.progressState.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
@@ -105,13 +113,17 @@ fun CourseDetailScreen(
 
     var showComingSoonDialog by remember { mutableStateOf(false) }
     var showRemovePackDialog by remember { mutableStateOf(false) }
+    var showOverflowMenu by remember { mutableStateOf(false) }
     var showAudioGuideSheet by remember { mutableStateOf(false) }
     var showScienceSheet by remember { mutableStateOf(false) }
     var activeLesson by remember { mutableStateOf<LessonItem?>(null) }
 
+    var pendingDeletePrompt by remember { mutableStateOf<CoursePackImportState.Success?>(null) }
+
     val installedPack = course?.let { progressState.installedPacks[it.id] }
     val lessons = installedPack?.lessons ?: course?.lessons.orEmpty()
-    val isImportingThisCourse = (importState as? CoursePackImportState.Importing)?.courseId == courseId
+    val importingState = (importState as? CoursePackImportState.Importing)?.takeIf { it.courseId == courseId }
+    val isImportingThisCourse = importingState != null
 
     val importPackLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -124,14 +136,7 @@ fun CourseDetailScreen(
     LaunchedEffect(importState, courseId) {
         when (val state = importState) {
             is CoursePackImportState.Success -> if (state.courseId == courseId) {
-                val subNote = if (state.subtitleCount > 0) {
-                    " with ${state.subtitleCount} English subtitle ${if (state.subtitleCount == 1) "file" else "files"}"
-                } else {
-                    ""
-                }
-                snackbarHostState.showSnackbar(
-                    "Imported ${state.lessonCount} ${if (state.lessonCount == 1) "lesson" else "lessons"}$subNote."
-                )
+                pendingDeletePrompt = state
                 viewModel.clearImportState()
             }
             is CoursePackImportState.Error -> if (state.courseId == courseId) {
@@ -198,6 +203,44 @@ fun CourseDetailScreen(
                                 imageVector = Icons.Outlined.ErrorOutline,
                                 contentDescription = "About this Course"
                             )
+                        }
+                        if (installedPack != null) {
+                            Box {
+                                IconButton(
+                                    onClick = { showOverflowMenu = true },
+                                    modifier = Modifier.testTag("course_detail_more_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.MoreVert,
+                                        contentDescription = "Course options"
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showOverflowMenu,
+                                    onDismissRequest = { showOverflowMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = "Remove Course Data",
+                                                color = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        leadingIcon = {
+                                            Icon(
+                                                imageVector = Icons.Outlined.DeleteOutline,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.error
+                                            )
+                                        },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            showRemovePackDialog = true
+                                        },
+                                        modifier = Modifier.testTag("course_remove_data_menu_item")
+                                    )
+                                }
+                            }
                         }
                     }
                 },
@@ -304,56 +347,87 @@ fun CourseDetailScreen(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    CourseMetaPill(
-                                        label = "Persian Audio",
-                                        icon = Icons.Outlined.Language,
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
-                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    CourseMetaPill(
-                                        label = "CC English Subtitles",
-                                        icon = Icons.Outlined.ClosedCaption,
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
-                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    val statusLabel = when {
+                                    if (course.isSilentVideo) {
+                                        CourseMetaPill(
+                                            label = "Silent Video",
+                                            icon = Icons.Outlined.VolumeOff,
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        CourseMetaPill(
+                                            label = "CC English & فارسی",
+                                            icon = Icons.Outlined.ClosedCaption,
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    } else {
+                                        CourseMetaPill(
+                                            label = "Persian Audio",
+                                            icon = Icons.Outlined.Language,
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        CourseMetaPill(
+                                            label = "CC English Subtitles",
+                                            icon = Icons.Outlined.ClosedCaption,
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f),
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    when {
                                         installedPack != null -> {
                                             val count = installedPack.lessons.size
-                                            "Installed • $count ${if (count == 1) "Video" else "Videos"}"
+                                            CourseMetaPill(
+                                                label = "$count ${if (count == 1) "Lesson" else "Lessons"} • Imported",
+                                                icon = Icons.Filled.CheckCircle,
+                                                containerColor = successBg,
+                                                contentColor = successFg,
+                                                bold = true
+                                            )
                                         }
-                                        course.downloadPageUrl.isBlank() -> "Coming Soon"
-                                        else -> "Not Installed"
+                                        course.isComingSoon -> {
+                                            CourseMetaPill(
+                                                label = "Coming Soon",
+                                                icon = null,
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                bold = true
+                                            )
+                                        }
+                                        course.expectedLessonCount > 0 -> {
+                                            CourseMetaPill(
+                                                label = "${course.expectedLessonCount} Lessons • Not Imported",
+                                                icon = null,
+                                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                bold = true
+                                            )
+                                        }
                                     }
-                                    val statusBg = when {
-                                        installedPack != null -> successBg
-                                        course.downloadPageUrl.isBlank() -> MaterialTheme.colorScheme.primaryContainer
-                                        else -> MaterialTheme.colorScheme.surfaceVariant
-                                    }
-                                    val statusFg = when {
-                                        installedPack != null -> successFg
-                                        course.downloadPageUrl.isBlank() -> MaterialTheme.colorScheme.onPrimaryContainer
-                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    }
-                                    CourseMetaPill(
-                                        label = statusLabel,
-                                        icon = null,
-                                        containerColor = statusBg,
-                                        contentColor = statusFg,
-                                        bold = true
-                                    )
                                 }
 
-                                // Action Buttons
+                                // Clean non-truncating action buttons
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Button(
                                         onClick = {
-                                            if (course.downloadPageUrl.isBlank()) {
-                                                showComingSoonDialog = true
-                                            } else {
-                                                openExternalCourseUrl(context, course.downloadPageUrl)
+                                            when {
+                                                isSafeHttpUrl(course.downloadPageUrl) -> {
+                                                    openExternalCourseUrl(context, course.downloadPageUrl)
+                                                }
+                                                !course.isComingSoon -> {
+                                                    scope.launch {
+                                                        snackbarHostState.showSnackbar(
+                                                            "Download link not configured yet — tap Import Pack if you already have the ZIP."
+                                                        )
+                                                    }
+                                                }
+                                                else -> {
+                                                    showComingSoonDialog = true
+                                                }
                                             }
                                         },
                                         modifier = Modifier
@@ -369,8 +443,9 @@ fun CourseDetailScreen(
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "Download Course Pack",
+                                            text = "Download",
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
                                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                                         )
@@ -382,16 +457,16 @@ fun CourseDetailScreen(
                                                 arrayOf(
                                                     "application/zip",
                                                     "application/x-zip-compressed",
-                                                    "application/octet-stream",
-                                                    "*/*"
+                                                    "application/octet-stream"
                                                 )
                                             )
                                         },
                                         enabled = !isImportingThisCourse,
                                         modifier = Modifier
+                                            .weight(1f)
                                             .heightIn(min = 48.dp)
                                             .testTag("course_import_pack_button"),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                                     ) {
                                         if (isImportingThisCourse) {
                                             CircularProgressIndicator(
@@ -409,6 +484,8 @@ fun CourseDetailScreen(
                                         Text(
                                             text = if (isImportingThisCourse) "Importing..." else "Import Pack",
                                             maxLines = 1,
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
                                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                                         )
                                     }
@@ -419,49 +496,23 @@ fun CourseDetailScreen(
 
                     // Lessons Section Header
                     item {
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                                .padding(horizontal = 4.dp)
                         ) {
-                            Column {
+                            Text(
+                                text = "Lessons",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            if (lessons.isNotEmpty() && installedPack != null) {
+                                val completedCount = lessons.count { it.id in progressState.watchedLessonIds }
                                 Text(
-                                    text = "Lessons",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onBackground
+                                    text = "$completedCount of ${lessons.size} completed",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                if (lessons.isNotEmpty()) {
-                                    val completedCount = lessons.count { it.id in progressState.watchedLessonIds }
-                                    Text(
-                                        text = "$completedCount of ${lessons.size} completed",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (installedPack != null) {
-                                TextButton(
-                                    onClick = { showRemovePackDialog = true },
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("course_remove_pack_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.DeleteOutline,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Remove Pack",
-                                        color = MaterialTheme.colorScheme.error,
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
-                                    )
-                                }
                             }
                         }
                     }
@@ -504,8 +555,13 @@ fun CourseDetailScreen(
                                         color = MaterialTheme.colorScheme.onSurface,
                                         textAlign = TextAlign.Center
                                     )
+                                    val subText = if (course.isSilentVideo) {
+                                        "Download the encrypted course pack ZIP and tap Import Pack to watch offline with English and فارسی subtitles."
+                                    } else {
+                                        "Download and import this course pack to watch all lessons offline with subtitles."
+                                    }
                                     Text(
-                                        text = "No lessons imported yet — Download and import this course pack to watch all lessons offline with English subtitles.",
+                                        text = subText,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         textAlign = TextAlign.Center,
@@ -525,11 +581,13 @@ fun CourseDetailScreen(
                                 Column(modifier = Modifier.fillMaxWidth()) {
                                     lessons.forEachIndexed { index, lesson ->
                                         val isWatched = lesson.id in progressState.watchedLessonIds
-                                        val hasSubtitles = !lesson.subtitleFileName.isNullOrBlank()
+                                        val hasEn = !lesson.effectiveEnSubtitle.isNullOrBlank()
+                                        val hasFa = !lesson.effectiveFaSubtitle.isNullOrBlank()
+
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(min = 64.dp)
+                                                .heightIn(min = 68.dp)
                                                 .clickable { activeLesson = lesson }
                                                 .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp)
                                                 .testTag("course_lesson_row_${lesson.id}"),
@@ -576,6 +634,15 @@ fun CourseDetailScreen(
                                                     maxLines = 2,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
+                                                if (!lesson.persianTitle.isNullOrBlank()) {
+                                                    Text(
+                                                        text = lesson.persianTitle,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
                                                 Row(
                                                     verticalAlignment = Alignment.CenterVertically,
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -589,20 +656,11 @@ fun CourseDetailScreen(
                                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
                                                     }
-                                                    if (hasSubtitles) {
-                                                        Surface(
-                                                            shape = RoundedCornerShape(4.dp),
-                                                            color = MaterialTheme.colorScheme.primaryContainer
-                                                        ) {
-                                                            Text(
-                                                                text = "CC",
-                                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                                    fontWeight = FontWeight.Bold
-                                                                ),
-                                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                            )
-                                                        }
+                                                    if (hasEn) {
+                                                        SubtitleBadgePill("CC EN")
+                                                    }
+                                                    if (hasFa) {
+                                                        SubtitleBadgePill("CC فارسی")
                                                     }
                                                 }
                                             }
@@ -647,23 +705,132 @@ fun CourseDetailScreen(
         }
     }
 
-    // Active lesson playback dialog
+    // Live Extraction Progress Dialog
+    if (importingState != null) {
+        val progressFraction = if (importingState.totalLessons > 0) {
+            (importingState.currentLesson.toFloat() / importingState.totalLessons.toFloat()).coerceIn(0f, 1f)
+        } else {
+            null
+        }
+        AlertDialog(
+            onDismissRequest = { /* Keep non-dismissable while writing files */ },
+            icon = {
+                Icon(
+                    imageVector = Icons.Outlined.FolderZip,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = {
+                Text(
+                    text = "Importing Course Pack",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = importingState.message,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (progressFraction != null) {
+                        LinearProgressIndicator(
+                            progress = { progressFraction },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    } else {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            },
+            confirmButton = {}
+        )
+    }
+
+    // Post-Import "Delete Source ZIP?" Dialog
+    val deletePrompt = pendingDeletePrompt
+    if (deletePrompt != null) {
+        AlertDialog(
+            onDismissRequest = { pendingDeletePrompt = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Filled.CheckCircle,
+                    contentDescription = null,
+                    tint = successFg
+                )
+            },
+            title = {
+                Text(
+                    text = "Import Complete (${deletePrompt.lessonCount} ${if (deletePrompt.lessonCount == 1) "Lesson" else "Lessons"})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    text = "Delete the original ZIP file to free up storage space?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingDeletePrompt = null
+                        val uriString = deletePrompt.sourceZipUri
+                        if (!uriString.isNullOrBlank()) {
+                            scope.launch {
+                                val deleted = viewModel.deleteSourceZip(Uri.parse(uriString))
+                                snackbarHostState.showSnackbar(
+                                    if (deleted) {
+                                        "Original ZIP deleted — space freed"
+                                    } else {
+                                        "Course imported! You can now safely delete the ZIP from Downloads."
+                                    }
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("import_delete_zip_button")
+                ) {
+                    Text("Delete ZIP")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingDeletePrompt = null
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                "Imported ${deletePrompt.lessonCount} lessons offline."
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("import_keep_zip_button")
+                ) {
+                    Text("Keep ZIP")
+                }
+            }
+        )
+    }
+
+    // Active Media3 Encrypted Video Player
     if (course != null && installedPack != null && activeLesson != null) {
-        val lesson = activeLesson!!
-        val videoFile = remember(installedPack.directoryPath, lesson.videoFileName) {
-            CoursePackManager.resolveLessonFile(installedPack, lesson.videoFileName)
-        }
-        val subtitleFile = remember(installedPack.directoryPath, lesson.subtitleFileName) {
-            CoursePackManager.resolveLessonFile(installedPack, lesson.subtitleFileName)
-        }
-        LessonPlaybackDialog(
+        EducationVideoPlayerScreen(
             courseTitle = course.title,
-            lesson = lesson,
-            videoFile = videoFile,
-            subtitleFile = subtitleFile,
-            isWatched = lesson.id in progressState.watchedLessonIds,
-            onMarkWatched = { viewModel.markLessonWatched(lesson.id) },
-            onToggleWatched = { viewModel.toggleLessonWatched(lesson.id) },
+            lessons = lessons,
+            activeLesson = activeLesson!!,
+            installedPack = installedPack,
+            isWatched = activeLesson!!.id in progressState.watchedLessonIds,
+            preferredSubtitleLang = progressState.preferredSubtitleLang,
+            onPreferredSubtitleLangChange = { viewModel.setPreferredSubtitleLang(it) },
+            onSelectLesson = { activeLesson = it },
+            onMarkWatched = { viewModel.markLessonWatched(it) },
+            onToggleWatched = { viewModel.toggleLessonWatched(it) },
             onDismiss = { activeLesson = null }
         )
     }
@@ -696,7 +863,7 @@ fun CourseDetailScreen(
             },
             text = {
                 Text(
-                    text = "This video pack with English subtitles is currently being prepared.",
+                    text = "This encrypted video pack with subtitles is currently being prepared.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -717,22 +884,32 @@ fun CourseDetailScreen(
     if (showRemovePackDialog && course != null) {
         AlertDialog(
             onDismissRequest = { showRemovePackDialog = false },
-            title = { Text("Remove Course Pack?") },
+            title = { Text("Remove Course Data?") },
             text = {
-                Text("This deletes the imported offline videos and subtitles for ${course.title} from this device.")
+                Text("This deletes the imported encrypted lessons and subtitles for ${course.title} from internal storage to free up space.")
             },
             confirmButton = {
                 Button(
                     onClick = {
                         showRemovePackDialog = false
                         viewModel.removeCoursePack(course.id)
-                    }
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("course_confirm_remove_button")
                 ) {
                     Text("Remove")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showRemovePackDialog = false }) {
+                TextButton(
+                    onClick = { showRemovePackDialog = false },
+                    modifier = Modifier.heightIn(min = 48.dp)
+                ) {
                     Text("Cancel")
                 }
             }
@@ -750,18 +927,37 @@ fun CourseDetailScreen(
     }
 
     if (showScienceSheet && course != null) {
+        val formatCopy = if (course.isSilentVideo) {
+            "Encrypted offline silent video lessons (.enc) decrypted purely in RAM during playback, paired with switchable English and فارسی WebVTT subtitles."
+        } else {
+            "Offline video lessons with synchronized CC subtitles (.vtt / .srt)."
+        }
         ToolScienceSheet(
             title = "About ${course.title}",
             accentColor = MaterialTheme.colorScheme.primary,
             onDismiss = { showScienceSheet = false },
             sections = listOf(
-                "Course Format" to
-                    "Offline video lessons with Persian audio and synchronized English CC subtitles (.srt / .vtt).",
+                "Course Format" to formatCopy,
                 "How to Import a Pack" to
-                    "Tap Download Course Pack once available, then tap Import Pack and select the downloaded .zip or .labrac archive. LabRAC automatically detects videos and matching English subtitle tracks.",
+                    "Tap Download to fetch the external course ZIP, then tap Import Pack and select the ZIP archive. LabRAC safely extracts lessons into private storage and offers to delete the original ZIP.",
                 "Offline Privacy" to
-                    "All imported lessons and watch progress stay locally on your device."
+                    "No unencrypted videos are written to disk. All lessons, subtitle choices, and watch progress stay strictly on your device."
             )
+        )
+    }
+}
+
+@Composable
+private fun SubtitleBadgePill(label: String) {
+    Surface(
+        shape = RoundedCornerShape(4.dp),
+        color = MaterialTheme.colorScheme.primaryContainer
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
         )
     }
 }

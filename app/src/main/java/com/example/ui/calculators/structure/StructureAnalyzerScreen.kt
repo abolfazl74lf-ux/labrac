@@ -698,12 +698,10 @@ fun StructureAnalyzerScreen(
 
     fun sendCurrentStructureToSynthesis() {
         if (currentGraph.atoms.isEmpty()) return
-        val label = if (formulaAndWeight.first.isNotBlank()) {
-            "MolSketch (${formulaAndWeight.first})"
-        } else {
-            "MolSketch Structure"
-        }
-        MolSketchHandoffBridge.publishFromMolSketch(currentGraph, title = label)
+        MolSketchHandoffBridge.publishFromMolSketch(
+            graph = currentGraph,
+            title = "Imported from MolSketch"
+        )
         if (synthesisPickerMode) {
             onBack()
         } else {

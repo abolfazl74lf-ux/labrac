@@ -1670,14 +1670,10 @@ fun LabCalculatorApp(
                 onDrawInMolSketch = {
                     navController.navigate("structure_analyzer?importMode=false&pickerMode=false&synthesisPickerMode=true")
                 },
-                onOpenInMolSketch = {
-                    navController.navigate("structure_analyzer?importMode=false&pickerMode=false&synthesisPickerMode=true")
-                },
                 onJumpToReagentsTab = {
                     val popped = navController.popBackStack("reagent_selector_screen", inclusive = false)
                     if (!popped) navController.navigate("reagent_selector_screen")
-                },
-                onOpenNotebook = { navController.navigate("notebook") }
+                }
             )
         }
 

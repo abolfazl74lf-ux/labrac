@@ -37,23 +37,43 @@ class EducationViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setPreferredSubtitleLang(lang: String) {
+        viewModelScope.launch {
+            progressStore.setPreferredSubtitleLang(lang)
+        }
+    }
+
     fun importCoursePack(courseId: String, uri: Uri) {
         if (_importState.value is CoursePackImportState.Importing) return
-        _importState.value = CoursePackImportState.Importing(courseId)
+        _importState.value = CoursePackImportState.Importing(
+            courseId = courseId,
+            message = "Inspecting course pack..."
+        )
 
         viewModelScope.launch {
-            val result = CoursePackManager.importCoursePack(
+            val result = CoursePackImporter.importCoursePack(
                 context = getApplication(),
                 courseId = courseId,
-                sourceUri = uri
+                sourceUri = uri,
+                onProgress = { current, total, msg ->
+                    _importState.value = CoursePackImportState.Importing(
+                        courseId = courseId,
+                        message = msg,
+                        currentLesson = current,
+                        totalLessons = total
+                    )
+                }
             )
             result.onSuccess { pack ->
                 progressStore.saveInstalledPack(pack)
-                val subCount = pack.lessons.count { !it.subtitleFileName.isNullOrBlank() }
+                val enCount = pack.lessons.count { !it.effectiveEnSubtitle.isNullOrBlank() }
+                val faCount = pack.lessons.count { !it.effectiveFaSubtitle.isNullOrBlank() }
                 _importState.value = CoursePackImportState.Success(
                     courseId = courseId,
                     lessonCount = pack.lessons.size,
-                    subtitleCount = subCount
+                    subtitleEnCount = enCount,
+                    subtitleFaCount = faCount,
+                    sourceZipUri = uri.toString()
                 )
             }.onFailure { err ->
                 _importState.value = CoursePackImportState.Error(
@@ -64,9 +84,12 @@ class EducationViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    suspend fun deleteSourceZip(uri: Uri): Boolean =
+        CoursePackImporter.deleteSourceZip(getApplication(), uri)
+
     fun removeCoursePack(courseId: String) {
         viewModelScope.launch {
-            CoursePackManager.deleteCoursePack(getApplication(), courseId)
+            CoursePackImporter.deleteCoursePack(getApplication(), courseId)
             progressStore.removeInstalledPack(courseId)
         }
     }

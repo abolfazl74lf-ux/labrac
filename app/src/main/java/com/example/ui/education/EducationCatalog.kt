@@ -15,10 +15,16 @@ import androidx.compose.material.icons.outlined.TravelExplore
 /**
  * Central catalog of the 10 LabRAC Education courses.
  *
- * Each course leaves `downloadPageUrl = ""` until its encrypted `.zip` / `.labrac`
- * course pack (with English `.srt` / `.vtt` subtitles) is ready to publish.
+ * Course packs are downloaded externally (e.g., from pCloud) as `.zip` archives and
+ * imported into app-private storage — no videos are bundled in the APK.
  */
 object EducationCatalog {
+
+    /**
+     * Configurable pCloud download URL for the "Excel Fundamentals for Scientists" pack.
+     * Replace with the public pCloud link when publishing.
+     */
+    const val EXCEL_PCLOUD_URL: String = ""
 
     val courses: List<EducationCourse> = listOf(
         EducationCourse(
@@ -26,15 +32,17 @@ object EducationCatalog {
             title = "Excel Fundamentals for Scientists",
             subtitle = "Spreadsheets, formulas, data organization & scientific charts",
             icon = Icons.Outlined.TableChart,
-            // TODO: Add final encrypted course pack URL later
-            downloadPageUrl = ""
+            languageBadge = "Silent Video • CC EN & فارسی",
+            downloadPageUrl = EXCEL_PCLOUD_URL,
+            isSilentVideo = true,
+            isComingSoon = false,
+            expectedLessonCount = 9
         ),
         EducationCourse(
             id = "google_search",
             title = "Advanced Google Search",
             subtitle = "Search operators, academic sources & precision filtering",
             icon = Icons.Outlined.TravelExplore,
-            // TODO: Add final encrypted course pack URL later
             downloadPageUrl = ""
         ),
         EducationCourse(
@@ -42,7 +50,6 @@ object EducationCatalog {
             title = "Scopus & Web of Science Search",
             subtitle = "Literature mining, Boolean queries & citation analysis",
             icon = Icons.Outlined.ManageSearch,
-            // TODO: Add final encrypted course pack URL later
             downloadPageUrl = ""
         ),
         EducationCourse(
@@ -50,7 +57,6 @@ object EducationCatalog {
             title = "OriginPro Fundamentals",
             subtitle = "Publication-grade plotting, data processing & curve fitting",
             icon = Icons.Outlined.Insights,
-            // TODO: Add final encrypted course pack URL later
             downloadPageUrl = ""
         ),
         EducationCourse(
@@ -58,7 +64,6 @@ object EducationCatalog {
             title = "MestReNova for NMR Analysis",
             subtitle = "¹H/¹³C NMR processing, phasing, integration & multiplet analysis",
             icon = Icons.Outlined.GraphicEq,
-            // TODO: Add final encrypted course pack URL later
             downloadPageUrl = ""
         ),
         EducationCourse(
@@ -66,7 +71,6 @@ object EducationCatalog {
             title = "Mendeley Reference Manager",
             subtitle = "Citation libraries, PDF organization & manuscript bibliographies",
             icon = Icons.Outlined.MenuBook,
-            // TODO: Add final encrypted course pack URL later
             downloadPageUrl = ""
         ),
         EducationCourse(
@@ -74,7 +78,6 @@ object EducationCatalog {
             title = "X'Pert HighScore Plus (XRD)",
             subtitle = "Phase identification, peak search & diffraction pattern matching",
             icon = Icons.Outlined.Hexagon,
-            // TODO: Add final encrypted course pack URL later
             downloadPageUrl = ""
         ),
         EducationCourse(
@@ -82,7 +85,6 @@ object EducationCatalog {
             title = "Thesis & Dissertation Writing",
             subtitle = "Structure, academic formatting, figures & defense preparation",
             icon = Icons.Outlined.EditNote,
-            // TODO: Add final encrypted course pack URL later
             downloadPageUrl = ""
         ),
         EducationCourse(
@@ -90,7 +92,6 @@ object EducationCatalog {
             title = "Laboratory Solution Preparation",
             subtitle = "Molarity, serial dilutions, stock solutions & volumetric accuracy",
             icon = Icons.Outlined.Science,
-            // TODO: Add final encrypted course pack URL later
             downloadPageUrl = ""
         ),
         EducationCourse(
@@ -98,7 +99,6 @@ object EducationCatalog {
             title = "How to Read Scientific Papers",
             subtitle = "Critical reading, methodology breakdown & literature note-taking",
             icon = Icons.Outlined.AutoStories,
-            // TODO: Add final encrypted course pack URL later
             downloadPageUrl = ""
         )
     )

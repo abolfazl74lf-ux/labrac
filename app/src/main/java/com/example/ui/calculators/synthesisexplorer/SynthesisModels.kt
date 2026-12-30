@@ -68,7 +68,8 @@ data class SynthesisMolecule(
     val bonds: List<SynthesisBond>,
     val title: String = "",
     val atomProperties: Map<Int, AtomProperties> = emptyMap(),
-    val aromaticRings: List<List<Int>> = emptyList()
+    val aromaticRings: List<List<Int>> = emptyList(),
+    val perception: PerceivedMolecule? = null
 ) {
     fun atomById(id: Int): SynthesisAtom? = atoms.firstOrNull { it.id == id }
 
@@ -119,7 +120,8 @@ enum class SiteType(val label: String, val isChPosition: Boolean = false) {
     ALLYLIC_CH("Allylic C–H", isChPosition = true),
     ALPHA_ACIDIC_CH("α-Acidic C–H", isChPosition = true),
     ACTIVE_METHYLENE("Active Methylene (-CH₂-)", isChPosition = true),
-    ALIPHATIC_CH("Aliphatic C–H", isChPosition = true)
+    ALIPHATIC_CH("Aliphatic C–H", isChPosition = true),
+    MICHAEL_BETA_CARBON("Michael β-Carbon (1,4)", isChPosition = true)
 }
 
 enum class ElectronicClass(val label: String, val isOrthoParaDirector: Boolean) {
@@ -170,37 +172,25 @@ enum class SiteReactionCategory {
     INSTALL
 }
 
-/**
- * Declarative graph edit executed cleanly by [GraphMutatorEngine].
- */
-sealed class MutationSpec {
-    data class AttachSubstituent(val key: String) : MutationSpec()
-    data class SwapTerminalAtom(val newElement: String, val oldElements: Set<String>) : MutationSpec()
-    data class ChangeBondOrder(val newOrder: SynthesisBondOrder) : MutationSpec()
-    data object OxidizePrimaryAlcoholToAcid : MutationSpec()
-    data object OxidizeBenzylicToAcid : MutationSpec()
-    data object AcylateHeteroatom : MutationSpec()
-    data object MethylateHeteroatom : MutationSpec()
-    data object TriflateHeteroatom : MutationSpec()
-    data object TosylateHeteroatom : MutationSpec()
-    data object ReduceCarbonylToAlcohol : MutationSpec()
-    data object ReduceEsterOrAcidToAlcohol : MutationSpec()
-    data object ReduceAmideToAmine : MutationSpec()
-    data object ReduceNitroToAmine : MutationSpec()
-    data object ReduceNitrileToAmine : MutationSpec()
-    data class AddAcrossMultipleBond(val element1: String, val element2: String) : MutationSpec()
-    data object EpoxidizeAlkene : MutationSpec()
-    data object DehydrateAlcoholToAlkene : MutationSpec()
-    data object ConvertCarbonylToOximeOrImine : MutationSpec()
-    data object ReplaceCarbonylWithAlkene : MutationSpec()
-    data object HydrolyzeToCarboxylicAcid : MutationSpec()
-    data object EsterifyCarboxylicAcid : MutationSpec()
-    data object ConvertAcidToChloride : MutationSpec()
-    data object ConvertAcidToAmide : MutationSpec()
-    data object CrossCoupleAryl : MutationSpec()
-    data object GrignardOnCarbonyl : MutationSpec()
-    data object NoOp : MutationSpec()
+enum class AdvisoryPanelMode {
+    OVERVIEW,
+    SITE_DETAILS
 }
+
+/**
+ * Pure read-only analysis report shell for a loaded molecule.
+ * Populated with high-accuracy electronic, regioselectivity, chemoselectivity,
+ * and protective-group insights across upcoming Steps 2–8.
+ */
+data class MolecularReactivityReport(
+    val formula: String,
+    val totalAtomCount: Int,
+    val heavyAtomCount: Int,
+    val functionalGroupCount: Int,
+    val chSiteCount: Int,
+    val aromaticRingCount: Int,
+    val sites: List<ReactiveSite>
+)
 
 data class SiteReactionOption(
     val id: String,
@@ -213,8 +203,7 @@ data class SiteReactionOption(
     val selectivityNote: String,
     val competingGroups: List<String> = emptyList(),
     val linkedReagentId: String? = null,
-    val explanation: String,
-    val mutationSpec: MutationSpec = MutationSpec.NoOp
+    val explanation: String
 )
 
 data class SiteReactivityResult(
@@ -222,3 +211,18 @@ data class SiteReactivityResult(
     val transformOptions: List<SiteReactionOption>,
     val installOptions: List<SiteReactionOption>
 )
+
+/**
+ * Strips stale parenthetical raw formulas such as "(C5H8O)" or "(C₁₀H₁₄O)"
+ * from display titles so headers stay clean alongside the live formula pill.
+ */
+object SynthesisTitleFormatter {
+    private val TRAILING_FORMULA_REGEX =
+        Regex("""\s*\(\s*(?:[A-Z][a-z]?[0-9₀-₉]*){1,}\s*\)\s*$""")
+
+    fun cleanTitle(raw: String, fallback: String = "Custom Structure"): String {
+        val stripped = TRAILING_FORMULA_REGEX.replace(raw.trim(), "").trim()
+        return stripped.ifBlank { fallback }
+    }
+}
+

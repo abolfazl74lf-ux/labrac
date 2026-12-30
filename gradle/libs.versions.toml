@@ -41,6 +41,7 @@ gson = "2.11.0"
 pdfbox = "2.0.27.0"
 exp4j = "0.4.8"
 ffmpegKit = "6.0-2.LTS"
+media3 = "1.5.1"
 workRuntimeKtx = "2.10.1"
 
 [libraries]
@@ -93,6 +94,9 @@ androidx-lifecycle-service = { module = "androidx.lifecycle:lifecycle-service", 
 gson = { module = "com.google.code.gson:gson", version.ref = "gson" }
 pdfbox-android = { module = "com.tom-roush:pdfbox-android", version.ref = "pdfbox" }
 exp4j = { module = "net.objecthunter:exp4j", version.ref = "exp4j" }
+androidx-media3-exoplayer = { module = "androidx.media3:media3-exoplayer", version.ref = "media3" }
+androidx-media3-ui = { module = "androidx.media3:media3-ui", version.ref = "media3" }
+androidx-media3-common = { module = "androidx.media3:media3-common", version.ref = "media3" }
 androidx-work-runtime-ktx = { module = "androidx.work:work-runtime-ktx", version.ref = "workRuntimeKtx" }
 
 [plugins]

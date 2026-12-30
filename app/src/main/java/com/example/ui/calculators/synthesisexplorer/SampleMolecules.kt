@@ -6,7 +6,8 @@ import kotlin.math.sin
 
 /**
  * Curated 1-tap starter molecules showcasing site-specific EAS activation/blocking,
- * chemoselectivity (ketone vs ester), α-acidic C–H reactivity, and benzylic/alkene sites.
+ * chemoselectivity (ketone vs ester), conjugated enones, protecting-group clashes,
+ * competing aromatic directing effects, and Pd cross-coupling vs alkene selectivity.
  */
 object SampleMolecules {
 
@@ -44,7 +45,7 @@ object SampleMolecules {
         return atoms to bonds
     }
 
-    /** 4-sec-Butylphenol: Phenol (-OH) + ortho-activated aromatic C–H + benzylic C–H. */
+    /** 1. 4-sec-Butylphenol: Phenol (-OH) + ortho-activated aromatic C–H + benzylic C–H. */
     fun fourSecButylphenol(): SynthesisMolecule {
         val (ringAtoms, ringBonds) = benzeneRing(startId = 1)
         val extraAtoms = listOf(
@@ -70,7 +71,7 @@ object SampleMolecules {
         )
     }
 
-    /** Ethyl 4-Oxopentanoate: Ketone + Ester chemoselectivity showcase. */
+    /** 2. Ethyl 4-Oxopentanoate: Ketone + Ester chemoselectivity & Acetal protection. */
     fun ethyl4Oxopentanoate(): SynthesisMolecule {
         val atoms = listOf(
             SynthesisAtom(1, "C", 0f, 0f),         // CH3
@@ -104,13 +105,109 @@ object SampleMolecules {
         )
     }
 
-    /** Acetophenone: Ketone + α-acidic methyl C–H + deactivated aromatic ring. */
+    /** 3. Methyl Vinyl Ketone: Conjugated enone showcasing 1,2 vs 1,4 Michael reactivity. */
+    fun methylVinylKetone(): SynthesisMolecule {
+        val atoms = listOf(
+            SynthesisAtom(1, "C", 0f, 30f),        // beta CH2
+            SynthesisAtom(2, "C", 52f, 0f),        // alpha CH
+            SynthesisAtom(3, "C", 104f, 30f),      // ketone C=O
+            SynthesisAtom(4, "O", 104f, 90f),      // ketone =O
+            SynthesisAtom(5, "C", 156f, 0f)        // methyl CH3
+        )
+        val bonds = listOf(
+            SynthesisBond(1, 1, 2, SynthesisBondOrder.DOUBLE),
+            SynthesisBond(2, 2, 3, SynthesisBondOrder.SINGLE),
+            SynthesisBond(3, 3, 4, SynthesisBondOrder.DOUBLE),
+            SynthesisBond(4, 3, 5, SynthesisBondOrder.SINGLE)
+        )
+        return MolSketchGraphAdapter.enrichProperties(
+            SynthesisMolecule(
+                atoms = atoms,
+                bonds = bonds,
+                title = "Methyl Vinyl Ketone"
+            )
+        )
+    }
+
+    /** 4. 4-Hydroxy-2-butanone: Grignard vs 1° Alcohol protic clash + TBS protection tip. */
+    fun fourHydroxy2Butanone(): SynthesisMolecule {
+        val atoms = listOf(
+            SynthesisAtom(1, "C", 0f, 0f),         // CH3
+            SynthesisAtom(2, "C", 52f, -30f),      // ketone C=O
+            SynthesisAtom(3, "O", 52f, -90f),      // ketone =O
+            SynthesisAtom(4, "C", 104f, 0f),       // alpha CH2
+            SynthesisAtom(5, "C", 156f, -30f),     // beta CH2
+            SynthesisAtom(6, "O", 208f, 0f)        // -OH
+        )
+        val bonds = listOf(
+            SynthesisBond(1, 1, 2, SynthesisBondOrder.SINGLE),
+            SynthesisBond(2, 2, 3, SynthesisBondOrder.DOUBLE),
+            SynthesisBond(3, 2, 4, SynthesisBondOrder.SINGLE),
+            SynthesisBond(4, 4, 5, SynthesisBondOrder.SINGLE),
+            SynthesisBond(5, 5, 6, SynthesisBondOrder.SINGLE)
+        )
+        return MolSketchGraphAdapter.enrichProperties(
+            SynthesisMolecule(
+                atoms = atoms,
+                bonds = bonds,
+                title = "4-Hydroxy-2-butanone"
+            )
+        )
+    }
+
+    /** 5. 4-Nitrophenol: Competing -OH vs -NO₂ directing + Friedel-Crafts block. */
+    fun fourNitrophenol(): SynthesisMolecule {
+        val (ringAtoms, ringBonds) = benzeneRing(startId = 1)
+        val extraAtoms = listOf(
+            SynthesisAtom(7, "O", 0f, -120f),
+            SynthesisAtom(8, "N", 0f, 120f, formalCharge = 1),
+            SynthesisAtom(9, "O", -52f, 150f),
+            SynthesisAtom(10, "O", 52f, 150f, formalCharge = -1)
+        )
+        val extraBonds = listOf(
+            SynthesisBond(7, 1, 7, SynthesisBondOrder.SINGLE),
+            SynthesisBond(8, 4, 8, SynthesisBondOrder.SINGLE),
+            SynthesisBond(9, 8, 9, SynthesisBondOrder.DOUBLE),
+            SynthesisBond(10, 8, 10, SynthesisBondOrder.SINGLE)
+        )
+        return MolSketchGraphAdapter.enrichProperties(
+            SynthesisMolecule(
+                atoms = ringAtoms + extraAtoms,
+                bonds = ringBonds + extraBonds,
+                title = "4-Nitrophenol"
+            )
+        )
+    }
+
+    /** 6. 4-Bromostyrene: Aryl halide Pd cross-coupling vs styrene alkene. */
+    fun fourBromostyrene(): SynthesisMolecule {
+        val (ringAtoms, ringBonds) = benzeneRing(startId = 1)
+        val extraAtoms = listOf(
+            SynthesisAtom(7, "C", 0f, -120f),      // vinyl CH
+            SynthesisAtom(8, "C", 52f, -150f),     // vinyl =CH2
+            SynthesisAtom(9, "Br", 0f, 120f)       // para Br
+        )
+        val extraBonds = listOf(
+            SynthesisBond(7, 1, 7, SynthesisBondOrder.SINGLE),
+            SynthesisBond(8, 7, 8, SynthesisBondOrder.DOUBLE),
+            SynthesisBond(9, 4, 9, SynthesisBondOrder.SINGLE)
+        )
+        return MolSketchGraphAdapter.enrichProperties(
+            SynthesisMolecule(
+                atoms = ringAtoms + extraAtoms,
+                bonds = ringBonds + extraBonds,
+                title = "4-Bromostyrene"
+            )
+        )
+    }
+
+    /** Legacy helper retained for unit test coverage. */
     fun acetophenone(): SynthesisMolecule {
         val (ringAtoms, ringBonds) = benzeneRing(startId = 1)
         val extraAtoms = listOf(
-            SynthesisAtom(7, "C", 0f, -120f),      // carbonyl C
-            SynthesisAtom(8, "O", -52f, -150f),    // carbonyl =O
-            SynthesisAtom(9, "C", 52f, -150f)      // alpha methyl CH3
+            SynthesisAtom(7, "C", 0f, -120f),
+            SynthesisAtom(8, "O", -52f, -150f),
+            SynthesisAtom(9, "C", 52f, -150f)
         )
         val extraBonds = listOf(
             SynthesisBond(7, 1, 7, SynthesisBondOrder.SINGLE),
@@ -126,7 +223,7 @@ object SampleMolecules {
         )
     }
 
-    /** Nitrobenzene: Strongly deactivated meta-directing ring (Friedel-Crafts blocked). */
+    /** Legacy helper retained for unit test coverage. */
     fun nitrobenzene(): SynthesisMolecule {
         val (ringAtoms, ringBonds) = benzeneRing(startId = 1)
         val extraAtoms = listOf(
@@ -148,14 +245,14 @@ object SampleMolecules {
         )
     }
 
-    /** 4-Vinylbenzyl Alcohol: Terminal alkene (C=C) + 1° benzylic alcohol (-CH2OH). */
+    /** Legacy helper retained for unit test coverage. */
     fun fourVinylbenzylAlcohol(): SynthesisMolecule {
         val (ringAtoms, ringBonds) = benzeneRing(startId = 1)
         val extraAtoms = listOf(
-            SynthesisAtom(7, "C", 0f, -120f),      // vinyl CH
-            SynthesisAtom(8, "C", 52f, -150f),     // vinyl =CH2
-            SynthesisAtom(9, "C", 0f, 120f),       // benzylic CH2
-            SynthesisAtom(10, "O", 52f, 150f)      // -OH
+            SynthesisAtom(7, "C", 0f, -120f),
+            SynthesisAtom(8, "C", 52f, -150f),
+            SynthesisAtom(9, "C", 0f, 120f),
+            SynthesisAtom(10, "O", 52f, 150f)
         )
         val extraBonds = listOf(
             SynthesisBond(7, 1, 7, SynthesisBondOrder.SINGLE),
@@ -183,26 +280,32 @@ object SampleMolecules {
             SampleEntry(
                 id = "ethyl_4_oxopentanoate",
                 name = "Ethyl 4-Oxopentanoate",
-                highlight = "Ketone vs Ester Chemoselectivity",
+                highlight = "Ketone vs Ester & Acetal Protection",
                 molecule = ethyl4Oxopentanoate()
             ),
             SampleEntry(
-                id = "acetophenone",
-                name = "Acetophenone",
-                highlight = "Ketone • α-Acidic C–H • Meta Ring",
-                molecule = acetophenone()
+                id = "methyl_vinyl_ketone",
+                name = "Methyl Vinyl Ketone",
+                highlight = "Conjugated Enone • 1,2 vs 1,4 Michael",
+                molecule = methylVinylKetone()
             ),
             SampleEntry(
-                id = "nitrobenzene",
-                name = "Nitrobenzene",
-                highlight = "Meta-Directing • FC Blocked",
-                molecule = nitrobenzene()
+                id = "4_hydroxy_2_butanone",
+                name = "4-Hydroxy-2-butanone",
+                highlight = "Grignard vs –OH Clash • TBS Tip",
+                molecule = fourHydroxy2Butanone()
             ),
             SampleEntry(
-                id = "4_vinylbenzyl_alcohol",
-                name = "4-Vinylbenzyl Alcohol",
-                highlight = "Alkene • 1° Benzylic Alcohol",
-                molecule = fourVinylbenzylAlcohol()
+                id = "4_nitrophenol",
+                name = "4-Nitrophenol",
+                highlight = "–OH vs –NO₂ Directing • FC Blocked",
+                molecule = fourNitrophenol()
+            ),
+            SampleEntry(
+                id = "4_bromostyrene",
+                name = "4-Bromostyrene",
+                highlight = "Pd Cross-Coupling vs Alkene",
+                molecule = fourBromostyrene()
             )
         )
     }
@@ -213,43 +316,9 @@ object SampleMolecules {
  * with proper Unicode subscripts for crisp Material 3 UI labels.
  */
 object MolecularFormulaFormatter {
-    private val SUBSCRIPT = mapOf(
-        '0' to '₀', '1' to '₁', '2' to '₂', '3' to '₃', '4' to '₄',
-        '5' to '₅', '6' to '₆', '7' to '₇', '8' to '₈', '9' to '₉'
-    )
-
     fun format(rawMolecule: SynthesisMolecule): String {
         if (rawMolecule.atoms.isEmpty()) return ""
-        val molecule = if (rawMolecule.atomProperties.isEmpty()) {
-            MolSketchGraphAdapter.enrichProperties(rawMolecule)
-        } else {
-            rawMolecule
-        }
-        val counts = mutableMapOf<String, Int>()
-        var totalH = 0
-        for (atom in molecule.atoms) {
-            val el = atom.element.trim()
-            if (el.isEmpty()) continue
-            if (el == "H") {
-                totalH += 1
-            } else {
-                counts[el] = (counts[el] ?: 0) + 1
-                totalH += molecule.propertiesOf(atom.id)?.implicitHydrogens ?: 0
-            }
-        }
-        if (totalH > 0) {
-            counts["H"] = totalH
-        }
-        val ordered = buildList {
-            if ("C" in counts) add("C" to counts.getValue("C"))
-            if ("H" in counts) add("H" to counts.getValue("H"))
-            counts.keys
-                .filter { it != "C" && it != "H" }
-                .sorted()
-                .forEach { add(it to counts.getValue(it)) }
-        }
-        return ordered.joinToString("") { (el, count) ->
-            if (count == 1) el else el + count.toString().map { SUBSCRIPT[it] ?: it }.joinToString("")
-        }
+        val perceived = rawMolecule.perception ?: MolecularPerceptionEngine.perceive(rawMolecule)
+        return perceived.molecularFormulaUnicode
     }
 }

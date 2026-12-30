@@ -1,7 +1,6 @@
 package com.example.ui.calculators.synthesisexplorer
 
 import android.content.Intent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,8 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.HelpOutline
-import androidx.compose.material.icons.automirrored.outlined.Undo
-import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -35,32 +32,32 @@ import androidx.compose.material.icons.outlined.Draw
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Hub
-import androidx.compose.material.icons.outlined.RestartAlt
-import androidx.compose.material.icons.outlined.Route
-import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
+import androidx.compose.material3.TooltipBox
+import androidx.compose.material3.TooltipDefaults
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.rememberTooltipState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -70,6 +67,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -83,7 +81,7 @@ import com.example.ui.calculators.reagentselector.ReagentQuickViewSheet
 import com.example.ui.calculators.reagentselector.formatChemicalText
 import com.example.ui.components.AudioGuidePlaceholderSheet
 import com.example.ui.components.ToolScienceSheet
-import kotlinx.coroutines.delay
+import com.example.ui.theme.LocalIsDarkTheme
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -92,90 +90,57 @@ fun SynthesisExplorerScreen(
     viewModel: SynthesisExplorerViewModel,
     onBack: () -> Unit,
     onDrawInMolSketch: () -> Unit,
-    onOpenInMolSketch: () -> Unit,
-    onJumpToReagentsTab: () -> Unit,
-    onOpenNotebook: (() -> Unit)? = null
+    onJumpToReagentsTab: () -> Unit
 ) {
-    val context = LocalContext.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val pendingHandoff by MolSketchHandoffBridge.pendingMolecule.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val isDark = LocalIsDarkTheme.current
 
     var showImportSheet by remember { mutableStateOf(false) }
-    var showPathwaySheet by remember { mutableStateOf(false) }
-    var showSaveDialog by remember { mutableStateOf(false) }
     var showAudioGuide by remember { mutableStateOf(false) }
     var showScienceSheet by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var quickViewReagent by remember { mutableStateOf<ChemicalReagent?>(null) }
-    var pendingBlockedOption by remember { mutableStateOf<SiteReactionOption?>(null) }
 
     // Automatically receive live molecules pushed from MolSketch's "Synthesis" button
     LaunchedEffect(pendingHandoff) {
         val incoming = MolSketchHandoffBridge.consumePendingMolecule() ?: return@LaunchedEffect
-        viewModel.loadMolecule(incoming)
-        snackbarHostState.showSnackbar("Loaded \"${incoming.title}\" from MolSketch")
+        viewModel.loadMolecule(incoming, sourceLabel = "Imported from MolSketch")
+        snackbarHostState.showSnackbar("Loaded molecule from MolSketch")
     }
 
-    // Fade out newly modified atom highlight smoothly after applying a step
-    LaunchedEffect(uiState.mutationTick) {
-        if (uiState.recentlyModifiedAtomIds.isNotEmpty()) {
-            delay(2400L)
-            viewModel.clearRecentHighlights()
+    fun shareCurrentReport() {
+        val reportText = viewModel.buildShareableReport()
+        if (reportText.isNullOrBlank()) {
+            scope.launch {
+                snackbarHostState.showSnackbar("Load a molecule first to share a report")
+            }
+            return
         }
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "Reactivity Report — ${uiState.displayTitle}")
+            putExtra(Intent.EXTRA_TEXT, reportText)
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Share Reactivity Report"))
     }
 
-    val performApply: (SiteReactionOption) -> Unit = { option ->
-        val applied = viewModel.applyOption(option)
-        if (applied != null) {
+    fun exportToLabNotebook() {
+        if (uiState.advisoryReport == null) {
+            scope.launch {
+                snackbarHostState.showSnackbar("Load a molecule first to export a report")
+            }
+            return
+        }
+        viewModel.exportReportToLabNotebook { saved ->
             scope.launch {
                 snackbarHostState.showSnackbar(
-                    message = "Step ${applied.stepNumber} applied — tap any site on the product for Step ${applied.stepNumber + 1}",
-                    duration = SnackbarDuration.Short
+                    if (saved) "Reactivity analysis saved to Lab Notebook"
+                    else "Could not save report to Lab Notebook"
                 )
-            }
-        }
-    }
-
-    val handleApplyRequest: (SiteReactionOption) -> Unit = { option ->
-        if (option.selectivityStatus == SelectivityStatus.BLOCKED_UNFAVORABLE) {
-            pendingBlockedOption = option
-        } else {
-            performApply(option)
-        }
-    }
-
-    val handleSaveRouteToNotebook: () -> Unit = {
-        viewModel.saveRouteToNotebook { saved ->
-            scope.launch {
-                if (saved) {
-                    val res = snackbarHostState.showSnackbar(
-                        message = "Route saved to Lab Notebook",
-                        actionLabel = if (onOpenNotebook != null) "View" else null,
-                        duration = SnackbarDuration.Short
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        onOpenNotebook?.invoke()
-                    }
-                } else {
-                    snackbarHostState.showSnackbar("Apply at least one step before saving route")
-                }
-            }
-        }
-    }
-
-    val handleShareRoute: () -> Unit = {
-        val shareText = viewModel.buildRouteShareText()
-        if (shareText != null) {
-            val intent = Intent(Intent.ACTION_SEND).apply {
-                putExtra(Intent.EXTRA_TEXT, shareText)
-                type = "text/plain"
-            }
-            context.startActivity(Intent.createChooser(intent, "Share Synthesis Route"))
-        } else {
-            scope.launch {
-                snackbarHostState.showSnackbar("Apply at least one step before sharing route")
             }
         }
     }
@@ -193,6 +158,7 @@ fun SynthesisExplorerScreen(
                         ),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
+                        softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 },
@@ -209,27 +175,21 @@ fun SynthesisExplorerScreen(
                         horizontalArrangement = Arrangement.spacedBy(2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        FilledTonalButton(
-                            onClick = { showImportSheet = true },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("synthesis_import_button")
+                        TooltipBox(
+                            positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
+                            tooltip = { PlainTooltip { Text("Import from MolSketch") } },
+                            state = rememberTooltipState()
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.FolderOpen,
-                                contentDescription = "Import from MolSketch",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "Import",
-                                maxLines = 1,
-                                softWrap = false,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            IconButton(
+                                onClick = { showImportSheet = true },
+                                modifier = Modifier.testTag("synthesis_import_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.FolderOpen,
+                                    contentDescription = "Import from MolSketch",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                         }
                         IconButton(
                             onClick = { showAudioGuide = true },
@@ -247,7 +207,7 @@ fun SynthesisExplorerScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.ErrorOutline,
-                                contentDescription = "Science Info",
+                                contentDescription = "How LabRAC analyzes molecular reactivity",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
@@ -267,7 +227,16 @@ fun SynthesisExplorerScreen(
                                 onDismissRequest = { showOverflowMenu = false }
                             ) {
                                 DropdownMenuItem(
-                                    text = { Text("Load Sample Molecule") },
+                                    text = { Text("Import from MolSketch") },
+                                    leadingIcon = { Icon(Icons.Outlined.FolderOpen, contentDescription = null) },
+                                    onClick = {
+                                        showOverflowMenu = false
+                                        showImportSheet = true
+                                    },
+                                    modifier = Modifier.testTag("synthesis_menu_import")
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Quick Lab Examples") },
                                     leadingIcon = { Icon(Icons.Outlined.Science, contentDescription = null) },
                                     onClick = {
                                         showOverflowMenu = false
@@ -276,57 +245,37 @@ fun SynthesisExplorerScreen(
                                     modifier = Modifier.testTag("synthesis_menu_load_sample")
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Save Product to MolSketch") },
-                                    leadingIcon = { Icon(Icons.Outlined.Save, contentDescription = null) },
-                                    enabled = uiState.molecule != null,
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        showSaveDialog = true
-                                    },
-                                    modifier = Modifier.testTag("synthesis_menu_save_molsketch")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Edit in MolSketch") },
-                                    leadingIcon = { Icon(Icons.Outlined.Draw, contentDescription = null) },
-                                    enabled = uiState.molecule != null,
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        val mol = uiState.molecule ?: return@DropdownMenuItem
-                                        MolSketchHandoffBridge.seedMolSketchEditor(mol)
-                                        onOpenInMolSketch()
-                                    },
-                                    modifier = Modifier.testTag("synthesis_menu_open_molsketch")
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Save Route to Lab Notebook") },
+                                    text = { Text("Export Report to Lab Notebook") },
                                     leadingIcon = { Icon(Icons.Outlined.BookmarkAdd, contentDescription = null) },
-                                    enabled = uiState.steps.isNotEmpty(),
+                                    enabled = uiState.advisoryReport != null,
                                     onClick = {
                                         showOverflowMenu = false
-                                        handleSaveRouteToNotebook()
+                                        exportToLabNotebook()
                                     },
-                                    modifier = Modifier.testTag("synthesis_menu_save_notebook")
+                                    modifier = Modifier.testTag("synthesis_menu_export_notebook")
                                 )
                                 DropdownMenuItem(
-                                    text = { Text("Share Route") },
+                                    text = { Text("Share Reactivity Report") },
                                     leadingIcon = { Icon(Icons.Outlined.Share, contentDescription = null) },
-                                    enabled = uiState.steps.isNotEmpty(),
+                                    enabled = uiState.advisoryReport != null,
                                     onClick = {
                                         showOverflowMenu = false
-                                        handleShareRoute()
+                                        shareCurrentReport()
                                     },
-                                    modifier = Modifier.testTag("synthesis_menu_share_route")
+                                    modifier = Modifier.testTag("synthesis_menu_share_report")
                                 )
-                                DropdownMenuItem(
-                                    text = { Text("Clear Canvas") },
-                                    leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
-                                    enabled = uiState.molecule != null,
-                                    onClick = {
-                                        showOverflowMenu = false
-                                        viewModel.clearCanvas()
-                                    },
-                                    modifier = Modifier.testTag("synthesis_menu_clear")
-                                )
+                                if (uiState.molecule != null) {
+                                    HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Clear Canvas") },
+                                        leadingIcon = { Icon(Icons.Outlined.DeleteOutline, contentDescription = null) },
+                                        onClick = {
+                                            showOverflowMenu = false
+                                            viewModel.clearCanvas()
+                                        },
+                                        modifier = Modifier.testTag("synthesis_menu_clear")
+                                    )
+                                }
                             }
                         }
                     }
@@ -338,15 +287,24 @@ fun SynthesisExplorerScreen(
         }
     ) { padding ->
         val molecule = uiState.molecule
-        if (molecule == null) {
-            EmptySynthesisState(
-                onOpenImport = { showImportSheet = true },
-                onDrawInMolSketch = onDrawInMolSketch,
-                onSelectSample = { viewModel.loadMolecule(it) },
+        val report = uiState.advisoryReport
+
+        if (molecule == null || report == null) {
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(padding)
-            )
+            ) {
+                EmptyIdentityBar(onOpenImport = { showImportSheet = true })
+                EmptySynthesisState(
+                    onOpenImport = { showImportSheet = true },
+                    onDrawInMolSketch = onDrawInMolSketch,
+                    onSelectSample = { viewModel.loadMolecule(it, sourceLabel = "Sample Molecule") },
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            }
         } else {
             Column(
                 modifier = Modifier
@@ -355,118 +313,25 @@ fun SynthesisExplorerScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // Loaded Molecule Title, Formula & Molar Mass Header Strip
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = molecule.title.ifBlank { "Custom Structure" },
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${uiState.sites.count { !it.isChSite }} groups • ${uiState.sites.count { it.isChSite }} C–H sites • ${SynthesisMolarMassCalculator.formatMass(uiState.molarMass)}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (uiState.formula.isNotBlank()) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer
-                            ) {
-                                Text(
-                                    text = uiState.formula,
-                                    style = MaterialTheme.typography.labelMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontFeatureSettings = "tnum"
-                                    ),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
+                // Clean Molecule Identity Bar (title + Unicode formula pill + exact MW)
+                MoleculeIdentityBar(
+                    title = uiState.displayTitle.ifBlank { "Custom Structure" },
+                    sourceLabel = uiState.sourceLabel,
+                    formula = uiState.formula,
+                    molarMassFormatted = uiState.molarMassFormatted,
+                    groupCount = report.functionalGroups.size,
+                    fragmentCount = report.fragmentCount
+                )
+
+                // Polite Amber Valence Warning Banner (if drawing has impossible valence)
+                if (report.valenceWarnings.isNotEmpty()) {
+                    ValenceWarningBanner(
+                        warnings = report.valenceWarnings,
+                        isDark = isDark
+                    )
                 }
 
-                // Compact Undo Step / Reset to Start toolbar strip (visible once >= 1 step applied)
-                AnimatedVisibility(visible = uiState.steps.isNotEmpty()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Product after Step ${uiState.steps.size}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(
-                                onClick = viewModel::undoLastStep,
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("btn_synthesis_undo_step")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Outlined.Undo,
-                                    contentDescription = "Undo last step",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Undo Step",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                            TextButton(
-                                onClick = viewModel::resetToStart,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("btn_synthesis_reset_start")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.RestartAlt,
-                                    contentDescription = "Reset to starting material",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(
-                                    text = "Reset",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Adaptive Canvas + Pathway Pill + Site Options Layout
+                // Adaptive Canvas + Read-Only Advisory Panel Layout
                 BoxWithConstraints(
                     modifier = Modifier
                         .weight(1f)
@@ -478,81 +343,54 @@ fun SynthesisExplorerScreen(
                             modifier = Modifier.fillMaxSize(),
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Column(
+                            InteractiveSynthesisCanvas(
+                                molecule = molecule,
+                                bundles = uiState.bundles,
+                                selectedBundle = uiState.selectedBundle,
+                                showHotspots = uiState.showHotspots,
+                                onToggleHotspots = viewModel::toggleHotspots,
+                                onBundleSelected = viewModel::selectBundle,
                                 modifier = Modifier
                                     .weight(1.1f)
                                     .fillMaxHeight()
-                                    .padding(bottom = 12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                InteractiveSynthesisCanvas(
-                                    molecule = molecule,
-                                    sites = uiState.sites,
-                                    selectedSite = uiState.selectedSite,
-                                    showHotspots = uiState.showHotspots,
-                                    onToggleHotspots = viewModel::toggleHotspots,
-                                    onSiteSelected = viewModel::selectSite,
-                                    highlightedAtomIds = uiState.recentlyModifiedAtomIds,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxWidth()
-                                )
-                                if (uiState.steps.isNotEmpty()) {
-                                    SynthesisRoutePill(
-                                        stepCount = uiState.steps.size,
-                                        formulaTransition = "${uiState.startingFormula} → ${uiState.formula}",
-                                        onClick = { showPathwaySheet = true }
-                                    )
-                                }
-                            }
-                            SiteOptionsPanel(
-                                selectedSite = uiState.selectedSite,
-                                reactivityResult = uiState.reactivityResult,
-                                activeCategory = uiState.activeOptionTab,
-                                onCategorySelected = viewModel::selectOptionTab,
+                                    .padding(bottom = 12.dp)
+                            )
+                            AdvisoryPanelContainer(
+                                uiState = uiState,
+                                report = report,
+                                onModeSelected = viewModel::selectMode,
+                                onSelectBundle = viewModel::selectBundle,
                                 hasLinkedReagent = { id -> viewModel.findReagentById(id) != null },
                                 onOpenReagentInfo = { id -> quickViewReagent = viewModel.findReagentById(id) },
-                                onApplyOption = handleApplyRequest,
                                 modifier = Modifier
                                     .weight(0.9f)
                                     .fillMaxHeight()
                             )
                         }
                     } else {
-                        val canvasHeight = (maxHeight * 0.42f).coerceIn(220.dp, 340.dp)
+                        val canvasHeight = (maxHeight * 0.40f).coerceIn(210.dp, 320.dp)
                         Column(
                             modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             InteractiveSynthesisCanvas(
                                 molecule = molecule,
-                                sites = uiState.sites,
-                                selectedSite = uiState.selectedSite,
+                                bundles = uiState.bundles,
+                                selectedBundle = uiState.selectedBundle,
                                 showHotspots = uiState.showHotspots,
                                 onToggleHotspots = viewModel::toggleHotspots,
-                                onSiteSelected = viewModel::selectSite,
-                                highlightedAtomIds = uiState.recentlyModifiedAtomIds,
+                                onBundleSelected = viewModel::selectBundle,
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(canvasHeight)
                             )
-
-                            if (uiState.steps.isNotEmpty()) {
-                                SynthesisRoutePill(
-                                    stepCount = uiState.steps.size,
-                                    formulaTransition = "${uiState.startingFormula} → ${uiState.formula}",
-                                    onClick = { showPathwaySheet = true }
-                                )
-                            }
-
-                            SiteOptionsPanel(
-                                selectedSite = uiState.selectedSite,
-                                reactivityResult = uiState.reactivityResult,
-                                activeCategory = uiState.activeOptionTab,
-                                onCategorySelected = viewModel::selectOptionTab,
+                            AdvisoryPanelContainer(
+                                uiState = uiState,
+                                report = report,
+                                onModeSelected = viewModel::selectMode,
+                                onSelectBundle = viewModel::selectBundle,
                                 hasLinkedReagent = { id -> viewModel.findReagentById(id) != null },
                                 onOpenReagentInfo = { id -> quickViewReagent = viewModel.findReagentById(id) },
-                                onApplyOption = handleApplyRequest,
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxWidth()
@@ -564,115 +402,10 @@ fun SynthesisExplorerScreen(
         }
     }
 
-    // Blocked / Unfavorable Reaction Override Confirmation Dialog
-    pendingBlockedOption?.let { blocked ->
-        AlertDialog(
-            onDismissRequest = { pendingBlockedOption = null },
-            title = {
-                Text(
-                    text = "Unfavorable / Blocked Step",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = formatChemicalText(blocked.title),
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.error
-                    )
-                    Text(
-                        text = formatChemicalText(blocked.selectivityNote),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Do you still want to override and apply this hypothetical transformation to inspect the product?",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        pendingBlockedOption = null
-                        performApply(blocked)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = MaterialTheme.colorScheme.onError
-                    ),
-                    modifier = Modifier.testTag("dialog_override_blocked_confirm")
-                ) {
-                    Text("Override & Apply")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingBlockedOption = null }) {
-                    Text("Cancel")
-                }
-            }
-        )
-    }
-
-    // Synthesis Pathway Timeline Sheet
-    if (showPathwaySheet && uiState.startingMolecule != null && uiState.molecule != null) {
-        SynthesisPathwaySheet(
-            startingMolecule = uiState.startingMolecule!!,
-            startingFormula = uiState.startingFormula,
-            startingMolarMass = uiState.startingMolarMass,
-            finalMolecule = uiState.molecule!!,
-            finalFormula = uiState.formula,
-            finalMolarMass = uiState.molarMass,
-            steps = uiState.steps,
-            onDismiss = { showPathwaySheet = false },
-            onTrimToStep = { targetStep -> viewModel.trimToStep(targetStep) },
-            onSaveProductToMolSketch = {
-                showPathwaySheet = false
-                showSaveDialog = true
-            },
-            onEditInMolSketch = {
-                val mol = uiState.molecule ?: return@SynthesisPathwaySheet
-                MolSketchHandoffBridge.seedMolSketchEditor(mol)
-                onOpenInMolSketch()
-            },
-            onSaveRouteToNotebook = {
-                showPathwaySheet = false
-                handleSaveRouteToNotebook()
-            },
-            onShareRoute = {
-                showPathwaySheet = false
-                handleShareRoute()
-            }
-        )
-    }
-
-    // Save Product to MolSketch Archive Title Dialog
-    if (showSaveDialog && uiState.molecule != null) {
-        SaveProductToMolSketchDialog(
-            initialTitle = viewModel.suggestedArchiveTitle(),
-            formula = uiState.formula,
-            molarMass = uiState.molarMass,
-            onDismiss = { showSaveDialog = false },
-            onConfirmSave = { title ->
-                showSaveDialog = false
-                val ok = viewModel.saveProductToMolSketchArchive(context, title)
-                scope.launch {
-                    snackbarHostState.showSnackbar(
-                        if (ok) "Saved to MolSketch Archive" else "Could not save structure"
-                    )
-                }
-            }
-        )
-    }
-
     if (showImportSheet) {
         MolSketchImportSheet(
             onDismiss = { showImportSheet = false },
-            onSelectMolecule = { viewModel.loadMolecule(it) },
+            onSelectMolecule = { mol, source -> viewModel.loadMolecule(mol, sourceLabel = source) },
             onDrawInMolSketch = onDrawInMolSketch
         )
     }
@@ -686,10 +419,15 @@ fun SynthesisExplorerScreen(
                 quickViewReagent = null
                 onJumpToReagentsTab()
             },
-            onAddToNotebook = {
-                scope.launch {
-                    quickViewReagent = null
-                    snackbarHostState.showSnackbar("Open Reagents tab to save entries to Lab Notebook")
+            onAddToNotebook = { target ->
+                viewModel.saveReagentToNotebook(target) { saved ->
+                    scope.launch {
+                        quickViewReagent = null
+                        snackbarHostState.showSnackbar(
+                            if (saved) "Saved ${target.name} to Lab Notebook"
+                            else "Could not save reagent note"
+                        )
+                    }
                 }
             }
         )
@@ -699,88 +437,276 @@ fun SynthesisExplorerScreen(
         AudioGuidePlaceholderSheet(
             toolName = "Synthesis Explorer",
             title = "Audio Guide — Synthesis Explorer",
-            subtitle = "Interactive functional groups, EAS directing rules & chemoselectivity checks",
+            subtitle = "Read-only molecular reactivity, EAS directing rules & chemoselectivity advisor",
             onDismiss = { showAudioGuide = false }
         )
     }
 
     if (showScienceSheet) {
         ToolScienceSheet(
-            title = "Science Behind Site-Specific Synthesis & Chemoselectivity",
+            title = "How LabRAC Analyzes Molecular Reactivity",
             onDismiss = { showScienceSheet = false },
             sections = listOf(
-                "Reactive Site Detection" to
-                    "Synthesis Explorer analyzes your 2D molecular graph to classify functional groups (phenols, alcohols, carbonyls, alkenes, aryl halides, nitro groups, amines, etc.) alongside clickable C–H sites (aromatic, benzylic, allylic, and α-acidic carbonyl positions).",
-                "Electrophilic Aromatic Substitution (EAS)" to
-                    "For 6-membered aromatic rings, substituents are evaluated pairwise across ortho, meta, and para positions. Strong activators (-OH, -OR, -NH₂) activate o/p carbons, whereas strong deactivators (-NO₂, -CN, -COR) direct meta and block Friedel–Crafts acylation/alkylation.",
+                "Functional Group Perception" to
+                    "Synthesis Explorer parses your 2D molecular graph (Kekulé or aromatic rings, fused bicyclics, heterocycles, formal charges) using strict hierarchical atom claiming so motifs like carboxylic acids, esters, and amides are never double-counted as ketones or alcohols.",
+                "Aromatic EAS & Directing Rules" to
+                    "For benzene, naphthalene, and heterocyclic rings, substituents are scored across ortho, meta, and para positions with strongest-activator dominance and steric crowding penalties. Strongly deactivated or basic nitrogen rings automatically flag Friedel–Crafts alkylation/acylation as blocked.",
+                "Steric, Electronic & C–H Reactivity" to
+                    "The engine detects α,β-unsaturated Michael acceptors (1,2 vs 1,4 selectivity), conjugated dienes, steric hindrance (3°/neopentyl Sₙ2 blocks), and C–H acidity tiers (active methylene, α-acidic carbonyl, benzylic, allylic, and aliphatic positions).",
                 "Whole-Molecule Chemoselectivity" to
-                    "Every reaction option is cross-checked against all other functional groups on your drawn structure. Green badges indicate compatible conditions, amber badges warn about competing groups (e.g., LiAlH₄ reducing an ester beside a ketone), and red badges flag blocked or disfavored pathways.",
-                "Multi-Step Synthesis & Route History" to
-                    "Tap Apply on any option to mutate the 2D molecular graph and immediately re-evaluate all reactive sites, directing effects, molecular formula, and molar mass for the next step. Save products back to MolSketch Archive or log complete step-by-step plans to your Lab Notebook."
+                    "Every recommended transformation is cross-checked against all other functional groups present on your molecule. Green badges indicate chemoselective conditions, amber badges list competing groups that may react, red badges flag blocked pathways, and indigo strategy tips suggest textbook protecting groups."
             )
         )
     }
 }
 
 @Composable
-private fun SynthesisRoutePill(
-    stepCount: Int,
-    formulaTransition: String,
-    onClick: () -> Unit
-) {
+private fun EmptyIdentityBar(onOpenImport: () -> Unit) {
     Surface(
-        onClick = onClick,
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.secondaryContainer,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 48.dp)
-            .testTag("synthesis_route_pill")
+            .padding(horizontal = 16.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.weight(1f)
+            Text(
+                text = "No molecule loaded",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.width(8.dp))
+            Surface(
+                onClick = onOpenImport,
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primaryContainer,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("identity_bar_import_chip")
             ) {
-                Icon(
-                    imageVector = Icons.Outlined.Route,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(18.dp)
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.FolderOpen,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Import",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoleculeIdentityBar(
+    title: String,
+    sourceLabel: String,
+    formula: String,
+    molarMassFormatted: String,
+    groupCount: Int,
+    fragmentCount: Int
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("molecule_identity_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "Synthesis Route • $stepCount ${if (stepCount == 1) "Step" else "Steps"}",
-                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                    text = buildString {
+                        if (molarMassFormatted.isNotBlank()) append(molarMassFormatted)
+                        append(" • $groupCount ${if (groupCount == 1) "group" else "groups"}")
+                        if (fragmentCount > 1) append(" • $fragmentCount fragments")
+                        else if (sourceLabel.isNotBlank()) append(" • $sourceLabel")
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            if (formula.isNotBlank()) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = formula,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ValenceWarningBanner(
+    warnings: List<ValenceWarning>,
+    isDark: Boolean
+) {
+    val first = warnings.first()
+    val extra = warnings.size - 1
+    val bg = if (isDark) Color(0xFF3A2D14) else Color(0xFFFFF6E5)
+    val fg = if (isDark) Color(0xFFFCD34D) else Color(0xFF92400E)
+    val border = if (isDark) Color(0xFF6B5220) else Color(0xFFFDE68A)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = bg,
+        border = BorderStroke(1.dp, border),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("valence_warning_banner")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.WarningAmber,
+                contentDescription = "Drawing check warning",
+                tint = fg,
+                modifier = Modifier.size(18.dp)
+            )
+            Text(
+                text = formatChemicalText(
+                    buildString {
+                        append("Drawing check: ")
+                        append(first.message)
+                        append(" — results may be affected")
+                        if (extra > 0) append(" (+$extra more)")
+                    }
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = fg,
+                lineHeight = 16.sp
+            )
+        }
+    }
+}
+
+@Composable
+private fun AdvisoryPanelContainer(
+    uiState: SynthesisExplorerUiState,
+    report: FullMolecularAdvisoryReport,
+    onModeSelected: (AdvisoryPanelMode) -> Unit,
+    onSelectBundle: (AdvisorySiteBundle) -> Unit,
+    hasLinkedReagent: (String?) -> Boolean,
+    onOpenReagentInfo: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // Pinned Mode Bar right below the canvas
+        SingleChoiceSegmentedButtonRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("advisory_mode_segmented_row")
+        ) {
+            SegmentedButton(
+                selected = uiState.activeMode == AdvisoryPanelMode.OVERVIEW,
+                onClick = { onModeSelected(AdvisoryPanelMode.OVERVIEW) },
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2),
+                modifier = Modifier.testTag("btn_mode_overview")
             ) {
                 Text(
-                    text = formulaTransition,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f),
+                    text = "Overview",
                     maxLines = 1,
-                    softWrap = false
+                    softWrap = false,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
                 )
-                Icon(
-                    imageVector = Icons.Default.KeyboardArrowDown,
-                    contentDescription = "Open pathway timeline",
-                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
-                    modifier = Modifier.size(18.dp)
+            }
+            SegmentedButton(
+                selected = uiState.activeMode == AdvisoryPanelMode.SITE_DETAILS,
+                onClick = { onModeSelected(AdvisoryPanelMode.SITE_DETAILS) },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
+                modifier = Modifier.testTag("btn_mode_site_details")
+            ) {
+                Text(
+                    text = "Selected Site",
+                    maxLines = 1,
+                    softWrap = false,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+        }
+
+        when (uiState.activeMode) {
+            AdvisoryPanelMode.OVERVIEW -> {
+                MoleculeOverviewPanel(
+                    report = report,
+                    selectedBundleId = uiState.selectedBundleId,
+                    onSelectBundle = onSelectBundle,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                )
+            }
+
+            AdvisoryPanelMode.SITE_DETAILS -> {
+                SiteOptionsPanel(
+                    selectedBundle = uiState.selectedBundle,
+                    onBackToOverview = { onModeSelected(AdvisoryPanelMode.OVERVIEW) },
+                    hasLinkedReagent = hasLinkedReagent,
+                    onOpenReagentInfo = onOpenReagentInfo,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
                 )
             }
         }
@@ -798,21 +724,21 @@ private fun EmptySynthesisState(
     Column(
         modifier = modifier
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 28.dp),
+            .padding(horizontal = 20.dp, vertical = 22.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Surface(
             shape = RoundedCornerShape(24.dp),
             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-            modifier = Modifier.size(72.dp)
+            modifier = Modifier.size(68.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = Icons.Outlined.Hub,
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(36.dp)
+                    modifier = Modifier.size(34.dp)
                 )
             }
         }
@@ -822,14 +748,14 @@ private fun EmptySynthesisState(
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Text(
-                text = "Explore Site-Specific Synthesis",
+                text = "Molecular Reactivity Advisor",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center
             )
             Text(
-                text = "Load a molecule to tap functional groups, aromatic ring positions, and C–H sites with live multi-step reactions and chemoselectivity checks.",
+                text = "Load a molecule to inspect functional groups, aromatic EAS directing, C–H acidity, chemoselectivity warnings, and protecting-group strategies.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center

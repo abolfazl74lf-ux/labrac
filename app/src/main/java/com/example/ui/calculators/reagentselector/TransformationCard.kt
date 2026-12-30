@@ -48,18 +48,24 @@ import com.example.data.reagents.ChemicalReagent
 import com.example.data.reagents.SyntheticTransformation
 import com.example.data.reagents.TransformationReagentChoice
 
-private fun inferTransformationCategory(transformation: SyntheticTransformation): String {
+private val OXIDATION_CATEGORY_REGEX = Regex(
+    """\b(?:oxidat\w*|oxidiz\w*|oxidis\w*|oxidant\w*|epoxid\w*|ozonol\w*|dehydrogenat\w*|dihydroxylat\w*)\b"""
+)
+
+internal fun inferTransformationCategory(transformation: SyntheticTransformation): String {
     val haystack = "${transformation.title} ${transformation.description}".lowercase()
     return when {
+        "sulfonation" in haystack -> "Synthesis"
         "reduc" in haystack || "hydrogenat" in haystack -> "Reduction"
-        "oxid" in haystack || "epoxid" in haystack || "ozonol" in haystack -> "Oxidation"
+        OXIDATION_CATEGORY_REGEX.containsMatchIn(haystack) -> "Oxidation"
         "coupl" in haystack || "suzuki" in haystack || "heck" in haystack ||
-            "grignard" in haystack || "wittig" in haystack || "aldol" in haystack ||
-            "diels" in haystack || "alkylat" in haystack -> "C–C Coupling"
+            "grignard" in haystack || "organolithium" in haystack || "cuprate" in haystack ||
+            "wittig" in haystack || "aldol" in haystack || "diels" in haystack ||
+            "alkylat" in haystack -> "C–C Coupling"
         "protect" in haystack || "deprotect" in haystack || "silyl" in haystack -> "Protection"
         "halogen" in haystack || "bromin" in haystack || "chlorin" in haystack || "iodin" in haystack -> "Halogenation"
         "acyl" in haystack || "ester" in haystack || "amid" in haystack -> "Acylation"
-        "acid" in haystack || "base" in haystack || "deproton" in haystack -> "Acid / Base"
+        "acid" in haystack || "base" in haystack || "deproton" in haystack || "e2 elimination" in haystack -> "Acid / Base"
         "substitut" in haystack || "sn1" in haystack || "sn2" in haystack -> "Substitution"
         else -> "Synthesis"
     }

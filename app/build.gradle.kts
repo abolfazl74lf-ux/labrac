@@ -101,6 +101,9 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.pdfbox.android)
     implementation(libs.exp4j)
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.ui)
+    implementation(libs.androidx.media3.common)
     implementation(libs.androidx.work.runtime.ktx)
 
     testImplementation(libs.junit)

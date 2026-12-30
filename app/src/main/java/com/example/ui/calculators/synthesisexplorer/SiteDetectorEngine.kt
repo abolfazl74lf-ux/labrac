@@ -508,12 +508,20 @@ object SiteDetectorEngine {
         for (j in ring.indices) {
             if (j == targetIndex) continue
             val ringAtomId = ring[j]
-            val dist = min(abs(targetIndex - j), 6 - abs(targetIndex - j))
-            val relationship = when (dist) {
-                1 -> "ortho"
-                2 -> "meta"
-                3 -> "para"
-                else -> continue
+            val dist = min(abs(targetIndex - j), ring.size - abs(targetIndex - j))
+            val relationship = if (ring.size == 6) {
+                when (dist) {
+                    1 -> "ortho"
+                    2 -> "meta"
+                    3 -> "para"
+                    else -> continue
+                }
+            } else {
+                when (dist) {
+                    1 -> "adjacent"
+                    2 -> "remote"
+                    else -> continue
+                }
             }
 
             val exocyclic = molecule.neighborsOf(ringAtomId)

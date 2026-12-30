@@ -122,34 +122,38 @@ private fun computeFitTransform(
     return ViewportTransform(scale, offsetX, offsetY)
 }
 
-private enum class HotspotTone {
-    FUNCTIONAL_GROUP,
-    ACTIVATED_CH,
-    ACIDIC_OR_DEACTIVATED_CH,
-    DISFAVORED_CH
+internal enum class HotspotTone {
+    FUNCTIONAL_GROUP, // Purple
+    FAVORED_CH,       // Emerald
+    ACIDIC_OR_BETA,   // Amber
+    DEACTIVATED_CH    // Slate
 }
 
-private fun classifyHotspotTone(site: ReactiveSite): HotspotTone = when {
-    !site.isChSite -> HotspotTone.FUNCTIONAL_GROUP
-    site.siteType == SiteType.BENZYLIC_CH || site.siteType == SiteType.ALLYLIC_CH -> HotspotTone.ACTIVATED_CH
-    site.siteType == SiteType.ALPHA_ACIDIC_CH || site.siteType == SiteType.ACTIVE_METHYLENE -> HotspotTone.ACIDIC_OR_DEACTIVATED_CH
-    site.siteType == SiteType.AROMATIC_CH -> {
-        val eas = site.easProfile
+internal fun classifyBundleTone(bundle: AdvisorySiteBundle): HotspotTone = when {
+    bundle.isFunctionalGroup -> HotspotTone.FUNCTIONAL_GROUP
+    bundle.michaelInfo != null -> HotspotTone.ACIDIC_OR_BETA
+    bundle.easPosition != null -> {
+        val eas = bundle.easPosition
         when {
-            eas == null -> HotspotTone.ACTIVATED_CH
-            !eas.isFavoredPosition -> HotspotTone.DISFAVORED_CH
-            eas.isActivated -> HotspotTone.ACTIVATED_CH
-            else -> HotspotTone.ACIDIC_OR_DEACTIVATED_CH
+            eas.isStericallyCrowded || eas.favoredLevel == EasFavoredLevel.DISFAVORED -> HotspotTone.DEACTIVATED_CH
+            eas.favoredLevel == EasFavoredLevel.MAJOR_FAVORED || eas.favoredLevel == EasFavoredLevel.SNAR_FAVORED -> HotspotTone.FAVORED_CH
+            eas.ringElectronicState == RingElectronicState.STRONGLY_DEACTIVATED -> HotspotTone.DEACTIVATED_CH
+            else -> HotspotTone.DEACTIVATED_CH
         }
     }
-    else -> HotspotTone.DISFAVORED_CH
+    bundle.chSite != null -> when (bundle.chSite.type) {
+        ChReactivityType.BENZYLIC_CH, ChReactivityType.ALLYLIC_CH -> HotspotTone.FAVORED_CH
+        ChReactivityType.ALPHA_ACIDIC_CH, ChReactivityType.ACTIVE_METHYLENE_CH -> HotspotTone.ACIDIC_OR_BETA
+        ChReactivityType.ALIPHATIC_CH -> HotspotTone.DEACTIVATED_CH
+    }
+    else -> HotspotTone.DEACTIVATED_CH
 }
 
-private fun hotspotColor(tone: HotspotTone, isDark: Boolean): Color = when (tone) {
+internal fun hotspotColor(tone: HotspotTone, isDark: Boolean): Color = when (tone) {
     HotspotTone.FUNCTIONAL_GROUP -> if (isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
-    HotspotTone.ACTIVATED_CH -> if (isDark) Color(0xFF2DD4BF) else Color(0xFF0D9488)
-    HotspotTone.ACIDIC_OR_DEACTIVATED_CH -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
-    HotspotTone.DISFAVORED_CH -> if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
+    HotspotTone.FAVORED_CH -> if (isDark) Color(0xFF34D399) else Color(0xFF059669)
+    HotspotTone.ACIDIC_OR_BETA -> if (isDark) Color(0xFFFBBF24) else Color(0xFFD97706)
+    HotspotTone.DEACTIVATED_CH -> if (isDark) Color(0xFF94A3B8) else Color(0xFF64748B)
 }
 
 private fun elementColor(element: String, isDark: Boolean, bondColor: Color): Color = when (element) {
@@ -195,7 +199,6 @@ private fun atomDisplayLabel(
         return text to true
     }
 
-    // Show explicit carbon labels only when explicitly flagged, charged, or completely isolated
     val isIsolated = (props?.degree ?: 0) == 0
     return if (atom.showExplicitCarbon || atom.formalCharge != 0 || isIsolated) {
         val text = "C$sub$chargeSuffix"
@@ -205,76 +208,114 @@ private fun atomDisplayLabel(
     }
 }
 
-private fun hitTestSite(
+private fun bundleHaloCenter(
+    bundle: AdvisorySiteBundle,
+    molecule: SynthesisMolecule,
+    atomMap: Map<Int, SynthesisAtom>
+): Offset? {
+    val fgType = bundle.functionalGroup?.type
+    val isMultiBondCenter = fgType in setOf(
+        FunctionalGroupType.ALKENE,
+        FunctionalGroupType.TERMINAL_ALKYNE,
+        FunctionalGroupType.INTERNAL_ALKYNE,
+        FunctionalGroupType.NITRILE
+    )
+    if (isMultiBondCenter && bundle.highlightBondIds.isNotEmpty()) {
+        val bond = molecule.bonds.firstOrNull { it.id in bundle.highlightBondIds }
+        val a1 = bond?.let { atomMap[it.atom1Id] }
+        val a2 = bond?.let { atomMap[it.atom2Id] }
+        if (a1 != null && a2 != null) {
+            return Offset((a1.x + a2.x) / 2f, (a1.y + a2.y) / 2f)
+        }
+    }
+    return atomMap[bundle.anchorAtomId]?.let { Offset(it.x, it.y) }
+}
+
+private fun hitTestBundle(
     worldTap: Offset,
     molecule: SynthesisMolecule,
-    sites: List<ReactiveSite>,
+    bundles: List<AdvisorySiteBundle>,
     worldHitRadius: Float
-): ReactiveSite? {
+): AdvisorySiteBundle? {
     val atomMap = molecule.atoms.associateBy { it.id }
 
-    // 1. Prefer functional group primary atoms or exact group atom hits
-    var bestFg: Pair<ReactiveSite, Float>? = null
-    for (site in sites.filter { !it.isChSite }) {
-        val primary = atomMap[site.primaryAtomId]
-        val dPrimary = primary?.let { hypot(worldTap.x - it.x, worldTap.y - it.y) } ?: Float.POSITIVE_INFINITY
-        var bestDist = dPrimary
+    // 1. Check Functional Group bundles (prioritize heteroatoms like O, Br, N, Cl, S)
+    var bestFgHetero: Pair<AdvisorySiteBundle, Float>? = null
+    var bestFg: Pair<AdvisorySiteBundle, Float>? = null
+    for (bundle in bundles.filter { it.isFunctionalGroup }) {
+        val anchor = atomMap[bundle.anchorAtomId]
+        var bestDist = anchor?.let { hypot(worldTap.x - it.x, worldTap.y - it.y) } ?: Float.POSITIVE_INFINITY
 
-        // Check multiple bond midpoints (alkene C=C, alkyne C≡C, carbonyl C=O, nitrile C≡N)
-        for (bondId in site.bondIds) {
+        for (bondId in bundle.highlightBondIds) {
             val bond = molecule.bonds.firstOrNull { it.id == bondId } ?: continue
             val a1 = atomMap[bond.atom1Id] ?: continue
             val a2 = atomMap[bond.atom2Id] ?: continue
-            val midX = (a1.x + a2.x) / 2f
-            val midY = (a1.y + a2.y) / 2f
-            val dMid = hypot(worldTap.x - midX, worldTap.y - midY)
+            val dMid = hypot(worldTap.x - (a1.x + a2.x) / 2f, worldTap.y - (a1.y + a2.y) / 2f)
             if (dMid < bestDist) bestDist = dMid
         }
 
-        // For non-C heteroatoms belonging to the FG (like O in -OH, =O in C=O, Br in Ar-Br)
-        for (aId in site.atomIds) {
+        var hitHeteroDist = Float.POSITIVE_INFINITY
+        for (aId in bundle.highlightAtomIds) {
             val a = atomMap[aId] ?: continue
-            if (a.element != "C" || site.atomIds.size == 1) {
-                val d = hypot(worldTap.x - a.x, worldTap.y - a.y)
-                if (d < bestDist) bestDist = d
+            val d = hypot(worldTap.x - a.x, worldTap.y - a.y)
+            if (a.element != "C" && d < hitHeteroDist) {
+                hitHeteroDist = d
+            }
+            if ((a.element != "C" || bundle.highlightAtomIds.size == 1) && d < bestDist) {
+                bestDist = d
             }
         }
 
-        if (bestDist <= worldHitRadius && (bestFg == null || bestDist < bestFg!!.second)) {
-            bestFg = site to bestDist
+        if (hitHeteroDist <= worldHitRadius && (bestFgHetero == null || hitHeteroDist < bestFgHetero.second)) {
+            bestFgHetero = bundle to hitHeteroDist
+        }
+        if (bestDist <= worldHitRadius && (bestFg == null || bestDist < bestFg.second)) {
+            bestFg = bundle to bestDist
         }
     }
 
-    // 2. Check C–H positions (aromatic, benzylic, allylic, α-acidic, aliphatic)
-    var bestCh: Pair<ReactiveSite, Float>? = null
-    for (site in sites.filter { it.isChSite }) {
-        val atom = atomMap[site.primaryAtomId] ?: continue
+    // Direct tap on a heteroatom (O, OH, Br, N, Cl, etc.) always cleanly selects its parent FG
+    if (bestFgHetero != null && bestFgHetero.second <= worldHitRadius * 0.85f) {
+        return bestFgHetero.first
+    }
+
+    // 2. Check Michael β-carbon bundles (slightly prioritized over plain alkene midpoint when tapping β-C)
+    var bestMichael: Pair<AdvisorySiteBundle, Float>? = null
+    for (bundle in bundles.filter { it.michaelInfo != null }) {
+        val atom = atomMap[bundle.anchorAtomId] ?: continue
         val d = hypot(worldTap.x - atom.x, worldTap.y - atom.y)
-        if (d <= worldHitRadius && (bestCh == null || d < bestCh!!.second)) {
-            bestCh = site to d
+        if (d <= worldHitRadius && (bestMichael == null || d < bestMichael.second)) {
+            bestMichael = bundle to d
         }
     }
 
-    // If user tapped directly on a carbon belonging to a carbonyl/alkene vs an explicit heteroatom,
-    // pick the closest hit, slightly favoring heteroatom functional groups when distances tie.
-    return when {
-        bestFg != null && bestCh != null -> {
-            if (bestFg!!.second <= bestCh!!.second + worldHitRadius * 0.22f) bestFg!!.first else bestCh!!.first
+    // 3. Check EAS & C–H bundles
+    var bestCh: Pair<AdvisorySiteBundle, Float>? = null
+    for (bundle in bundles.filter { !it.isFunctionalGroup && it.michaelInfo == null }) {
+        val atom = atomMap[bundle.anchorAtomId] ?: continue
+        val d = hypot(worldTap.x - atom.x, worldTap.y - atom.y)
+        if (d <= worldHitRadius && (bestCh == null || d < bestCh.second)) {
+            bestCh = bundle to d
         }
-        bestFg != null -> bestFg!!.first
-        else -> bestCh?.first
     }
+
+    // Pick closest hit across categories, slightly favoring Michael β-C on direct β tap and FG on ties
+    val candidates = listOfNotNull(
+        bestFg?.let { Triple(it.first, it.second, 0f) },
+        bestMichael?.let { Triple(it.first, it.second, -worldHitRadius * 0.12f) },
+        bestCh?.let { Triple(it.first, it.second, worldHitRadius * 0.16f) }
+    )
+    return candidates.minByOrNull { it.second + it.third }?.first
 }
 
 @Composable
 fun InteractiveSynthesisCanvas(
     molecule: SynthesisMolecule,
-    sites: List<ReactiveSite>,
-    selectedSite: ReactiveSite?,
+    bundles: List<AdvisorySiteBundle>,
+    selectedBundle: AdvisorySiteBundle?,
     showHotspots: Boolean,
     onToggleHotspots: () -> Unit,
-    onSiteSelected: (ReactiveSite) -> Unit,
-    highlightedAtomIds: Set<Int> = emptySet(),
+    onBundleSelected: (AdvisorySiteBundle) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val isDark = LocalIsDarkTheme.current
@@ -288,7 +329,6 @@ fun InteractiveSynthesisCanvas(
     var userZoom by remember { mutableFloatStateOf(1f) }
     var userPan by remember { mutableStateOf(Offset.Zero) }
 
-    // Reset zoom/pan when a brand-new molecule title/atom count loads
     val moleculeKey = remember(molecule.title, molecule.atoms.size, molecule.bonds.size) {
         "${molecule.title}_${molecule.atoms.size}_${molecule.bonds.size}"
     }
@@ -298,8 +338,8 @@ fun InteractiveSynthesisCanvas(
     }
 
     val bounds = remember(molecule) { computeBounds(molecule) }
-    val paddingPx = with(density) { 44.dp.toPx() }
-    val touchRadiusPx = with(density) { 28.dp.toPx() }
+    val paddingPx = with(density) { 42.dp.toPx() }
+    val touchRadiusPx = with(density) { 26.dp.toPx() }
 
     val pulseTransition = rememberInfiniteTransition(label = "SelectedSitePulse")
     val pulseFraction by pulseTransition.animateFloat(
@@ -313,11 +353,10 @@ fun InteractiveSynthesisCanvas(
     )
 
     val currentMolecule by rememberUpdatedState(molecule)
-    val currentSites by rememberUpdatedState(sites)
-    val currentOnSiteSelected by rememberUpdatedState(onSiteSelected)
+    val currentBundles by rememberUpdatedState(bundles)
+    val currentOnBundleSelected by rememberUpdatedState(onBundleSelected)
     val currentBounds by rememberUpdatedState(bounds)
 
-    // Pre-computed ring centers for crisp aromatic inner circle & inward double bonds
     val aromaticRingCenters = remember(molecule) {
         val atomMap = molecule.atoms.associateBy { it.id }
         molecule.aromaticRings.map { ring ->
@@ -358,9 +397,9 @@ fun InteractiveSynthesisCanvas(
                             )
                             val worldTap = tf.toWorld(tapOffset.x, tapOffset.y)
                             val worldRadius = touchRadiusPx / tf.scale
-                            val hit = hitTestSite(worldTap, currentMolecule, currentSites, worldRadius)
+                            val hit = hitTestBundle(worldTap, currentMolecule, currentBundles, worldRadius)
                             if (hit != null) {
-                                currentOnSiteSelected(hit)
+                                currentOnBundleSelected(hit)
                             }
                         }
                     }
@@ -372,123 +411,92 @@ fun InteractiveSynthesisCanvas(
 
                 // Subtle lab drafting dot grid
                 drawSubtleGrid(
-                    gridColor = borderColor.copy(alpha = if (isDark) 0.22f else 0.35f),
+                    gridColor = borderColor.copy(alpha = if (isDark) 0.20f else 0.32f),
                     spacingPx = 28.dp.toPx()
                 )
 
-                // 1. Reactive Hotspot Halos (behind bonds/labels so structure stays crystal clear)
+                // 1. Subtle UNSELECTED reactive halos underneath all bonds and labels
                 if (showHotspots) {
-                    for (site in sites) {
-                        val isSelected = selectedSite?.id == site.id
-                        val tone = classifyHotspotTone(site)
+                    val unselectedRadius = 12.dp.toPx()
+                    val fgRadius = 13.dp.toPx()
+                    val deactivatedRadius = 11.dp.toPx()
+
+                    for (bundle in bundles) {
+                        if (selectedBundle?.id == bundle.id) continue
+                        val tone = classifyBundleTone(bundle)
                         val color = hotspotColor(tone, isDark)
-                        val baseAlpha = when {
-                            isSelected -> 0.30f
-                            tone == HotspotTone.DISFAVORED_CH -> 0.08f
-                            else -> 0.16f
+                        val centerWorld = bundleHaloCenter(bundle, molecule, atomMap) ?: continue
+                        val pt = tf.toScreen(centerWorld.x, centerWorld.y)
+                        val radiusPx = when {
+                            bundle.isFunctionalGroup -> fgRadius
+                            tone == HotspotTone.DEACTIVATED_CH -> deactivatedRadius
+                            else -> unselectedRadius
                         }
-                        val ringAlpha = when {
-                            isSelected -> 0.92f
-                            tone == HotspotTone.DISFAVORED_CH -> 0.36f
-                            else -> 0.68f
-                        }
-
-                        // Draw halo on primary atom or midpoint of multiple bond sites
-                        val centerWorld = if (!site.isChSite && site.siteType in setOf(SiteType.ALKENE, SiteType.ALKYNE)) {
-                            val bond = molecule.bonds.firstOrNull { it.id in site.bondIds }
-                            val a1 = bond?.let { atomMap[it.atom1Id] }
-                            val a2 = bond?.let { atomMap[it.atom2Id] }
-                            if (a1 != null && a2 != null) {
-                                Offset((a1.x + a2.x) / 2f, (a1.y + a2.y) / 2f)
-                            } else {
-                                atomMap[site.primaryAtomId]?.let { Offset(it.x, it.y) }
-                            }
-                        } else {
-                            atomMap[site.primaryAtomId]?.let { Offset(it.x, it.y) }
-                        }
-
-                        if (centerWorld != null) {
-                            val pt = tf.toScreen(centerWorld.x, centerWorld.y)
-                            val radiusPx = when {
-                                isSelected -> (23.dp.toPx() + pulseFraction * 4.dp.toPx())
-                                !site.isChSite -> 19.dp.toPx()
-                                tone == HotspotTone.DISFAVORED_CH -> 12.dp.toPx()
-                                else -> 15.dp.toPx()
-                            }
-                            drawCircle(
-                                color = color.copy(alpha = baseAlpha),
-                                radius = radiusPx,
-                                center = pt
-                            )
-                            drawCircle(
-                                color = color.copy(alpha = ringAlpha),
-                                radius = radiusPx,
-                                center = pt,
-                                style = Stroke(
-                                    width = if (isSelected) 2.6.dp.toPx() else 1.4.dp.toPx()
-                                )
-                            )
-                        }
-                    }
-                } else if (selectedSite != null) {
-                    // Always highlight the selected site even when hotspots overlay is toggled off
-                    val atom = atomMap[selectedSite.primaryAtomId]
-                    if (atom != null) {
-                        val pt = tf.toScreen(atom.x, atom.y)
-                        val color = hotspotColor(classifyHotspotTone(selectedSite), isDark)
                         drawCircle(
-                            color = color.copy(alpha = 0.24f),
-                            radius = 23.dp.toPx() + pulseFraction * 4.dp.toPx(),
+                            color = color.copy(alpha = 0.09f),
+                            radius = radiusPx,
                             center = pt
                         )
                         drawCircle(
-                            color = color.copy(alpha = 0.92f),
-                            radius = 23.dp.toPx() + pulseFraction * 4.dp.toPx(),
+                            color = color.copy(alpha = 0.50f),
+                            radius = radiusPx,
                             center = pt,
-                            style = Stroke(width = 2.6.dp.toPx())
+                            style = Stroke(width = 1.2.dp.toPx())
                         )
                     }
                 }
 
-                // 1b. Brief highlight glow on newly added or mutated atoms after Apply
-                if (highlightedAtomIds.isNotEmpty()) {
-                    val modColor = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
-                    for (atomId in highlightedAtomIds) {
-                        val modAtom = atomMap[atomId] ?: continue
-                        val pt = tf.toScreen(modAtom.x, modAtom.y)
-                        val r = 24.dp.toPx() + pulseFraction * 5.dp.toPx()
+                // 2. Bold highlight for ONLY the selected site across all its coreAtomIds & bonds
+                if (selectedBundle != null) {
+                    val tone = classifyBundleTone(selectedBundle)
+                    val accent = hotspotColor(tone, isDark)
+                    val coreRadius = 16.dp.toPx() + pulseFraction * 2.5.dp.toPx()
+
+                    // Soft highlight across all core atoms in the selected group
+                    for (atomId in selectedBundle.highlightAtomIds) {
+                        val a = atomMap[atomId] ?: continue
+                        val pt = tf.toScreen(a.x, a.y)
                         drawCircle(
-                            color = modColor.copy(alpha = 0.28f),
-                            radius = r,
+                            color = accent.copy(alpha = 0.18f),
+                            radius = if (atomId == selectedBundle.anchorAtomId) coreRadius else 13.dp.toPx(),
+                            center = pt
+                        )
+                    }
+
+                    // Highlighted bonds of the selected functional group
+                    for (bId in selectedBundle.highlightBondIds) {
+                        val bond = molecule.bonds.firstOrNull { it.id == bId } ?: continue
+                        val a1 = atomMap[bond.atom1Id] ?: continue
+                        val a2 = atomMap[bond.atom2Id] ?: continue
+                        drawLine(
+                            color = accent.copy(alpha = 0.24f),
+                            start = tf.toScreen(a1.x, a1.y),
+                            end = tf.toScreen(a2.x, a2.y),
+                            strokeWidth = 10.dp.toPx(),
+                            cap = StrokeCap.Round
+                        )
+                    }
+
+                    // Bold ring stroke around selected anchor
+                    val centerWorld = bundleHaloCenter(selectedBundle, molecule, atomMap)
+                    if (centerWorld != null) {
+                        val pt = tf.toScreen(centerWorld.x, centerWorld.y)
+                        val anchorRadius = 17.dp.toPx() + pulseFraction * 2.5.dp.toPx()
+                        drawCircle(
+                            color = accent.copy(alpha = 0.18f),
+                            radius = anchorRadius,
                             center = pt
                         )
                         drawCircle(
-                            color = modColor.copy(alpha = 0.90f),
-                            radius = r,
+                            color = accent,
+                            radius = anchorRadius,
                             center = pt,
                             style = Stroke(width = 2.4.dp.toPx())
                         )
                     }
                 }
 
-                // 2. Highlight bond(s) of selected functional group site
-                if (selectedSite != null && selectedSite.bondIds.isNotEmpty()) {
-                    val accent = hotspotColor(classifyHotspotTone(selectedSite), isDark)
-                    for (bId in selectedSite.bondIds) {
-                        val bond = molecule.bonds.firstOrNull { it.id == bId } ?: continue
-                        val a1 = atomMap[bond.atom1Id] ?: continue
-                        val a2 = atomMap[bond.atom2Id] ?: continue
-                        drawLine(
-                            color = accent.copy(alpha = 0.36f),
-                            start = tf.toScreen(a1.x, a1.y),
-                            end = tf.toScreen(a2.x, a2.y),
-                            strokeWidth = 9.dp.toPx(),
-                            cap = StrokeCap.Round
-                        )
-                    }
-                }
-
-                // 3. Draw Covalent Bonds (single, double, triple, aromatic, wedge)
+                // 3. Draw Covalent Bonds on top of halos
                 val bondStroke = (2.1.dp.toPx() * tf.scale.coerceIn(0.85f, 1.3f)).coerceIn(1.6.dp.toPx(), 3.dp.toPx())
                 val doubleGap = (5.4.dp.toPx() * tf.scale.coerceIn(0.8f, 1.25f)).coerceIn(4.dp.toPx(), 8.dp.toPx())
                 val aromaticBondIds = rememberAromaticBondIds(molecule)
@@ -496,22 +504,18 @@ fun InteractiveSynthesisCanvas(
                 for (bond in molecule.bonds) {
                     val a1 = atomMap[bond.atom1Id] ?: continue
                     val a2 = atomMap[bond.atom2Id] ?: continue
-                    val p1 = tf.toScreen(a1.x, a1.y)
-                    val p2 = tf.toScreen(a2.x, a2.y)
-                    val isAromaticBond = bond.id in aromaticBondIds
-
                     drawBond(
                         bond = bond,
-                        p1 = p1,
-                        p2 = p2,
+                        p1 = tf.toScreen(a1.x, a1.y),
+                        p2 = tf.toScreen(a2.x, a2.y),
                         color = bondColor,
                         strokeWidth = bondStroke,
                         doubleGap = doubleGap,
-                        isAromaticBond = isAromaticBond
+                        isAromaticBond = bond.id in aromaticBondIds
                     )
                 }
 
-                // 4. Crisp inner circle inside 6-membered aromatic rings (ChemDraw style)
+                // 4. Crisp inner circle inside aromatic rings
                 molecule.aromaticRings.forEachIndexed { idx, ring ->
                     val centerWorld = aromaticRingCenters.getOrNull(idx) ?: return@forEachIndexed
                     val centerScreen = tf.toScreen(centerWorld.x, centerWorld.y)
@@ -528,7 +532,7 @@ fun InteractiveSynthesisCanvas(
                     }
                 }
 
-                // 5. Heteroatom & explicit labels with clean halo clearing
+                // 5. Razor-sharp heteroatom & explicit labels with clean circular clearing
                 val textSizePx = (14.5.sp.toPx() * tf.scale.coerceIn(0.85f, 1.25f)).coerceIn(12.sp.toPx(), 19.sp.toPx())
                 val paint = Paint().apply {
                     isAntiAlias = true
@@ -543,7 +547,7 @@ fun InteractiveSynthesisCanvas(
                     val pt = tf.toScreen(atom.x, atom.y)
                     val fg = elementColor(atom.element, isDark, bondColor)
                     val textWidth = paint.measureText(label)
-                    val bgRadius = max(textWidth * 0.56f, textSizePx * 0.62f)
+                    val bgRadius = max(textWidth * 0.56f, textSizePx * 0.60f)
 
                     drawCircle(
                         color = labelBg,
@@ -557,14 +561,14 @@ fun InteractiveSynthesisCanvas(
                 }
             }
 
-            // Corner Overlay Controls: Show Hotspots Toggle (Top-Left)
+            // Corner Control: Hotspots On/Off Toggle Pill (Top-Left)
             Surface(
                 onClick = onToggleHotspots,
                 shape = RoundedCornerShape(20.dp),
                 color = if (showHotspots) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.92f)
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f)
                 } else {
-                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f)
+                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.94f)
                 },
                 border = BorderStroke(
                     width = 1.dp,
@@ -596,7 +600,7 @@ fun InteractiveSynthesisCanvas(
                         modifier = Modifier.size(15.dp)
                     )
                     Text(
-                        text = if (showHotspots) "Show Hotspots" else "Hotspots Off",
+                        text = if (showHotspots) "Hotspots: On" else "Hotspots: Off",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.SemiBold,
                         color = if (showHotspots) {
@@ -613,7 +617,7 @@ fun InteractiveSynthesisCanvas(
             // Fit / Reset Zoom (Top-Right)
             Surface(
                 shape = CircleShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.9f),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.92f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
@@ -635,39 +639,39 @@ fun InteractiveSynthesisCanvas(
                 }
             }
 
-            // Subtle Hotspot Legend Strip (Bottom-Left)
+            // 4-Tone Color-Coded Legend Strip (Bottom-Start)
             if (showHotspots) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
                     border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         LegendDot(color = hotspotColor(HotspotTone.FUNCTIONAL_GROUP, isDark), label = "FG")
-                        LegendDot(color = hotspotColor(HotspotTone.ACTIVATED_CH, isDark), label = "Active C–H")
-                        LegendDot(color = hotspotColor(HotspotTone.ACIDIC_OR_DEACTIVATED_CH, isDark), label = "α / Deact.")
+                        LegendDot(color = hotspotColor(HotspotTone.FAVORED_CH, isDark), label = "EAS/Bz")
+                        LegendDot(color = hotspotColor(HotspotTone.ACIDIC_OR_BETA, isDark), label = "α/β")
+                        LegendDot(color = hotspotColor(HotspotTone.DEACTIVATED_CH, isDark), label = "Deact.")
                     }
                 }
             }
 
-            // Tap prompt when nothing is selected yet
-            if (selectedSite == null) {
+            if (selectedBundle == null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.9f),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.92f),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(horizontal = 10.dp, vertical = 8.dp)
                 ) {
                     Text(
-                        text = "Tap a ring or group",
+                        text = "Tap atom or group",
                         style = MaterialTheme.typography.labelSmall,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -684,11 +688,11 @@ private fun LegendDot(color: Color, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Box(
             modifier = Modifier
-                .size(8.dp)
+                .size(7.5.dp)
                 .clip(CircleShape)
                 .background(color)
         )
-        Spacer(modifier = Modifier.width(4.dp))
+        Spacer(modifier = Modifier.width(3.5.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
@@ -738,7 +742,6 @@ private fun DrawScope.drawBond(
     val nx = -dy / len
     val ny = dx / len
 
-    // Aromatic rings use a crisp hexagon skeleton + inner circle (avoid cluttered alternating double lines)
     if (isAromaticBond) {
         drawLine(color, p1, p2, strokeWidth = strokeWidth, cap = StrokeCap.Round)
         return
