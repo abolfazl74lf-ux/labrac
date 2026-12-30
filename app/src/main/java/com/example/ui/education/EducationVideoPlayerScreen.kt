@@ -8,12 +8,18 @@ import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
 import android.net.Uri
 import android.view.ViewGroup
+import android.view.Window
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,51 +35,71 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ClosedCaption
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.MusicNote
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
@@ -88,16 +114,17 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
-import java.io.File
 
 private val PLAYBACK_SPEEDS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
 /**
- * Full-screen Media3 ExoPlayer dialog streaming AES-128-CTR `.enc` lesson videos purely in RAM
- * with instant random-access seeking, switchable English / فارسی WebVTT subtitles,
- * speed control (0.75x–2.0x), fullscreen orientation toggle, and Previous/Next navigation.
+ * Sleek, distraction-free fullscreen-capable Media3 video player with:
+ * - True landscape fullscreen with transient system bars and rotation-safe playback
+ * - Compact `⋮` settings `ModalBottomSheet` (Subtitles EN/FA/Off, Speed, Completed toggle)
+ * - Independent background MP3 Study Music player (`handleAudioFocus = false` on silent video)
  */
 @OptIn(UnstableApi::class)
+@kotlin.OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EducationVideoPlayerScreen(
     courseTitle: String,
@@ -138,7 +165,6 @@ fun EducationVideoPlayerScreen(
     val hasEn = enSubtitleFile != null
     val hasFa = faSubtitleFile != null
 
-    // Effective active language falls back gracefully when a single lesson misses the preferred track.
     var activeSubtitleLang by remember(activeLesson.id, preferredSubtitleLang, hasEn, hasFa) {
         val resolved = when (preferredSubtitleLang) {
             EducationProgressState.SUBTITLE_LANG_EN -> when {
@@ -158,24 +184,74 @@ fun EducationVideoPlayerScreen(
 
     var playbackSpeed by rememberSaveable { mutableFloatStateOf(1.0f) }
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(true) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showLandscapeMusicSheet by remember { mutableStateOf(false) }
     var playbackError by remember(activeLesson.id) { mutableStateOf<String?>(null) }
 
-    val exoPlayer = remember(context) {
+    // Background Study Music state (survives Previous/Next lesson switches)
+    var musicPlaylist by remember { mutableStateOf<List<StudyMusicTrack>>(emptyList()) }
+    var currentTrackIndex by remember { mutableIntStateOf(0) }
+    var isMusicPlaying by remember { mutableStateOf(false) }
+    var isMusicLoopEnabled by rememberSaveable { mutableStateOf(true) }
+    var musicVolume by rememberSaveable { mutableFloatStateOf(0.75f) }
+
+    // Silent Video ExoPlayer — NEVER grabs audio focus so background music keeps playing uninterrupted.
+    val videoPlayer = remember(context) {
         val routingFactory = EncryptedAwareDataSourceFactory(context)
         ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(routingFactory))
+            .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus = */ false)
             .build()
             .apply {
+                volume = 0f
                 playWhenReady = true
             }
     }
 
-    // Load the active lesson media item and attach available WebVTT subtitle tracks.
+    // Independent Background Music ExoPlayer
+    val musicPlayer = remember(context) {
+        val musicAttrs = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+        ExoPlayer.Builder(context)
+            .setAudioAttributes(musicAttrs, /* handleAudioFocus = */ true)
+            .build()
+            .apply {
+                repeatMode = Player.REPEAT_MODE_ALL
+                volume = 0.75f
+            }
+    }
+
+    val musicPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            val tracks = uris.map { uri ->
+                persistAudioReadPermission(context, uri)
+                StudyMusicTrack(uri = uri, title = resolveAudioTrackTitle(context, uri))
+            }
+            musicPlaylist = tracks
+            currentTrackIndex = 0
+            musicPlayer.setMediaItems(tracks.map { MediaItem.fromUri(it.uri) }, 0, 0L)
+            musicPlayer.repeatMode = when {
+                !isMusicLoopEnabled -> Player.REPEAT_MODE_OFF
+                tracks.size == 1 -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_ALL
+            }
+            musicPlayer.volume = musicVolume
+            musicPlayer.prepare()
+            musicPlayer.playWhenReady = true
+        }
+    }
+
+    // Load active lesson video and attach available WebVTT tracks
     LaunchedEffect(videoFile?.absolutePath, enSubtitleFile?.absolutePath, faSubtitleFile?.absolutePath) {
         playbackError = null
         if (videoFile == null || !videoFile.exists()) {
             playbackError = "This lesson file is missing. Try re-importing the course pack."
-            exoPlayer.clearMediaItems()
+            videoPlayer.clearMediaItems()
             return@LaunchedEffect
         }
 
@@ -212,15 +288,16 @@ fun EducationVideoPlayerScreen(
             .setSubtitleConfigurations(subtitleConfigs)
             .build()
 
-        exoPlayer.setMediaItem(mediaItem)
-        exoPlayer.setPlaybackSpeed(playbackSpeed)
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+        videoPlayer.setMediaItem(mediaItem)
+        videoPlayer.volume = 0f
+        videoPlayer.setPlaybackSpeed(playbackSpeed)
+        videoPlayer.prepare()
+        videoPlayer.playWhenReady = true
     }
 
-    // Apply live subtitle track selection whenever the user switches EN / FA / Off.
+    // Live subtitle track switch
     LaunchedEffect(activeSubtitleLang, activeLesson.id) {
-        val builder = exoPlayer.trackSelectionParameters.buildUpon()
+        val builder = videoPlayer.trackSelectionParameters.buildUpon()
         when (activeSubtitleLang) {
             EducationProgressState.SUBTITLE_LANG_EN -> {
                 builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
@@ -234,14 +311,27 @@ fun EducationVideoPlayerScreen(
                 builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             }
         }
-        exoPlayer.trackSelectionParameters = builder.build()
+        videoPlayer.trackSelectionParameters = builder.build()
     }
 
     LaunchedEffect(playbackSpeed) {
-        exoPlayer.setPlaybackSpeed(playbackSpeed)
+        videoPlayer.setPlaybackSpeed(playbackSpeed)
     }
 
-    DisposableEffect(exoPlayer, activeLesson.id) {
+    LaunchedEffect(musicVolume) {
+        musicPlayer.volume = musicVolume
+    }
+
+    LaunchedEffect(isMusicLoopEnabled, musicPlaylist.size) {
+        musicPlayer.repeatMode = when {
+            !isMusicLoopEnabled -> Player.REPEAT_MODE_OFF
+            musicPlaylist.size == 1 -> Player.REPEAT_MODE_ONE
+            else -> Player.REPEAT_MODE_ALL
+        }
+    }
+
+    // Listeners for video & music players
+    DisposableEffect(videoPlayer, activeLesson.id) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_ENDED) {
@@ -253,33 +343,38 @@ fun EducationVideoPlayerScreen(
                 playbackError = "Unable to play this encrypted lesson (${error.errorCodeName})."
             }
         }
-        exoPlayer.addListener(listener)
-        onDispose { exoPlayer.removeListener(listener) }
+        videoPlayer.addListener(listener)
+        onDispose { videoPlayer.removeListener(listener) }
     }
 
-    // Pause on background and release player + restore orientation cleanly on exit.
-    DisposableEffect(lifecycleOwner, exoPlayer) {
+    DisposableEffect(musicPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                isMusicPlaying = isPlaying
+            }
+
+            override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+                val idx = musicPlayer.currentMediaItemIndex
+                if (idx >= 0) currentTrackIndex = idx
+            }
+        }
+        musicPlayer.addListener(listener)
+        onDispose { musicPlayer.removeListener(listener) }
+    }
+
+    // Pause both players when app goes to background; release cleanly when leaving screen
+    DisposableEffect(lifecycleOwner, videoPlayer, musicPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_PAUSE) {
-                exoPlayer.pause()
+                videoPlayer.pause()
+                musicPlayer.pause()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            exoPlayer.release()
-        }
-    }
-
-    DisposableEffect(isFullscreen, activity) {
-        val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        if (isFullscreen) {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
-        onDispose {
-            activity?.requestedOrientation = previousOrientation
+            videoPlayer.release()
+            musicPlayer.release()
         }
     }
 
@@ -299,399 +394,291 @@ fun EducationVideoPlayerScreen(
             decorFitsSystemWindows = false
         )
     ) {
+        val view = LocalView.current
+        val dialogWindow = (view.parent as? DialogWindowProvider)?.window
+
+        // Manage orientation and immersive transient system bars cleanly
+        DisposableEffect(isFullscreen, activity, dialogWindow) {
+            val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            if (isFullscreen) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                dialogWindow?.let { setSystemBarsVisible(it, visible = false) }
+                activity?.window?.let { setSystemBarsVisible(it, visible = false) }
+            } else {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                dialogWindow?.let { setSystemBarsVisible(it, visible = true) }
+                activity?.window?.let { setSystemBarsVisible(it, visible = true) }
+                controlsVisible = true
+            }
+            onDispose {
+                activity?.requestedOrientation = previousOrientation
+                dialogWindow?.let { setSystemBarsVisible(it, visible = true) }
+                activity?.window?.let { setSystemBarsVisible(it, visible = true) }
+            }
+        }
+
+        val ccBadgeText = when (activeSubtitleLang) {
+            EducationProgressState.SUBTITLE_LANG_EN -> "EN"
+            EducationProgressState.SUBTITLE_LANG_FA -> "فا"
+            else -> "CC"
+        }
+
         Surface(
             modifier = Modifier
                 .fillMaxSize()
                 .background(Color(0xFF0A0D12))
-                .systemBarsPadding()
+                .then(if (isFullscreen) Modifier else Modifier.systemBarsPadding())
                 .testTag("education_video_player_screen"),
             color = Color(0xFF0A0D12)
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // Header bar (compact in fullscreen mode)
-                if (!isFullscreen) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = closePlayer,
-                            modifier = Modifier.testTag("player_close_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Close player",
-                                tint = Color.White
-                            )
-                        }
-
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 4.dp)
-                        ) {
-                            Text(
-                                text = "Lesson ${activeLesson.order} • ${activeLesson.title}",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = activeLesson.persianTitle?.takeIf { it.isNotBlank() } ?: courseTitle,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.72f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { onToggleWatched(activeLesson.id) },
-                            modifier = Modifier.testTag("player_watched_toggle")
-                        ) {
-                            Icon(
-                                imageVector = if (isWatched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
-                                contentDescription = if (isWatched) "Marked watched" else "Mark watched",
-                                tint = if (isWatched) Color(0xFF4ADE80) else Color.White.copy(alpha = 0.78f)
-                            )
-                        }
-
-                        IconButton(
-                            onClick = { isFullscreen = true },
-                            modifier = Modifier.testTag("player_fullscreen_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Fullscreen,
-                                contentDescription = "Enter fullscreen",
-                                tint = Color.White
-                            )
-                        }
-                    }
-                }
-
-                // Video surface
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (isFullscreen) Modifier.weight(1f)
-                            else Modifier
-                                .weight(1f, fill = false)
-                                .aspectRatio(16f / 9f)
-                        )
-                        .background(Color.Black),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (playbackError != null) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.Lock,
-                                contentDescription = null,
-                                tint = Color(0xFFF87171),
-                                modifier = Modifier.size(32.dp)
-                            )
-                            Text(
-                                text = playbackError.orEmpty(),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color.White
-                            )
-                        }
-                    } else {
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    layoutParams = FrameLayout.LayoutParams(
-                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                    )
-                                    useController = true
-                                    controllerShowTimeoutMs = 3000
-                                    setShowSubtitleButton(false)
-                                    subtitleView?.apply {
-                                        setApplyEmbeddedStyles(false)
-                                        setApplyEmbeddedFontSizes(false)
-                                        setStyle(
-                                            CaptionStyleCompat(
-                                                AndroidColor.WHITE,
-                                                AndroidColor.argb(195, 12, 16, 24),
-                                                AndroidColor.TRANSPARENT,
-                                                CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                                                AndroidColor.BLACK,
-                                                Typeface.SANS_SERIF
-                                            )
-                                        )
-                                        setFractionalTextSize(0.055f)
-                                        setBottomPaddingFraction(0.06f)
-                                    }
-                                    player = exoPlayer
-                                }
-                            },
-                            update = { view ->
-                                if (view.player !== exoPlayer) {
-                                    view.player = exoPlayer
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize()
+            Box(modifier = Modifier.fillMaxSize()) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Portrait compact top bar
+                    if (!isFullscreen) {
+                        PlayerOverlayBar(
+                            lessonTitle = "Lesson ${activeLesson.order} • ${activeLesson.title}",
+                            ccBadgeText = ccBadgeText,
+                            ccActive = activeSubtitleLang != EducationProgressState.SUBTITLE_LANG_OFF,
+                            isFullscreen = false,
+                            showMusicButton = false,
+                            musicPlaying = isMusicPlaying,
+                            useScrim = false,
+                            onBack = closePlayer,
+                            onOpenMusic = { showLandscapeMusicSheet = true },
+                            onOpenSettings = { showSettingsSheet = true },
+                            onToggleFullscreen = { isFullscreen = true }
                         )
                     }
 
-                    if (isFullscreen) {
-                        IconButton(
-                            onClick = { isFullscreen = false },
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(12.dp)
-                                .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
-                                .testTag("player_exit_fullscreen_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.FullscreenExit,
-                                contentDescription = "Exit fullscreen",
-                                tint = Color.White
-                            )
-                        }
-                    }
-                }
-
-                // Controls below the video frame (Subtitles selector, Speed selector, Prev/Next)
-                if (!isFullscreen) {
-                    Column(
+                    // Video frame (16:9 in Portrait, 100% fillMaxSize in Landscape Fullscreen)
+                    Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .weight(1f)
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                            .then(
+                                if (isFullscreen) Modifier.weight(1f)
+                                else Modifier.aspectRatio(16f / 9f)
+                            )
+                            .background(Color.Black),
+                        contentAlignment = Alignment.Center
                     ) {
-                        // Subtitles selector bar
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFF151B26),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        if (playbackError != null) {
                             Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ClosedCaption,
-                                        contentDescription = null,
-                                        tint = Color(0xFF93C5FD),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "Subtitles",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = Color.White
-                                    )
-                                    if (!hasEn && hasFa) {
-                                        Text(
-                                            text = "• فارسی only for this lesson",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White.copy(alpha = 0.6f)
-                                        )
-                                    } else if (hasEn && !hasFa) {
-                                        Text(
-                                            text = "• English only for this lesson",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = Color.White.copy(alpha = 0.6f)
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    SubtitleChip(
-                                        label = "English",
-                                        selected = activeSubtitleLang == EducationProgressState.SUBTITLE_LANG_EN,
-                                        enabled = hasEn,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("subtitle_chip_en"),
-                                        onClick = {
-                                            activeSubtitleLang = EducationProgressState.SUBTITLE_LANG_EN
-                                            onPreferredSubtitleLangChange(EducationProgressState.SUBTITLE_LANG_EN)
-                                        }
-                                    )
-                                    SubtitleChip(
-                                        label = "فارسی",
-                                        selected = activeSubtitleLang == EducationProgressState.SUBTITLE_LANG_FA,
-                                        enabled = hasFa,
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .testTag("subtitle_chip_fa"),
-                                        onClick = {
-                                            activeSubtitleLang = EducationProgressState.SUBTITLE_LANG_FA
-                                            onPreferredSubtitleLangChange(EducationProgressState.SUBTITLE_LANG_FA)
-                                        }
-                                    )
-                                    SubtitleChip(
-                                        label = "Off",
-                                        selected = activeSubtitleLang == EducationProgressState.SUBTITLE_LANG_OFF,
-                                        enabled = true,
-                                        modifier = Modifier
-                                            .weight(0.8f)
-                                            .testTag("subtitle_chip_off"),
-                                        onClick = {
-                                            activeSubtitleLang = EducationProgressState.SUBTITLE_LANG_OFF
-                                            onPreferredSubtitleLangChange(EducationProgressState.SUBTITLE_LANG_OFF)
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        // Playback speed bar
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = Color(0xFF151B26),
-                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f)),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Speed,
-                                        contentDescription = null,
-                                        tint = Color(0xFF93C5FD),
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Text(
-                                        text = "Playback Speed",
-                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                        color = Color.White
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .horizontalScroll(rememberScrollState()),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    PLAYBACK_SPEEDS.forEach { speed ->
-                                        val isSelected = playbackSpeed == speed
-                                        val label = if (speed == 1.0f) "1.0x" else "${speed}x"
-                                        FilterChip(
-                                            selected = isSelected,
-                                            onClick = { playbackSpeed = speed },
-                                            label = {
-                                                Text(
-                                                    text = label,
-                                                    fontSize = 12.sp,
-                                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                                                )
-                                            },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                containerColor = Color(0xFF1E2636),
-                                                labelColor = Color.White.copy(alpha = 0.85f),
-                                                selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                            ),
-                                            modifier = Modifier
-                                                .heightIn(min = 48.dp)
-                                                .testTag("speed_chip_${label.replace('.', '_')}")
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Encryption status hint
-                        if (activeLesson.isEncrypted) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Lock,
                                     contentDescription = null,
-                                    tint = Color(0xFF4ADE80),
-                                    modifier = Modifier.size(14.dp)
+                                    tint = Color(0xFFF87171),
+                                    modifier = Modifier.size(32.dp)
                                 )
                                 Text(
-                                    text = "Encrypted offline lesson — decrypted securely in RAM only",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White.copy(alpha = 0.65f)
+                                    text = playbackError.orEmpty(),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color.White,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        } else {
+                            AndroidView(
+                                factory = { ctx ->
+                                    PlayerView(ctx).apply {
+                                        layoutParams = FrameLayout.LayoutParams(
+                                            ViewGroup.LayoutParams.MATCH_PARENT,
+                                            ViewGroup.LayoutParams.MATCH_PARENT
+                                        )
+                                        useController = true
+                                        controllerShowTimeoutMs = 3000
+                                        setShowSubtitleButton(false)
+                                        setControllerVisibilityListener(
+                                            PlayerView.ControllerVisibilityListener { visibility ->
+                                                controlsVisible = visibility == android.view.View.VISIBLE
+                                            }
+                                        )
+                                        subtitleView?.apply {
+                                            setApplyEmbeddedStyles(false)
+                                            setApplyEmbeddedFontSizes(false)
+                                            setStyle(
+                                                CaptionStyleCompat(
+                                                    AndroidColor.WHITE,
+                                                    AndroidColor.argb(195, 12, 16, 24),
+                                                    AndroidColor.TRANSPARENT,
+                                                    CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                                                    AndroidColor.BLACK,
+                                                    Typeface.SANS_SERIF
+                                                )
+                                            )
+                                            setFractionalTextSize(0.055f)
+                                            setBottomPaddingFraction(0.06f)
+                                        }
+                                        player = videoPlayer
+                                    }
+                                },
+                                update = { view ->
+                                    if (view.player !== videoPlayer) {
+                                        view.player = videoPlayer
+                                    }
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+
+                        // Auto-hiding top overlay bar in Landscape Fullscreen
+                        if (isFullscreen) {
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = controlsVisible,
+                                enter = fadeIn(),
+                                exit = fadeOut(),
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                            ) {
+                                PlayerOverlayBar(
+                                    lessonTitle = "Lesson ${activeLesson.order} • ${activeLesson.title}",
+                                    ccBadgeText = ccBadgeText,
+                                    ccActive = activeSubtitleLang != EducationProgressState.SUBTITLE_LANG_OFF,
+                                    isFullscreen = true,
+                                    showMusicButton = true,
+                                    musicPlaying = isMusicPlaying,
+                                    useScrim = true,
+                                    onBack = { isFullscreen = false },
+                                    onOpenMusic = { showLandscapeMusicSheet = true },
+                                    onOpenSettings = { showSettingsSheet = true },
+                                    onToggleFullscreen = { isFullscreen = false }
                                 )
                             }
                         }
+                    }
 
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        // Previous / Next Lesson bar
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                    // Clean distraction-free Portrait area below video: lesson context + Study Music Player + Prev/Next
+                    if (!isFullscreen) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            TextButton(
-                                onClick = { previousLesson?.let(onSelectLesson) },
-                                enabled = previousLesson != null,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("player_previous_lesson_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = if (previousLesson != null) Color.White else Color.White.copy(alpha = 0.3f)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
+                            // Compact lesson info header (clean, minimal)
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = "Previous",
-                                    color = if (previousLesson != null) Color.White else Color.White.copy(alpha = 0.3f),
-                                    fontWeight = FontWeight.SemiBold
+                                    text = activeLesson.title,
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (!activeLesson.persianTitle.isNullOrBlank()) {
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                                        Text(
+                                            text = activeLesson.persianTitle,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = Color.White.copy(alpha = 0.68f),
+                                            textAlign = TextAlign.Start,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = courseTitle,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White.copy(alpha = 0.45f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
 
-                            Text(
-                                text = "${if (currentIndex >= 0) currentIndex + 1 else activeLesson.order} / ${lessons.size}",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                color = Color.White.copy(alpha = 0.7f)
+                            // Built-in Background MP3 Study Music Player
+                            StudyMusicPlayerCard(
+                                playlist = musicPlaylist,
+                                currentTrackIndex = currentTrackIndex,
+                                isPlaying = isMusicPlaying,
+                                isLoopEnabled = isMusicLoopEnabled,
+                                volume = musicVolume,
+                                onPickMusic = { musicPickerLauncher.launch(arrayOf("audio/*")) },
+                                onTogglePlayPause = {
+                                    if (musicPlayer.isPlaying) musicPlayer.pause() else musicPlayer.play()
+                                },
+                                onNextTrack = {
+                                    if (musicPlaylist.size > 1) {
+                                        val nextIdx = (currentTrackIndex + 1) % musicPlaylist.size
+                                        musicPlayer.seekToDefaultPosition(nextIdx)
+                                        currentTrackIndex = nextIdx
+                                        musicPlayer.play()
+                                    }
+                                },
+                                onToggleLoop = { isMusicLoopEnabled = !isMusicLoopEnabled },
+                                onVolumeChange = { musicVolume = it },
+                                onClearPlaylist = {
+                                    musicPlayer.stop()
+                                    musicPlayer.clearMediaItems()
+                                    musicPlaylist = emptyList()
+                                    currentTrackIndex = 0
+                                    isMusicPlaying = false
+                                }
                             )
 
-                            TextButton(
-                                onClick = { nextLesson?.let(onSelectLesson) },
-                                enabled = nextLesson != null,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("player_next_lesson_button")
+                            Spacer(modifier = Modifier.weight(1f))
+
+                            // Compact Bottom Navigation Row: <- Previous | 8 / 9 | Next ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
+                                TextButton(
+                                    onClick = { previousLesson?.let(onSelectLesson) },
+                                    enabled = previousLesson != null,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("player_previous_lesson_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = if (previousLesson != null) Color.White else Color.White.copy(alpha = 0.28f)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Previous",
+                                        color = if (previousLesson != null) Color.White else Color.White.copy(alpha = 0.28f),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+
                                 Text(
-                                    text = "Next",
-                                    color = if (nextLesson != null) Color.White else Color.White.copy(alpha = 0.3f),
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "${if (currentIndex >= 0) currentIndex + 1 else activeLesson.order} / ${lessons.size}",
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = Color.White.copy(alpha = 0.72f)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp),
-                                    tint = if (nextLesson != null) Color.White else Color.White.copy(alpha = 0.3f)
-                                )
+
+                                TextButton(
+                                    onClick = { nextLesson?.let(onSelectLesson) },
+                                    enabled = nextLesson != null,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("player_next_lesson_button")
+                                ) {
+                                    Text(
+                                        text = "Next",
+                                        color = if (nextLesson != null) Color.White else Color.White.copy(alpha = 0.28f),
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp),
+                                        tint = if (nextLesson != null) Color.White else Color.White.copy(alpha = 0.28f)
+                                    )
+                                }
                             }
                         }
                     }
@@ -699,10 +686,365 @@ fun EducationVideoPlayerScreen(
             }
         }
     }
+
+    // Sleek `⋮` Player Settings ModalBottomSheet
+    if (showSettingsSheet) {
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showSettingsSheet = false },
+            sheetState = sheetState,
+            containerColor = Color(0xFF151C28),
+            contentColor = Color.White
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                Text(
+                    text = "Player Settings",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White
+                )
+
+                // 1. Subtitles
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.ClosedCaption,
+                            contentDescription = null,
+                            tint = Color(0xFF93C5FD),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Subtitles",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SheetSubtitleChip(
+                            label = "English",
+                            selected = activeSubtitleLang == EducationProgressState.SUBTITLE_LANG_EN,
+                            enabled = hasEn,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("subtitle_chip_en"),
+                            onClick = {
+                                activeSubtitleLang = EducationProgressState.SUBTITLE_LANG_EN
+                                onPreferredSubtitleLangChange(EducationProgressState.SUBTITLE_LANG_EN)
+                            }
+                        )
+                        SheetSubtitleChip(
+                            label = "فارسی",
+                            selected = activeSubtitleLang == EducationProgressState.SUBTITLE_LANG_FA,
+                            enabled = hasFa,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("subtitle_chip_fa"),
+                            onClick = {
+                                activeSubtitleLang = EducationProgressState.SUBTITLE_LANG_FA
+                                onPreferredSubtitleLangChange(EducationProgressState.SUBTITLE_LANG_FA)
+                            }
+                        )
+                        SheetSubtitleChip(
+                            label = "Off",
+                            selected = activeSubtitleLang == EducationProgressState.SUBTITLE_LANG_OFF,
+                            enabled = true,
+                            modifier = Modifier
+                                .weight(0.8f)
+                                .testTag("subtitle_chip_off"),
+                            onClick = {
+                                activeSubtitleLang = EducationProgressState.SUBTITLE_LANG_OFF
+                                onPreferredSubtitleLangChange(EducationProgressState.SUBTITLE_LANG_OFF)
+                            }
+                        )
+                    }
+                }
+
+                // 2. Playback Speed
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Speed,
+                            contentDescription = null,
+                            tint = Color(0xFF93C5FD),
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Playback Speed",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                    }
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(PLAYBACK_SPEEDS) { speed ->
+                            val isSelected = playbackSpeed == speed
+                            val label = if (speed == 1.0f) "1.0x" else "${speed}x"
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { playbackSpeed = speed },
+                                label = {
+                                    Text(
+                                        text = label,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = Color(0xFF1E2736),
+                                    labelColor = Color.White.copy(alpha = 0.88f),
+                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("speed_chip_${label.replace('.', '_')}")
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                // 3. Lesson Completed Toggle
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = if (isWatched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
+                            contentDescription = null,
+                            tint = if (isWatched) Color(0xFF4ADE80) else Color.White.copy(alpha = 0.7f),
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Mark Lesson as Completed",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                            color = Color.White
+                        )
+                    }
+                    Switch(
+                        checked = isWatched,
+                        onCheckedChange = { onToggleWatched(activeLesson.id) },
+                        modifier = Modifier.testTag("player_watched_toggle")
+                    )
+                }
+
+                // 4. Subtle footer note
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Lock,
+                        contentDescription = null,
+                        tint = Color(0xFF4ADE80).copy(alpha = 0.85f),
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = "Encrypted offline lesson • Decrypted in RAM",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = Color.White.copy(alpha = 0.56f)
+                    )
+                }
+            }
+        }
+    }
+
+    // Landscape Fullscreen quick Study Music sheet
+    if (showLandscapeMusicSheet) {
+        val musicSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = { showLandscapeMusicSheet = false },
+            sheetState = musicSheetState,
+            containerColor = Color(0xFF101622),
+            contentColor = Color.White
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "Study Music",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White
+                )
+                StudyMusicPlayerCard(
+                    playlist = musicPlaylist,
+                    currentTrackIndex = currentTrackIndex,
+                    isPlaying = isMusicPlaying,
+                    isLoopEnabled = isMusicLoopEnabled,
+                    volume = musicVolume,
+                    onPickMusic = { musicPickerLauncher.launch(arrayOf("audio/*")) },
+                    onTogglePlayPause = {
+                        if (musicPlayer.isPlaying) musicPlayer.pause() else musicPlayer.play()
+                    },
+                    onNextTrack = {
+                        if (musicPlaylist.size > 1) {
+                            val nextIdx = (currentTrackIndex + 1) % musicPlaylist.size
+                            musicPlayer.seekToDefaultPosition(nextIdx)
+                            currentTrackIndex = nextIdx
+                            musicPlayer.play()
+                        }
+                    },
+                    onToggleLoop = { isMusicLoopEnabled = !isMusicLoopEnabled },
+                    onVolumeChange = { musicVolume = it },
+                    onClearPlaylist = {
+                        musicPlayer.stop()
+                        musicPlayer.clearMediaItems()
+                        musicPlaylist = emptyList()
+                        currentTrackIndex = 0
+                        isMusicPlaying = false
+                    }
+                )
+                Spacer(modifier = Modifier.height(4.dp))
+            }
+        }
+    }
 }
 
 @Composable
-private fun SubtitleChip(
+private fun PlayerOverlayBar(
+    lessonTitle: String,
+    ccBadgeText: String,
+    ccActive: Boolean,
+    isFullscreen: Boolean,
+    showMusicButton: Boolean,
+    musicPlaying: Boolean,
+    useScrim: Boolean,
+    onBack: () -> Unit,
+    onOpenMusic: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onToggleFullscreen: () -> Unit
+) {
+    val bgModifier = if (useScrim) {
+        Modifier.background(
+            Brush.verticalGradient(
+                colors = listOf(
+                    Color.Black.copy(alpha = 0.78f),
+                    Color.Transparent
+                )
+            )
+        )
+    } else {
+        Modifier
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(bgModifier)
+            .padding(horizontal = 4.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        IconButton(
+            onClick = onBack,
+            modifier = Modifier.testTag("player_close_button")
+        ) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                contentDescription = if (isFullscreen) "Exit fullscreen" else "Close player",
+                tint = Color.White
+            )
+        }
+
+        Text(
+            text = lessonTitle,
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(horizontal = 4.dp)
+        )
+
+        if (showMusicButton) {
+            IconButton(
+                onClick = onOpenMusic,
+                modifier = Modifier.testTag("player_landscape_music_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.MusicNote,
+                    contentDescription = "Study music",
+                    tint = if (musicPlaying) Color(0xFF93C5FD) else Color.White.copy(alpha = 0.85f)
+                )
+            }
+        }
+
+        // Compact quick CC status pill (tapping opens settings sheet)
+        Box(
+            modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .size(40.dp)
+                .clickable(onClick = onOpenSettings)
+                .testTag("player_cc_badge"),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = if (ccActive) Color(0xFF93C5FD).copy(alpha = 0.24f) else Color.White.copy(alpha = 0.12f),
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (ccActive) Color(0xFF93C5FD).copy(alpha = 0.65f) else Color.White.copy(alpha = 0.24f)
+                )
+            ) {
+                Text(
+                    text = ccBadgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (ccActive) Color(0xFFBFDBFE) else Color.White.copy(alpha = 0.72f),
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        IconButton(
+            onClick = onOpenSettings,
+            modifier = Modifier.testTag("player_settings_button")
+        ) {
+            Icon(
+                imageVector = Icons.Outlined.MoreVert,
+                contentDescription = "Player settings",
+                tint = Color.White
+            )
+        }
+
+        IconButton(
+            onClick = onToggleFullscreen,
+            modifier = Modifier.testTag("player_fullscreen_button")
+        ) {
+            Icon(
+                imageVector = if (isFullscreen) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen,
+                contentDescription = if (isFullscreen) "Exit fullscreen" else "Enter fullscreen",
+                tint = Color.White
+            )
+        }
+    }
+}
+
+@Composable
+private fun SheetSubtitleChip(
     label: String,
     selected: Boolean,
     enabled: Boolean,
@@ -724,15 +1066,25 @@ private fun SubtitleChip(
             }
         },
         colors = FilterChipDefaults.filterChipColors(
-            containerColor = Color(0xFF1E2636),
+            containerColor = Color(0xFF1E2736),
             labelColor = Color.White.copy(alpha = 0.88f),
             selectedContainerColor = MaterialTheme.colorScheme.primary,
             selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-            disabledContainerColor = Color(0xFF131822),
-            disabledLabelColor = Color.White.copy(alpha = 0.3f)
+            disabledContainerColor = Color(0xFF121822),
+            disabledLabelColor = Color.White.copy(alpha = 0.28f)
         ),
         modifier = modifier.heightIn(min = 48.dp)
     )
+}
+
+private fun setSystemBarsVisible(window: Window, visible: Boolean) {
+    val controller = WindowCompat.getInsetsController(window, window.decorView)
+    controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+    if (visible) {
+        controller.show(WindowInsetsCompat.Type.systemBars())
+    } else {
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+    }
 }
 
 /**

@@ -30,6 +30,7 @@ object EducationCatalog {
         EducationCourse(
             id = "excel_fundamentals",
             title = "Excel Fundamentals for Scientists",
+            shortTitle = "Excel Course",
             subtitle = "Spreadsheets, formulas, data organization & scientific charts",
             icon = Icons.Outlined.TableChart,
             languageBadge = "Silent Video • CC EN & فارسی",

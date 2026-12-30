@@ -161,4 +161,50 @@ class EncryptedFileDataSourceTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun decryptor_seekReusesFileHandleAcrossForwardAndBackwardJumps() {
+        val totalSize = 80_000
+        val plaintext = ByteArray(totalSize)
+        Random(99L).nextBytes(plaintext)
+        val ciphertext = encryptAesCtr(plaintext)
+
+        val tempFile = Files.createTempFile("labrac_seek_test", ".enc").toFile()
+        try {
+            tempFile.writeBytes(ciphertext)
+            com.example.ui.education.AesCtrRandomAccessDecryptor(tempFile).use { decryptor ->
+                decryptor.open(0L)
+                val jumpOffsets = listOf(65_539, 17, 79_900, 0, 1024, 33_333)
+                for (offset in jumpOffsets) {
+                    decryptor.seek(offset.toLong())
+                    val len = minOf(257, totalSize - offset)
+                    val out = ByteArray(len)
+                    val n = decryptor.read(out, 0, len)
+                    assertEquals(len, n)
+                    assertArrayEquals(
+                        "Jump seek mismatch at offset=$offset",
+                        plaintext.copyOfRange(offset, offset + len),
+                        out
+                    )
+                }
+            }
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun thumbnailExtractor_formatsDurationAndSanitizesCacheKeys() {
+        assertEquals("00:00", com.example.ui.education.EncryptedThumbnailExtractor.formatDurationMs(0L))
+        assertEquals("03:45", com.example.ui.education.EncryptedThumbnailExtractor.formatDurationMs(225_000L))
+        assertEquals("1:02:05", com.example.ui.education.EncryptedThumbnailExtractor.formatDurationMs(3_725_000L))
+        assertEquals(
+            "excel_fundamentals_excel_lesson_01",
+            com.example.ui.education.EncryptedThumbnailExtractor.buildCacheKey("excel_fundamentals", "excel_lesson_01")
+        )
+        assertEquals(
+            "course____evil_id",
+            com.example.ui.education.EncryptedThumbnailExtractor.buildCacheKey("course", "../evil/id")
+        )
+    }
 }

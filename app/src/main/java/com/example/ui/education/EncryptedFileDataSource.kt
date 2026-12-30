@@ -51,6 +51,17 @@ internal class AesCtrRandomAccessDecryptor(
         seekInternal(openedRaf, position)
     }
 
+    /**
+     * Repositions the underlying file and AES-CTR keystream to [position] without reopening the file.
+     */
+    fun seek(position: Long) {
+        val currentRaf = raf ?: throw IOException("Decryptor is not open")
+        if (position < 0L || position > fileLengthBytes) {
+            throw IOException("Seek position $position out of bounds for length $fileLengthBytes")
+        }
+        seekInternal(currentRaf, position)
+    }
+
     private fun seekInternal(openedRaf: RandomAccessFile, position: Long) {
         val blockIndex = position / AES_BLOCK_SIZE
         val blockOffset = (position % AES_BLOCK_SIZE).toInt()

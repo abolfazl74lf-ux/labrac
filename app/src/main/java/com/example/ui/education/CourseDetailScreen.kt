@@ -25,13 +25,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Download
@@ -39,7 +39,6 @@ import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FolderZip
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Language
-import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.VolumeOff
 import androidx.compose.material3.AlertDialog
@@ -164,7 +163,7 @@ fun CourseDetailScreen(
             TopAppBar(
                 title = {
                     Text(
-                        text = course?.title ?: "Course",
+                        text = course?.shortTitle ?: "Course",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -293,7 +292,7 @@ fun CourseDetailScreen(
                     // Course Overview & Action Card
                     item {
                         Surface(
-                            shape = RoundedCornerShape(18.dp),
+                            shape = RoundedCornerShape(16.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                             tonalElevation = 1.dp,
@@ -302,42 +301,46 @@ fun CourseDetailScreen(
                                 .testTag("course_overview_card")
                         ) {
                             Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Row(
-                                    verticalAlignment = Alignment.Top,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     Surface(
-                                        shape = RoundedCornerShape(14.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         color = iconContainerColor,
-                                        modifier = Modifier.size(48.dp)
+                                        modifier = Modifier.size(42.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = course.icon,
                                                 contentDescription = null,
                                                 tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(26.dp)
+                                                modifier = Modifier.size(22.dp)
                                             )
                                         }
                                     }
 
                                     Column(
                                         modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
                                         Text(
                                             text = course.title,
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurface
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = course.subtitle,
-                                            style = MaterialTheme.typography.bodyMedium,
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            lineHeight = 20.sp
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                            lineHeight = 17.sp
                                         )
                                     }
                                 }
@@ -571,131 +574,19 @@ fun CourseDetailScreen(
                             }
                         }
                     } else {
-                        item {
-                            Surface(
-                                shape = RoundedCornerShape(16.dp),
-                                color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    lessons.forEachIndexed { index, lesson ->
-                                        val isWatched = lesson.id in progressState.watchedLessonIds
-                                        val hasEn = !lesson.effectiveEnSubtitle.isNullOrBlank()
-                                        val hasFa = !lesson.effectiveFaSubtitle.isNullOrBlank()
-
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .heightIn(min = 68.dp)
-                                                .clickable { activeLesson = lesson }
-                                                .padding(start = 14.dp, end = 6.dp, top = 12.dp, bottom = 12.dp)
-                                                .testTag("course_lesson_row_${lesson.id}"),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(34.dp)
-                                                    .clip(CircleShape)
-                                                    .background(
-                                                        if (isWatched) successBg else iconContainerColor
-                                                    ),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                if (isWatched) {
-                                                    Icon(
-                                                        imageVector = Icons.Filled.CheckCircle,
-                                                        contentDescription = "Completed",
-                                                        tint = successFg,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                } else {
-                                                    Text(
-                                                        text = lesson.order.toString(),
-                                                        style = MaterialTheme.typography.labelLarge.copy(
-                                                            fontWeight = FontWeight.Bold,
-                                                            fontFeatureSettings = "tnum"
-                                                        ),
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                }
-                                            }
-
-                                            Spacer(modifier = Modifier.width(12.dp))
-
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                                            ) {
-                                                Text(
-                                                    text = lesson.title,
-                                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                if (!lesson.persianTitle.isNullOrBlank()) {
-                                                    Text(
-                                                        text = lesson.persianTitle,
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    if (lesson.durationLabel.isNotBlank()) {
-                                                        Text(
-                                                            text = lesson.durationLabel,
-                                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                                fontFeatureSettings = "tnum"
-                                                            ),
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                    if (hasEn) {
-                                                        SubtitleBadgePill("CC EN")
-                                                    }
-                                                    if (hasFa) {
-                                                        SubtitleBadgePill("CC فارسی")
-                                                    }
-                                                }
-                                            }
-
-                                            IconButton(
-                                                onClick = { viewModel.toggleLessonWatched(lesson.id) },
-                                                modifier = Modifier.testTag("course_lesson_watched_${lesson.id}")
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (isWatched) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircle,
-                                                    contentDescription = if (isWatched) "Mark unwatched" else "Mark as watched",
-                                                    tint = if (isWatched) successFg else MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-
-                                            IconButton(
-                                                onClick = { activeLesson = lesson },
-                                                modifier = Modifier.testTag("course_lesson_play_${lesson.id}")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Outlined.PlayCircleOutline,
-                                                    contentDescription = "Play ${lesson.title}",
-                                                    tint = MaterialTheme.colorScheme.primary
-                                                )
-                                            }
-                                        }
-
-                                        if (index < lessons.lastIndex) {
-                                            HorizontalDivider(
-                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
+                        items(
+                            items = lessons,
+                            key = { it.id }
+                        ) { lesson ->
+                            LessonVideoCard(
+                                courseId = course.id,
+                                lesson = lesson,
+                                installedPack = installedPack,
+                                isWatched = lesson.id in progressState.watchedLessonIds,
+                                successFg = successFg,
+                                onPlay = { activeLesson = lesson },
+                                onToggleWatched = { viewModel.toggleLessonWatched(lesson.id) }
+                            )
                         }
                     }
 

@@ -212,6 +212,7 @@ object CoursePackImporter {
             if (newDir.exists()) newDir.deleteRecursively()
             val legacyDir = File(context.applicationContext.filesDir, "education_packs/$safeId")
             if (legacyDir.exists()) legacyDir.deleteRecursively()
+            EncryptedThumbnailExtractor.clearCourseThumbnails(context, safeId)
         }
     }
 

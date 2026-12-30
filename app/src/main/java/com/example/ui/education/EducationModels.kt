@@ -40,6 +40,7 @@ data class EducationCourse(
     val title: String,
     val subtitle: String,
     val icon: ImageVector,
+    val shortTitle: String = title,
     val languageBadge: String = "Persian Audio • EN Subtitles",
     val downloadPageUrl: String = "",
     val isSilentVideo: Boolean = false,
