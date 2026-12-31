@@ -375,12 +375,15 @@ internal fun isSafeHttpUrl(url: String): Boolean {
     return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
 }
 
-internal fun openExternalCourseUrl(context: Context, url: String) {
-    if (!isSafeHttpUrl(url)) return
-    runCatching {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+internal fun openExternalCourseUrl(context: Context, url: String): Boolean {
+    if (!isSafeHttpUrl(url)) return false
+    return try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+        true
+    } catch (_: Exception) {
+        false
     }
 }

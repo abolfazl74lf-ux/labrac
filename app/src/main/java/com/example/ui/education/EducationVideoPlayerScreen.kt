@@ -4,11 +4,15 @@ import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
+import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.graphics.Typeface
+import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.view.ViewGroup
 import android.view.Window
+import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -37,7 +41,9 @@ import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
@@ -79,6 +85,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -137,6 +144,7 @@ fun EducationVideoPlayerScreen(
     onSelectLesson: (LessonItem) -> Unit,
     onMarkWatched: (String) -> Unit,
     onToggleWatched: (String) -> Unit,
+    onFullscreenChange: (Boolean) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -184,10 +192,21 @@ fun EducationVideoPlayerScreen(
 
     var playbackSpeed by rememberSaveable { mutableFloatStateOf(1.0f) }
     var isFullscreen by rememberSaveable { mutableStateOf(false) }
+    val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
+    val isEffectivelyFullscreen = isFullscreen || isLandscape
     var controlsVisible by remember { mutableStateOf(true) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showLandscapeMusicSheet by remember { mutableStateOf(false) }
     var playbackError by remember(activeLesson.id) { mutableStateOf<String?>(null) }
+    var subtitleAppearance by remember(context) { mutableStateOf(SubtitleAppearanceStore.load(context)) }
+
+    // Tell parent screen to hide underlying UI completely while fullscreen is active.
+    LaunchedEffect(isEffectivelyFullscreen) {
+        onFullscreenChange(isEffectivelyFullscreen)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onFullscreenChange(false) }
+    }
 
     // Background Study Music state (survives Previous/Next lesson switches)
     var musicPlaylist by remember { mutableStateOf<List<StudyMusicTrack>>(emptyList()) }
@@ -380,11 +399,30 @@ fun EducationVideoPlayerScreen(
 
     val closePlayer: () -> Unit = {
         activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        onFullscreenChange(false)
         onDismiss()
     }
 
+    val exitFullscreen: () -> Unit = {
+        isFullscreen = false
+        if (isLandscape) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        } else {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    // Release portrait lock once rotation has settled back to portrait.
+    LaunchedEffect(isFullscreen, isLandscape) {
+        if (isFullscreen) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else if (!isLandscape) {
+            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
     BackHandler {
-        if (isFullscreen) isFullscreen = false else closePlayer()
+        if (isEffectivelyFullscreen) exitFullscreen() else closePlayer()
     }
 
     Dialog(
@@ -397,23 +435,60 @@ fun EducationVideoPlayerScreen(
         val view = LocalView.current
         val dialogWindow = (view.parent as? DialogWindowProvider)?.window
 
-        // Manage orientation and immersive transient system bars cleanly
-        DisposableEffect(isFullscreen, activity, dialogWindow) {
-            val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            if (isFullscreen) {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                dialogWindow?.let { setSystemBarsVisible(it, visible = false) }
-                activity?.window?.let { setSystemBarsVisible(it, visible = false) }
+        // Always keep the dialog window strictly MATCH_PARENT with an opaque black backdrop
+        // so zero underlying Activity UI can ever bleed through edges or camera cutouts.
+        DisposableEffect(dialogWindow) {
+            dialogWindow?.let { win ->
+                win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                win.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
+                win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                WindowCompat.setDecorFitsSystemWindows(win, false)
+            }
+            onDispose { }
+        }
+
+        // Manage display cutouts, system bar colors, and immersive transient bars cleanly.
+        DisposableEffect(isEffectivelyFullscreen, activity, dialogWindow) {
+            val activityWin = activity?.window
+            @Suppress("DEPRECATION")
+            val prevActStatusColor = activityWin?.statusBarColor
+            @Suppress("DEPRECATION")
+            val prevActNavColor = activityWin?.navigationBarColor
+            val prevActCutout = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                activityWin?.attributes?.layoutInDisplayCutoutMode
+            } else null
+
+            if (isEffectivelyFullscreen) {
+                dialogWindow?.let { applyFullscreenWindowStyle(it, fullscreen = true) }
+                activityWin?.let { applyFullscreenWindowStyle(it, fullscreen = true) }
             } else {
-                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                dialogWindow?.let { setSystemBarsVisible(it, visible = true) }
-                activity?.window?.let { setSystemBarsVisible(it, visible = true) }
+                dialogWindow?.let { applyFullscreenWindowStyle(it, fullscreen = false) }
+                activityWin?.let { applyFullscreenWindowStyle(it, fullscreen = false) }
                 controlsVisible = true
             }
+
             onDispose {
-                activity?.requestedOrientation = previousOrientation
-                dialogWindow?.let { setSystemBarsVisible(it, visible = true) }
-                activity?.window?.let { setSystemBarsVisible(it, visible = true) }
+                dialogWindow?.let { applyFullscreenWindowStyle(it, fullscreen = false) }
+                activityWin?.let { win ->
+                    setSystemBarsVisible(win, visible = true)
+                    @Suppress("DEPRECATION")
+                    if (prevActStatusColor != null) win.statusBarColor = prevActStatusColor
+                    @Suppress("DEPRECATION")
+                    if (prevActNavColor != null) win.navigationBarColor = prevActNavColor
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && prevActCutout != null) {
+                        val lp = win.attributes
+                        lp.layoutInDisplayCutoutMode = prevActCutout
+                        win.attributes = lp
+                    }
+                }
+            }
+        }
+
+        // Restore activity orientation when leaving the player screen completely.
+        DisposableEffect(activity) {
+            val initialOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            onDispose {
+                activity?.requestedOrientation = initialOrientation
             }
         }
 
@@ -423,44 +498,43 @@ fun EducationVideoPlayerScreen(
             else -> "CC"
         }
 
-        Surface(
+        // Solid opaque full-screen backdrop eliminates any bleed-through during rotation or layout changes.
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0A0D12))
-                .then(if (isFullscreen) Modifier else Modifier.systemBarsPadding())
-                .testTag("education_video_player_screen"),
-            color = Color(0xFF0A0D12)
+                .background(if (isEffectivelyFullscreen) Color.Black else Color(0xFF0A0D12))
+                .then(if (isEffectivelyFullscreen) Modifier else Modifier.systemBarsPadding())
+                .testTag("education_video_player_screen")
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    // Portrait compact top bar
-                    if (!isFullscreen) {
-                        PlayerOverlayBar(
-                            lessonTitle = "Lesson ${activeLesson.order} • ${activeLesson.title}",
-                            ccBadgeText = ccBadgeText,
-                            ccActive = activeSubtitleLang != EducationProgressState.SUBTITLE_LANG_OFF,
-                            isFullscreen = false,
-                            showMusicButton = false,
-                            musicPlaying = isMusicPlaying,
-                            useScrim = false,
-                            onBack = closePlayer,
-                            onOpenMusic = { showLandscapeMusicSheet = true },
-                            onOpenSettings = { showSettingsSheet = true },
-                            onToggleFullscreen = { isFullscreen = true }
-                        )
-                    }
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Portrait compact top bar
+                if (!isEffectivelyFullscreen) {
+                    PlayerOverlayBar(
+                        lessonTitle = "Lesson ${activeLesson.order} • ${activeLesson.title}",
+                        ccBadgeText = ccBadgeText,
+                        ccActive = activeSubtitleLang != EducationProgressState.SUBTITLE_LANG_OFF,
+                        isFullscreen = false,
+                        showMusicButton = false,
+                        musicPlaying = isMusicPlaying,
+                        useScrim = false,
+                        onBack = closePlayer,
+                        onOpenMusic = { showLandscapeMusicSheet = true },
+                        onOpenSettings = { showSettingsSheet = true },
+                        onToggleFullscreen = { isFullscreen = true }
+                    )
+                }
 
-                    // Video frame (16:9 in Portrait, 100% fillMaxSize in Landscape Fullscreen)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (isFullscreen) Modifier.weight(1f)
-                                else Modifier.aspectRatio(16f / 9f)
-                            )
-                            .background(Color.Black),
-                        contentAlignment = Alignment.Center
-                    ) {
+                // Video frame (16:9 in Portrait, 100% fillMaxSize in Landscape Fullscreen)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isEffectivelyFullscreen) Modifier.fillMaxSize()
+                            else Modifier.aspectRatio(16f / 9f)
+                        )
+                        .background(Color.Black),
+                    contentAlignment = Alignment.Center
+                ) {
                         if (playbackError != null) {
                             Column(
                                 modifier = Modifier.padding(24.dp),
@@ -490,28 +564,14 @@ fun EducationVideoPlayerScreen(
                                         )
                                         useController = true
                                         controllerShowTimeoutMs = 3000
+                                        setShutterBackgroundColor(AndroidColor.BLACK)
                                         setShowSubtitleButton(false)
                                         setControllerVisibilityListener(
                                             PlayerView.ControllerVisibilityListener { visibility ->
                                                 controlsVisible = visibility == android.view.View.VISIBLE
                                             }
                                         )
-                                        subtitleView?.apply {
-                                            setApplyEmbeddedStyles(false)
-                                            setApplyEmbeddedFontSizes(false)
-                                            setStyle(
-                                                CaptionStyleCompat(
-                                                    AndroidColor.WHITE,
-                                                    AndroidColor.argb(195, 12, 16, 24),
-                                                    AndroidColor.TRANSPARENT,
-                                                    CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
-                                                    AndroidColor.BLACK,
-                                                    Typeface.SANS_SERIF
-                                                )
-                                            )
-                                            setFractionalTextSize(0.055f)
-                                            setBottomPaddingFraction(0.06f)
-                                        }
+                                        applySubtitleAppearance(subtitleView, subtitleAppearance)
                                         player = videoPlayer
                                     }
                                 },
@@ -519,13 +579,14 @@ fun EducationVideoPlayerScreen(
                                     if (view.player !== videoPlayer) {
                                         view.player = videoPlayer
                                     }
+                                    applySubtitleAppearance(view.subtitleView, subtitleAppearance)
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
 
                         // Auto-hiding top overlay bar in Landscape Fullscreen
-                        if (isFullscreen) {
+                        if (isEffectivelyFullscreen) {
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = controlsVisible,
                                 enter = fadeIn(),
@@ -542,17 +603,17 @@ fun EducationVideoPlayerScreen(
                                     showMusicButton = true,
                                     musicPlaying = isMusicPlaying,
                                     useScrim = true,
-                                    onBack = { isFullscreen = false },
+                                    onBack = exitFullscreen,
                                     onOpenMusic = { showLandscapeMusicSheet = true },
                                     onOpenSettings = { showSettingsSheet = true },
-                                    onToggleFullscreen = { isFullscreen = false }
+                                    onToggleFullscreen = exitFullscreen
                                 )
                             }
                         }
                     }
 
                     // Clean distraction-free Portrait area below video: lesson context + Study Music Player + Prev/Next
-                    if (!isFullscreen) {
+                    if (!isEffectivelyFullscreen) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -682,7 +743,6 @@ fun EducationVideoPlayerScreen(
                             }
                         }
                     }
-                }
             }
         }
     }
@@ -699,6 +759,7 @@ fun EducationVideoPlayerScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp)
                     .padding(bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
@@ -818,7 +879,23 @@ fun EducationVideoPlayerScreen(
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
-                // 3. Lesson Completed Toggle
+                // 3. Subtitle Appearance (live color, opacity, edge style + reset)
+                SubtitleAppearanceSection(
+                    appearance = subtitleAppearance,
+                    onAppearanceChange = { updated ->
+                        subtitleAppearance = updated
+                        SubtitleAppearanceStore.save(context, updated)
+                    },
+                    onReset = {
+                        val defaults = SubtitleAppearance.DEFAULT
+                        subtitleAppearance = defaults
+                        SubtitleAppearanceStore.save(context, defaults)
+                    }
+                )
+
+                HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+
+                // 4. Lesson Completed Toggle
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1075,6 +1152,27 @@ private fun SheetSubtitleChip(
         ),
         modifier = modifier.heightIn(min = 48.dp)
     )
+}
+
+private fun applyFullscreenWindowStyle(window: Window, fullscreen: Boolean) {
+    WindowCompat.setDecorFitsSystemWindows(window, !fullscreen)
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        val lp = window.attributes
+        lp.layoutInDisplayCutoutMode = if (fullscreen) {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        } else {
+            WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+        }
+        window.attributes = lp
+    }
+    if (fullscreen) {
+        window.setBackgroundDrawable(ColorDrawable(AndroidColor.BLACK))
+        @Suppress("DEPRECATION")
+        window.statusBarColor = AndroidColor.BLACK
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = AndroidColor.BLACK
+    }
+    setSystemBarsVisible(window, visible = !fullscreen)
 }
 
 private fun setSystemBarsVisible(window: Window, visible: Boolean) {

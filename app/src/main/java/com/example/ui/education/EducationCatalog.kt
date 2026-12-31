@@ -21,10 +21,15 @@ import androidx.compose.material.icons.outlined.TravelExplore
 object EducationCatalog {
 
     /**
-     * Configurable pCloud download URL for the "Excel Fundamentals for Scientists" pack.
-     * Replace with the public pCloud link when publishing.
+     * Public pCloud download URL for the "Excel Fundamentals for Scientists" pack.
+     * To enable future courses, simply populate their corresponding constant below.
      */
-    const val EXCEL_PCLOUD_URL: String = ""
+    const val EXCEL_PCLOUD_URL: String =
+        "https://u.pcloud.link/publink/show?code=XZAvPeJZSWKC9Ly6L1mcmtGGsrfy453LYksA7fAXzFPAUCqUT3GR"
+    const val ORIGINPRO_PCLOUD_URL: String = ""
+    const val MESTRENOVA_PCLOUD_URL: String = ""
+    const val MENDELEY_PCLOUD_URL: String = ""
+    const val HIGHSCORE_PCLOUD_URL: String = ""
 
     val courses: List<EducationCourse> = listOf(
         EducationCourse(
@@ -58,28 +63,28 @@ object EducationCatalog {
             title = "OriginPro Fundamentals",
             subtitle = "Publication-grade plotting, data processing & curve fitting",
             icon = Icons.Outlined.Insights,
-            downloadPageUrl = ""
+            downloadPageUrl = ORIGINPRO_PCLOUD_URL
         ),
         EducationCourse(
             id = "mestrenova_nmr",
             title = "MestReNova for NMR Analysis",
             subtitle = "¹H/¹³C NMR processing, phasing, integration & multiplet analysis",
             icon = Icons.Outlined.GraphicEq,
-            downloadPageUrl = ""
+            downloadPageUrl = MESTRENOVA_PCLOUD_URL
         ),
         EducationCourse(
             id = "mendeley_ref",
             title = "Mendeley Reference Manager",
             subtitle = "Citation libraries, PDF organization & manuscript bibliographies",
             icon = Icons.Outlined.MenuBook,
-            downloadPageUrl = ""
+            downloadPageUrl = MENDELEY_PCLOUD_URL
         ),
         EducationCourse(
             id = "highscore_xrd",
             title = "X'Pert HighScore Plus (XRD)",
             subtitle = "Phase identification, peak search & diffraction pattern matching",
             icon = Icons.Outlined.Hexagon,
-            downloadPageUrl = ""
+            downloadPageUrl = HIGHSCORE_PCLOUD_URL
         ),
         EducationCourse(
             id = "thesis_writing",

@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -111,11 +112,14 @@ fun CourseDetailScreen(
     val snackbarHostState = remember { SnackbarHostState() }
 
     var showComingSoonDialog by remember { mutableStateOf(false) }
+    var showDownloadReminderDialog by remember { mutableStateOf(false) }
     var showRemovePackDialog by remember { mutableStateOf(false) }
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showAudioGuideSheet by remember { mutableStateOf(false) }
     var showScienceSheet by remember { mutableStateOf(false) }
     var activeLesson by remember { mutableStateOf<LessonItem?>(null) }
+    var isPlayerFullscreen by remember { mutableStateOf(false) }
+    val listState = rememberLazyListState()
 
     var pendingDeletePrompt by remember { mutableStateOf<CoursePackImportState.Success?>(null) }
 
@@ -156,6 +160,13 @@ fun CourseDetailScreen(
     val successBg = if (isDark) Color(0xFF064E3B) else Color(0xFFE8F5E9)
     val successFg = if (isDark) Color(0xFFA7F3D0) else Color(0xFF2E7D32)
 
+    if (isPlayerFullscreen && activeLesson != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+        )
+    } else {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -281,6 +292,7 @@ fun CourseDetailScreen(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = 720.dp)
@@ -419,7 +431,7 @@ fun CourseDetailScreen(
                                         onClick = {
                                             when {
                                                 isSafeHttpUrl(course.downloadPageUrl) -> {
-                                                    openExternalCourseUrl(context, course.downloadPageUrl)
+                                                    showDownloadReminderDialog = true
                                                 }
                                                 !course.isComingSoon -> {
                                                     scope.launch {
@@ -595,6 +607,7 @@ fun CourseDetailScreen(
             }
         }
     }
+    }
 
     // Live Extraction Progress Dialog
     if (importingState != null) {
@@ -722,7 +735,77 @@ fun CourseDetailScreen(
             onSelectLesson = { activeLesson = it },
             onMarkWatched = { viewModel.markLessonWatched(it) },
             onToggleWatched = { viewModel.toggleLessonWatched(it) },
-            onDismiss = { activeLesson = null }
+            onFullscreenChange = { isPlayerFullscreen = it },
+            onDismiss = {
+                isPlayerFullscreen = false
+                activeLesson = null
+            }
+        )
+    }
+
+    if (showDownloadReminderDialog && course != null) {
+        AlertDialog(
+            onDismissRequest = { showDownloadReminderDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            icon = {
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.primaryContainer),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            },
+            title = {
+                Text(
+                    text = "Download Course Pack",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    text = "After downloading the ZIP from pCloud, return here and tap Import Pack to extract the lessons. You can delete the ZIP afterward to free up space.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDownloadReminderDialog = false
+                        val launched = openExternalCourseUrl(context, course.downloadPageUrl)
+                        if (!launched) {
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    "Could not open the download link. Please check that a browser is installed."
+                                )
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("course_open_download_link_button")
+                ) {
+                    Text("Open Download")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showDownloadReminderDialog = false },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("course_cancel_download_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 

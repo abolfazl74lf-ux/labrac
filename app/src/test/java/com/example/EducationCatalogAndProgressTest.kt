@@ -41,13 +41,18 @@ class EducationCatalogAndProgressTest {
         )
         assertEquals(expectedIds, courses.map { it.id })
         courses.forEach { course ->
-            assertTrue("Course ${course.id} must have a blank placeholder downloadPageUrl", course.downloadPageUrl.isBlank())
             if (course.id == "excel_fundamentals") {
+                assertEquals(
+                    "https://u.pcloud.link/publink/show?code=XZAvPeJZSWKC9Ly6L1mcmtGGsrfy453LYksA7fAXzFPAUCqUT3GR",
+                    course.downloadPageUrl
+                )
+                assertTrue(isSafeHttpUrl(course.downloadPageUrl))
                 assertTrue(course.isSilentVideo)
                 assertFalse(course.isComingSoon)
                 assertEquals(9, course.expectedLessonCount)
                 assertEquals("Silent Video • CC EN & فارسی", course.languageBadge)
             } else {
+                assertTrue("Course ${course.id} must have a blank placeholder downloadPageUrl", course.downloadPageUrl.isBlank())
                 assertEquals("Persian Audio • EN Subtitles", course.languageBadge)
             }
             assertTrue("Course ${course.id} title should not be blank", course.title.isNotBlank())
@@ -154,5 +159,45 @@ class EducationCatalogAndProgressTest {
         assertFalse("excel_fundamentals_lesson_1" in reloaded.state.value.watchedLessonIds)
         packDir.deleteRecursively()
         Unit
+    }
+
+    @Test
+    fun subtitleAppearance_defaultsOpacityAndPersistenceWork() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val defaults = com.example.ui.education.SubtitleAppearance.DEFAULT
+
+        assertEquals(0xFFFFFFFF.toInt(), defaults.textColorArgb)
+        assertEquals(35, defaults.bgOpacityPercent)
+        assertEquals(0x59000000, defaults.computedBgArgb)
+        assertEquals(com.example.ui.education.SubtitleEdgeStyle.OUTLINE, defaults.edgeStyle)
+
+        val defaultStyle = defaults.toCaptionStyleCompat()
+        assertEquals(androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE, defaultStyle.edgeType)
+        assertEquals(0xCC000000.toInt(), defaultStyle.edgeColor)
+
+        val transparent = defaults.copy(bgOpacityPercent = 0)
+        assertEquals(android.graphics.Color.TRANSPARENT, transparent.computedBgArgb)
+
+        val custom = com.example.ui.education.SubtitleAppearance(
+            textColorArgb = 0xFFFFE082.toInt(),
+            bgColorArgb = 0xFF0D1B2A.toInt(),
+            bgOpacityPercent = 100,
+            edgeStyle = com.example.ui.education.SubtitleEdgeStyle.DROP_SHADOW
+        )
+        assertEquals(0xFF0D1B2A.toInt(), custom.computedBgArgb)
+        assertEquals(
+            androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+            custom.toCaptionStyleCompat().edgeType
+        )
+        assertEquals(
+            androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_NONE,
+            custom.copy(edgeStyle = com.example.ui.education.SubtitleEdgeStyle.BOX).toCaptionStyleCompat().edgeType
+        )
+
+        com.example.ui.education.SubtitleAppearanceStore.save(context, custom)
+        assertEquals(custom, com.example.ui.education.SubtitleAppearanceStore.load(context))
+
+        com.example.ui.education.SubtitleAppearanceStore.save(context, defaults)
+        assertEquals(defaults, com.example.ui.education.SubtitleAppearanceStore.load(context))
     }
 }
