@@ -269,6 +269,7 @@ object ToolSearchCatalog {
                     "lab_flow" -> keywords.addAll(listOf("glassware", "puzzle", "flow", "apparatus architect", "game", "synthesis challenge"))
                     "cipher_lab" -> keywords.addAll(listOf("cipher", "puzzle", "trivia", "word search", "fact architect", "scientific riddle"))
                     "lab-timeline-scheduler" -> keywords.addAll(listOf("gantt", "protocol", "timeline", "routine", "scheduling", "parallel steps", "alerts"))
+                    "research_time_tracker" -> keywords.addAll(listOf("time tracker", "velocity", "forecast", "study timer", "excel export", "csv", "distraction", "focus efficiency", "wellness"))
                 }
 
                 list.add(

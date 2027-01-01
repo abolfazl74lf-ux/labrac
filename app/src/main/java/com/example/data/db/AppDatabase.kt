@@ -28,6 +28,12 @@ import com.example.ui.calculators.tlc.TlcPlateEntry
 import com.example.ui.calculators.tlc.TlcReactionProfile
 import com.example.ui.calculators.tlc.TlcSpot
 import com.example.ui.calculators.tlc.TlcTypeConverters
+import com.example.ui.wellness.timetracker.data.ResearchProjectEntity
+import com.example.ui.wellness.timetracker.data.SavedTaskEntity
+import com.example.ui.wellness.timetracker.data.TimeSessionEntity
+import com.example.ui.prelab.data.PreLabDao
+import com.example.ui.prelab.data.PreLabSheetEntity
+import com.example.ui.wellness.timetracker.data.TimeTrackerDao
 
 @Database(
     entities = [
@@ -52,9 +58,13 @@ import com.example.ui.calculators.tlc.TlcTypeConverters
         CalcTapeEntity::class,
         TlcReactionProfile::class,
         TlcPlateEntry::class,
-        TlcSpot::class
+        TlcSpot::class,
+        ResearchProjectEntity::class,
+        SavedTaskEntity::class,
+        TimeSessionEntity::class,
+        PreLabSheetEntity::class
     ],
-    version = 28,
+    version = 30,
     exportSchema = false
 )
 @TypeConverters(
@@ -85,6 +95,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun phCalibrationDao(): PhCalibrationDao
     abstract fun calcTapeDao(): CalcTapeDao
     abstract fun tlcDao(): TlcDao
+    abstract fun timeTrackerDao(): TimeTrackerDao
+    abstract fun preLabDao(): PreLabDao
 
     companion object {
         @Volatile
@@ -96,7 +108,11 @@ abstract class AppDatabase : RoomDatabase() {
                     context.applicationContext,
                     AppDatabase::class.java,
                     "lab_calc_database"
-                ).addMigrations(DatabaseProvider.MIGRATION_27_28)
+                ).addMigrations(
+                    DatabaseProvider.MIGRATION_27_28,
+                    DatabaseProvider.MIGRATION_28_29,
+                    DatabaseProvider.MIGRATION_29_30
+                )
                  .fallbackToDestructiveMigration()
                  .build().also { INSTANCE = it }
             }

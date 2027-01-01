@@ -46,6 +46,7 @@ data class EducationCourse(
     val isSilentVideo: Boolean = false,
     val isComingSoon: Boolean = true,
     val expectedLessonCount: Int = 0,
+    val packFolderName: String = id,
     val lessons: List<LessonItem> = emptyList()
 )
 

@@ -7,4 +7,18 @@
     <string name="notification_timelapse_running">%1$d photos captured • %2$s remaining</string>
     <string name="notification_timelapse_title">Timelapse Active</string>
     <string name="action_timelapse_stop">Stop</string>
+
+    <string name="channel_time_tracker_name">Research &amp; Study Timer</string>
+    <string name="channel_time_tracker_desc">Live elapsed timer and quick controls for active research and study sessions</string>
+    <string name="time_tracker_action_pause">Pause</string>
+    <string name="time_tracker_action_resume">Resume</string>
+    <string name="time_tracker_action_stop">Stop</string>
+    <string name="time_tracker_action_distraction">Log Distraction</string>
+    <string name="tile_quick_log_label">Quick-Log</string>
+    <string name="tile_quick_log_subtitle_idle">Start focus timer</string>
+    <string name="widget_time_tracker_label">Research Timer</string>
+    <string name="widget_time_tracker_desc">1-tap start, pause, or quick-log research and study sessions</string>
+    <string name="widget_time_tracker_idle">Tap to quick-log or start pinned task</string>
+    <string name="widget_action_start">Start</string>
+    <string name="widget_action_quick_log">Log</string>
 </resources>

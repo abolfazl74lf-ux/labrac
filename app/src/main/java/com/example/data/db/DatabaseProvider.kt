@@ -138,6 +138,86 @@ object DatabaseProvider {
         }
     }
 
+    val MIGRATION_28_29 = object : Migration(28, 29) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            try {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `research_projects` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `targetHours` REAL NOT NULL,
+                        `deadlineMillis` INTEGER,
+                        `colorHex` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            } catch (_: Exception) {}
+            try {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `saved_tasks` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `projectId` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `estimatedMinutes` INTEGER,
+                        `isPinnedForQuickAccess` INTEGER NOT NULL,
+                        FOREIGN KEY(`projectId`) REFERENCES `research_projects`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_saved_tasks_projectId` ON `saved_tasks` (`projectId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_saved_tasks_isPinnedForQuickAccess` ON `saved_tasks` (`isPinnedForQuickAccess`)")
+            } catch (_: Exception) {}
+            try {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `time_sessions` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `projectId` INTEGER NOT NULL,
+                        `taskId` INTEGER,
+                        `startTimeMillis` INTEGER NOT NULL,
+                        `endTimeMillis` INTEGER NOT NULL,
+                        `durationSeconds` INTEGER NOT NULL,
+                        `isWastedTime` INTEGER NOT NULL,
+                        `pauseReason` TEXT,
+                        FOREIGN KEY(`projectId`) REFERENCES `research_projects`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`taskId`) REFERENCES `saved_tasks`(`id`) ON UPDATE NO ACTION ON DELETE SET NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_time_sessions_projectId` ON `time_sessions` (`projectId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_time_sessions_taskId` ON `time_sessions` (`taskId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_time_sessions_startTimeMillis` ON `time_sessions` (`startTimeMillis`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_time_sessions_isWastedTime` ON `time_sessions` (`isWastedTime`)")
+            } catch (_: Exception) {}
+        }
+    }
+
+    val MIGRATION_29_30 = object : Migration(29, 30) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            try {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `prelab_sheets` (
+                        `id` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        `linkedTaskId` TEXT,
+                        `canvasJson` TEXT NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_prelab_sheets_updatedAt` ON `prelab_sheets` (`updatedAt`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_prelab_sheets_linkedTaskId` ON `prelab_sheets` (`linkedTaskId`)")
+            } catch (_: Exception) {}
+        }
+    }
+
     fun getDatabase(context: Context): AppDatabase {
         return INSTANCE ?: synchronized(this) {
             val instance = Room.databaseBuilder(
@@ -153,7 +233,9 @@ object DatabaseProvider {
                 MIGRATION_24_25,
                 MIGRATION_25_26,
                 MIGRATION_26_27,
-                MIGRATION_27_28
+                MIGRATION_27_28,
+                MIGRATION_28_29,
+                MIGRATION_29_30
             )
             .fallbackToDestructiveMigration()
             .build()

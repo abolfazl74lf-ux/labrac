@@ -50,10 +50,11 @@ class EducationViewModel(application: Application) : AndroidViewModel(applicatio
             message = "Inspecting course pack..."
         )
 
+        val folderName = EducationCatalog.findCourseById(courseId)?.packFolderName ?: courseId
         viewModelScope.launch {
             val result = CoursePackImporter.importCoursePack(
                 context = getApplication(),
-                courseId = courseId,
+                courseId = folderName,
                 sourceUri = uri,
                 onProgress = { current, total, msg ->
                     _importState.value = CoursePackImportState.Importing(
@@ -65,9 +66,10 @@ class EducationViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             )
             result.onSuccess { pack ->
-                progressStore.saveInstalledPack(pack)
-                val enCount = pack.lessons.count { !it.effectiveEnSubtitle.isNullOrBlank() }
-                val faCount = pack.lessons.count { !it.effectiveFaSubtitle.isNullOrBlank() }
+                val indexedPack = if (pack.courseId == courseId) pack else pack.copy(courseId = courseId)
+                progressStore.saveInstalledPack(indexedPack)
+                val enCount = indexedPack.lessons.count { !it.effectiveEnSubtitle.isNullOrBlank() }
+                val faCount = indexedPack.lessons.count { !it.effectiveFaSubtitle.isNullOrBlank() }
                 _importState.value = CoursePackImportState.Success(
                     courseId = courseId,
                     lessonCount = pack.lessons.size,
@@ -88,8 +90,12 @@ class EducationViewModel(application: Application) : AndroidViewModel(applicatio
         CoursePackImporter.deleteSourceZip(getApplication(), uri)
 
     fun removeCoursePack(courseId: String) {
+        val folderName = EducationCatalog.findCourseById(courseId)?.packFolderName ?: courseId
         viewModelScope.launch {
-            CoursePackImporter.deleteCoursePack(getApplication(), courseId)
+            CoursePackImporter.deleteCoursePack(getApplication(), folderName)
+            if (folderName != courseId) {
+                CoursePackImporter.deleteCoursePack(getApplication(), courseId)
+            }
             progressStore.removeInstalledPack(courseId)
         }
     }

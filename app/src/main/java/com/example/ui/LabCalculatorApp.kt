@@ -1911,6 +1911,89 @@ fun LabCalculatorApp(
                 onBack = { navController.navigateUp() }
             )
         }
+        composable("research_time_tracker") {
+            val viewModel: com.example.ui.wellness.timetracker.TimeTrackerViewModel = viewModel()
+            com.example.ui.wellness.timetracker.TimeTrackerScreen(
+                viewModel = viewModel,
+                onBack = { navController.navigateUp() }
+            )
+        }
+        composable("time_tracker") {
+            val viewModel: com.example.ui.wellness.timetracker.TimeTrackerViewModel = viewModel()
+            com.example.ui.wellness.timetracker.TimeTrackerScreen(
+                viewModel = viewModel,
+                onBack = { navController.navigateUp() }
+            )
+        }
+        composable("prelab_sheets") {
+            val viewModel: com.example.ui.prelab.PreLabViewModel = viewModel()
+            com.example.ui.prelab.ui.PreLabSheetsListScreen(
+                viewModel = viewModel,
+                onBack = { navController.navigateUp() },
+                onCreateNew = { navController.navigate("prelab_designer") },
+                onCreateFromTemplate = { navController.navigate("prelab_designer_template") },
+                onOpenSheet = { sheetId ->
+                    navController.navigate("prelab_designer/$sheetId")
+                }
+            )
+        }
+        composable("prelab_designer") {
+            val viewModel: com.example.ui.prelab.PreLabViewModel = viewModel()
+            val didInit = androidx.compose.runtime.saveable.rememberSaveable {
+                androidx.compose.runtime.mutableStateOf(false)
+            }
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                if (!didInit.value) {
+                    viewModel.createNewSheet()
+                    didInit.value = true
+                }
+            }
+            com.example.ui.prelab.ui.PreLabDesignerScreen(
+                viewModel = viewModel,
+                onBack = { navController.navigateUp() }
+            )
+        }
+        composable("prelab_designer_template") {
+            val viewModel: com.example.ui.prelab.PreLabViewModel = viewModel()
+            val didInit = androidx.compose.runtime.saveable.rememberSaveable {
+                androidx.compose.runtime.mutableStateOf(false)
+            }
+            androidx.compose.runtime.LaunchedEffect(Unit) {
+                if (!didInit.value) {
+                    viewModel.createNewSheet(title = "Standard Synthesis")
+                    viewModel.applyStandardSynthesisTemplate("Standard Synthesis")
+                    didInit.value = true
+                }
+            }
+            com.example.ui.prelab.ui.PreLabDesignerScreen(
+                viewModel = viewModel,
+                onBack = { navController.navigateUp() }
+            )
+        }
+        composable(
+            route = "prelab_designer/{sheetId}",
+            arguments = listOf(
+                androidx.navigation.navArgument("sheetId") {
+                    type = androidx.navigation.NavType.StringType
+                }
+            )
+        ) { backStackEntry ->
+            val sheetId = backStackEntry.arguments?.getString("sheetId")
+            val viewModel: com.example.ui.prelab.PreLabViewModel = viewModel()
+            val loadedSheetId = androidx.compose.runtime.saveable.rememberSaveable {
+                androidx.compose.runtime.mutableStateOf<String?>(null)
+            }
+            androidx.compose.runtime.LaunchedEffect(sheetId) {
+                if (!sheetId.isNullOrBlank() && loadedSheetId.value != sheetId) {
+                    viewModel.loadSheet(sheetId)
+                    loadedSheetId.value = sheetId
+                }
+            }
+            com.example.ui.prelab.ui.PreLabDesignerScreen(
+                viewModel = viewModel,
+                onBack = { navController.navigateUp() }
+            )
+        }
         composable("adsorption_release_lab") {
             val viewModel: com.example.ui.calculators.adsorption.AdsorptionReleaseViewModel = viewModel()
             com.example.ui.calculators.adsorption.AdsorptionReleaseLabScreen(

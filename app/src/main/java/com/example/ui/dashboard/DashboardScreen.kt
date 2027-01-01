@@ -1060,6 +1060,12 @@ val categories = listOf(
                 route = "lab-timeline-scheduler",
                 icon = Icons.Default.ViewTimeline,
                 subtitle = "Concurrent Gantt timeline, parallel tracks & sync alerts"
+            ),
+            CalculatorItem(
+                name = "Research & Study Time Tracker",
+                route = "research_time_tracker",
+                icon = Icons.Default.Schedule,
+                subtitle = "Time tracking, task velocity, forecasting & Excel reports"
             )
         )
     )
@@ -1269,7 +1275,9 @@ fun DashboardScreen(
             )
 
             // Lab Task Gadget (Bottom-Right)
-            com.example.ui.todo.LabTaskGadget()
+            com.example.ui.todo.LabTaskGadget(
+                onOpenPreLabSheets = { onNavigateToCalculator("prelab_sheets") }
+            )
         }
     }
 }

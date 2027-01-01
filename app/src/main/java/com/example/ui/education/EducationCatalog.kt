@@ -26,6 +26,8 @@ object EducationCatalog {
      */
     const val EXCEL_PCLOUD_URL: String =
         "https://u.pcloud.link/publink/show?code=XZAvPeJZSWKC9Ly6L1mcmtGGsrfy453LYksA7fAXzFPAUCqUT3GR"
+    const val MAHLUL_SAZI_PCLOUD_URL: String =
+        "https://u.pcloud.link/publink/show?code=XZI8weJZ9KDoV0lpA0fJbtHacD4wKQD6XzOsWgjxXeySdcIYs90y"
     const val ORIGINPRO_PCLOUD_URL: String = ""
     const val MESTRENOVA_PCLOUD_URL: String = ""
     const val MENDELEY_PCLOUD_URL: String = ""
@@ -96,9 +98,15 @@ object EducationCatalog {
         EducationCourse(
             id = "solution_prep",
             title = "Laboratory Solution Preparation",
+            shortTitle = "Solution Prep",
             subtitle = "Molarity, serial dilutions, stock solutions & volumetric accuracy",
             icon = Icons.Outlined.Science,
-            downloadPageUrl = ""
+            languageBadge = "Silent Video • CC EN & فارسی",
+            downloadPageUrl = MAHLUL_SAZI_PCLOUD_URL,
+            isSilentVideo = true,
+            isComingSoon = false,
+            expectedLessonCount = 9,
+            packFolderName = "mahlul_sazi"
         ),
         EducationCourse(
             id = "reading_papers",

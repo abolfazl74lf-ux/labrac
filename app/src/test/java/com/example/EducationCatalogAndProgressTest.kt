@@ -41,19 +41,36 @@ class EducationCatalogAndProgressTest {
         )
         assertEquals(expectedIds, courses.map { it.id })
         courses.forEach { course ->
-            if (course.id == "excel_fundamentals") {
-                assertEquals(
-                    "https://u.pcloud.link/publink/show?code=XZAvPeJZSWKC9Ly6L1mcmtGGsrfy453LYksA7fAXzFPAUCqUT3GR",
-                    course.downloadPageUrl
-                )
-                assertTrue(isSafeHttpUrl(course.downloadPageUrl))
-                assertTrue(course.isSilentVideo)
-                assertFalse(course.isComingSoon)
-                assertEquals(9, course.expectedLessonCount)
-                assertEquals("Silent Video • CC EN & فارسی", course.languageBadge)
-            } else {
-                assertTrue("Course ${course.id} must have a blank placeholder downloadPageUrl", course.downloadPageUrl.isBlank())
-                assertEquals("Persian Audio • EN Subtitles", course.languageBadge)
+            when (course.id) {
+                "excel_fundamentals" -> {
+                    assertEquals(
+                        "https://u.pcloud.link/publink/show?code=XZAvPeJZSWKC9Ly6L1mcmtGGsrfy453LYksA7fAXzFPAUCqUT3GR",
+                        course.downloadPageUrl
+                    )
+                    assertTrue(isSafeHttpUrl(course.downloadPageUrl))
+                    assertTrue(course.isSilentVideo)
+                    assertFalse(course.isComingSoon)
+                    assertEquals(9, course.expectedLessonCount)
+                    assertEquals("Silent Video • CC EN & فارسی", course.languageBadge)
+                }
+                "solution_prep" -> {
+                    assertEquals("Solution Prep", course.shortTitle)
+                    assertEquals("Laboratory Solution Preparation", course.title)
+                    assertEquals(
+                        "https://u.pcloud.link/publink/show?code=XZI8weJZ9KDoV0lpA0fJbtHacD4wKQD6XzOsWgjxXeySdcIYs90y",
+                        course.downloadPageUrl
+                    )
+                    assertTrue(isSafeHttpUrl(course.downloadPageUrl))
+                    assertTrue(course.isSilentVideo)
+                    assertFalse(course.isComingSoon)
+                    assertEquals(9, course.expectedLessonCount)
+                    assertEquals("mahlul_sazi", course.packFolderName)
+                    assertEquals("Silent Video • CC EN & فارسی", course.languageBadge)
+                }
+                else -> {
+                    assertTrue("Course ${course.id} must have a blank placeholder downloadPageUrl", course.downloadPageUrl.isBlank())
+                    assertEquals("Persian Audio • EN Subtitles", course.languageBadge)
+                }
             }
             assertTrue("Course ${course.id} title should not be blank", course.title.isNotBlank())
             assertTrue("Course ${course.id} subtitle should not be blank", course.subtitle.isNotBlank())

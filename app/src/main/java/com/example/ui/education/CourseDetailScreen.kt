@@ -410,12 +410,17 @@ fun CourseDetailScreen(
                                                 bold = true
                                             )
                                         }
-                                        course.expectedLessonCount > 0 -> {
+                                        course.expectedLessonCount > 0 || !course.isComingSoon -> {
+                                            val label = if (course.expectedLessonCount > 0) {
+                                                "Ready to Import • ${course.expectedLessonCount} Lessons"
+                                            } else {
+                                                "Ready to Import"
+                                            }
                                             CourseMetaPill(
-                                                label = "${course.expectedLessonCount} Lessons • Not Imported",
+                                                label = label,
                                                 icon = null,
-                                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 bold = true
                                             )
                                         }
@@ -571,7 +576,7 @@ fun CourseDetailScreen(
                                         textAlign = TextAlign.Center
                                     )
                                     val subText = if (course.isSilentVideo) {
-                                        "Download the encrypted course pack ZIP and tap Import Pack to watch offline with English and فارسی subtitles."
+                                        "Download and import this course pack to watch all lessons offline with English & Persian subtitles."
                                     } else {
                                         "Download and import this course pack to watch all lessons offline with subtitles."
                                     }

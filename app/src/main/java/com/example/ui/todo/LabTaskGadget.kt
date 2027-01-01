@@ -15,13 +15,19 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.List
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.RadioButtonUnchecked
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -29,7 +35,8 @@ import com.example.data.db.LabTask
 
 @Composable
 fun LabTaskGadget(
-    viewModel: LabTaskViewModel = viewModel()
+    viewModel: LabTaskViewModel = viewModel(),
+    onOpenPreLabSheets: (() -> Unit)? = null
 ) {
     var isExpanded by remember { mutableStateOf(false) }
     val tasks by viewModel.tasks.collectAsStateWithLifecycle()
@@ -75,7 +82,39 @@ fun LabTaskGadget(
                             }
                         }
                         
-                        Divider(modifier = Modifier.padding(vertical = 8.dp))
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 8.dp))
+
+                        if (onOpenPreLabSheets != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    isExpanded = false
+                                    onOpenPreLabSheets()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, Color(0xFFC4B5FD)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = Color(0xFFF3E8FF).copy(alpha = 0.65f),
+                                    contentColor = Color(0xFF6D28D9)
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 8.dp)
+                                    .testTag("lab_tasks_open_prelab_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Description,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Pre-Lab Sheets",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                        }
                         
                         LazyColumn(
                             modifier = Modifier.weight(1f, fill = false)
