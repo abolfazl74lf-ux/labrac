@@ -9,9 +9,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,18 +28,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.ArrowRightAlt
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.AddBox
-import androidx.compose.material.icons.outlined.ArrowRightAlt
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.FitScreen
 import androidx.compose.material.icons.outlined.Grid4x4
 import androidx.compose.material.icons.outlined.GridOn
 import androidx.compose.material.icons.outlined.IosShare
@@ -59,24 +63,28 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -86,31 +94,56 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.prelab.PreLabExportState
 import com.example.ui.prelab.PreLabViewModel
 import com.example.ui.prelab.bridge.PreLabAssetBridge
+import com.example.ui.prelab.bridge.PreLabInsertBridge
 import com.example.ui.prelab.data.ArrowStyle
 import com.example.ui.prelab.data.PreLabCanvasDefaults
 import com.example.ui.prelab.data.PreLabElement
 import com.example.ui.prelab.data.ReagentRow
 import com.example.ui.prelab.export.PreLabExporter
+import kotlin.math.hypot
 import kotlin.math.roundToInt
+
+private const val MIN_CANVAS_ZOOM = 0.20f
+private const val MAX_CANVAS_ZOOM = 3.00f
+
+private sealed class PreLabDragTarget {
+    data object PanBackground : PreLabDragTarget()
+    data object NewArrow : PreLabDragTarget()
+    data class MoveItem(val id: String) : PreLabDragTarget()
+    data class ResizeBox(val id: String) : PreLabDragTarget()
+    data class ArrowStart(val id: String) : PreLabDragTarget()
+    data class ArrowEnd(val id: String) : PreLabDragTarget()
+    data class ArrowControl(val id: String) : PreLabDragTarget()
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PreLabDesignerScreen(
     viewModel: PreLabViewModel,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onDrawInMolSketch: (() -> Unit)? = null,
+    onBuildInLabSetup: (() -> Unit)? = null
 ) {
     BackHandler(onBack = onBack)
 
     val context = LocalContext.current
     val density = LocalDensity.current
+    val viewConfig = LocalViewConfiguration.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    // Canvas transform state (Illustrator-like pinch-to-zoom & pan)
-    var canvasScale by remember { mutableFloatStateOf(1f) }
+    // Virtually infinite viewport transform (worldPx = worldUnit * basePxPerUnit)
+    val basePxPerUnit = density.density
+    var canvasScale by remember { mutableFloatStateOf(0.85f) }
     var canvasPanX by remember { mutableFloatStateOf(0f) }
     var canvasPanY by remember { mutableFloatStateOf(0f) }
+    var viewportWidthPx by remember { mutableFloatStateOf(0f) }
+    var viewportHeightPx by remember { mutableFloatStateOf(0f) }
+    var hasAutoFramedSheetId by remember { mutableStateOf<String?>(null) }
     var snapToGrid by remember { mutableStateOf(true) }
+
+    // Cached rendered heights (in world units) for auto-growing cards (TextBox / Safety / Step)
+    val measuredWorldHeights = remember { mutableStateMapOf<String, Float>() }
 
     // UI overlay state
     var isArrowMode by remember { mutableStateOf(false) }
@@ -121,6 +154,55 @@ fun PreLabDesignerScreen(
     var showExportSheet by remember { mutableStateOf(false) }
     var showTitleDialog by remember { mutableStateOf(false) }
     var editingElement by remember { mutableStateOf<PreLabElement?>(null) }
+
+    fun fitAllContent() {
+        val vw = viewportWidthPx
+        val vh = viewportHeightPx
+        if (vw <= 1f || vh <= 1f) return
+        val contentBounds = if (uiState.elements.isEmpty()) {
+            PreLabCanvasDefaults.computeContentBounds(emptyList(), margin = 48f)
+        } else {
+            val paddedElements = uiState.elements.map { el ->
+                val mh = measuredWorldHeights[el.id]
+                if (el !is PreLabElement.ArrowConnectorElement && mh != null && mh > el.height) {
+                    el.copyTransform(height = mh)
+                } else {
+                    el
+                }
+            }
+            PreLabCanvasDefaults.computeContentBounds(paddedElements, margin = 64f)
+        }
+        val fitScale = minOf(
+            vw / (contentBounds.width * basePxPerUnit),
+            vh / (contentBounds.height * basePxPerUnit)
+        ).coerceIn(MIN_CANVAS_ZOOM, 1.35f)
+        val eff = basePxPerUnit * fitScale
+        canvasScale = fitScale
+        canvasPanX = (vw / 2f) - (contentBounds.centerX * eff)
+        canvasPanY = (vh / 2f) - (contentBounds.centerY * eff)
+    }
+
+    fun viewportCenterWorld(): Offset {
+        val eff = (basePxPerUnit * canvasScale).coerceAtLeast(0.01f)
+        val cx = if (viewportWidthPx > 1f) (viewportWidthPx / 2f - canvasPanX) / eff else 260f
+        val cy = if (viewportHeightPx > 1f) (viewportHeightPx / 2f - canvasPanY) / eff else 260f
+        return Offset(cx, cy)
+    }
+
+    // Auto-frame each newly loaded/templated sheet once the viewport is measured
+    LaunchedEffect(uiState.currentSheetId, viewportWidthPx, viewportHeightPx, uiState.elements.isNotEmpty()) {
+        if (viewportWidthPx > 1f && viewportHeightPx > 1f && hasAutoFramedSheetId != uiState.currentSheetId) {
+            if (uiState.elements.isNotEmpty()) {
+                fitAllContent()
+                hasAutoFramedSheetId = uiState.currentSheetId
+            } else {
+                canvasScale = 0.90f
+                canvasPanX = 24f * density.density
+                canvasPanY = 24f * density.density
+                hasAutoFramedSheetId = uiState.currentSheetId
+            }
+        }
+    }
 
     // Zero-permission Android Photo Picker
     val galleryPickerLauncher = rememberLauncherForActivityResult(
@@ -143,20 +225,33 @@ fun PreLabDesignerScreen(
         if (uri != null) viewModel.exportPngToUri(uri)
     }
 
-    // Consume any pending handoff bitmap from MolSketch / LabSetup
+    val pendingInsertResult by PreLabInsertBridge.pendingResult.collectAsStateWithLifecycle()
+
     LaunchedEffect(Unit) {
         viewModel.refreshImportableAssets()
         viewModel.consumePendingHandoff()
     }
 
-    // Surface status messages cleanly via Snackbar
+    // Automatically place returned diagrams from MolSketch / LabSetup Insert mode
+    LaunchedEffect(pendingInsertResult) {
+        if (pendingInsertResult != null) {
+            val consumed = PreLabInsertBridge.consumeResult() ?: return@LaunchedEffect
+            val fallback = viewportCenterWorld()
+            viewModel.applyInsertedDiagram(
+                result = consumed,
+                fallbackCenterX = fallback.x,
+                fallbackCenterY = fallback.y
+            )
+            viewModel.refreshImportableAssets()
+        }
+    }
+
     LaunchedEffect(uiState.statusMessage) {
         val msg = uiState.statusMessage ?: return@LaunchedEffect
         snackbarHostState.showSnackbar(msg)
         viewModel.clearStatusMessage()
     }
 
-    // Handle export completion & share intents
     LaunchedEffect(uiState.exportState) {
         when (val state = uiState.exportState) {
             is PreLabExportState.ReadyToShare -> {
@@ -178,7 +273,7 @@ fun PreLabDesignerScreen(
     }
 
     Scaffold(
-        containerColor = PreLabColors.CanvasBackdrop,
+        containerColor = PreLabColors.PaperWhite,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             Column(modifier = Modifier.background(PreLabColors.PaperWhite)) {
@@ -226,7 +321,6 @@ fun PreLabDesignerScreen(
                         }
                     },
                     actions = {
-                        // Bench / Lock Mode toggle
                         IconButton(
                             onClick = {
                                 isArrowMode = false
@@ -298,16 +392,17 @@ fun PreLabDesignerScreen(
                     }
                 )
 
-                // Slim secondary editor bar matching LabSetup aesthetic
+                // Slim secondary editor bar with Grid, Snap, Zoom%, and Fit All
                 Surface(
                     color = PreLabColors.SurfaceSubtle,
+                    border = BorderStroke(0.5.dp, PreLabColors.BorderSubtle),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -315,23 +410,34 @@ fun PreLabDesignerScreen(
                             label = if (uiState.showGrid) "Grid On" else "Grid Off",
                             icon = Icons.Outlined.GridOn,
                             active = uiState.showGrid,
+                            testTag = "toggle_grid_pill",
                             onClick = { viewModel.toggleShowGrid() }
                         )
                         MiniTogglePill(
                             label = if (snapToGrid) "Snap On" else "Snap Off",
                             icon = Icons.Outlined.Grid4x4,
                             active = snapToGrid,
+                            testTag = "toggle_snap_pill",
                             onClick = { snapToGrid = !snapToGrid }
                         )
                         MiniTogglePill(
                             label = "${(canvasScale * 100).roundToInt()}%",
                             icon = null,
-                            active = canvasScale != 1f || canvasPanX != 0f || canvasPanY != 0f,
+                            active = kotlin.math.abs(canvasScale - 1f) > 0.02f,
+                            testTag = "zoom_percent_pill",
                             onClick = {
+                                val center = viewportCenterWorld()
                                 canvasScale = 1f
-                                canvasPanX = 0f
-                                canvasPanY = 0f
+                                canvasPanX = viewportWidthPx / 2f - center.x * basePxPerUnit
+                                canvasPanY = viewportHeightPx / 2f - center.y * basePxPerUnit
                             }
+                        )
+                        MiniTogglePill(
+                            label = "Fit All",
+                            icon = Icons.Outlined.FitScreen,
+                            active = false,
+                            testTag = "fit_all_pill",
+                            onClick = { fitAllContent() }
                         )
                         if (uiState.isBenchMode) {
                             Surface(
@@ -368,11 +474,14 @@ fun PreLabDesignerScreen(
                 AnimatedVisibility(visible = showSafetyStrip && !uiState.isBenchMode) {
                     SafetyBadgeQuickStrip(
                         onPickBadge = { badgeType ->
-                            val offset = ((uiState.elements.size % 5) * 24f)
+                            val center = viewportCenterWorld()
+                            val offset = ((uiState.elements.size % 5) * 18f)
                             viewModel.addElement(
                                 PreLabElement.SafetyBadgeElement(
-                                    x = 64f + offset,
-                                    y = 140f + offset,
+                                    x = center.x - 120f + offset,
+                                    y = center.y - 52f + offset,
+                                    width = 240f,
+                                    height = 104f,
                                     badgeType = badgeType
                                 )
                             )
@@ -381,7 +490,6 @@ fun PreLabDesignerScreen(
                     )
                 }
 
-                // Minimalist 6-button Bottom Tool Dock
                 Surface(
                     color = PreLabColors.PaperWhite,
                     shadowElevation = 8.dp,
@@ -404,14 +512,13 @@ fun PreLabDesignerScreen(
                             onClick = {
                                 showSafetyStrip = false
                                 isArrowMode = false
-                                val stepIndex = uiState.elements.count { it is PreLabElement.StepCardElement }
-                                val col = stepIndex % 2
-                                val row = stepIndex / 2
+                                val center = viewportCenterWorld()
+                                val offset = ((uiState.elements.size % 5) * 20f)
                                 viewModel.addElement(
                                     PreLabElement.StepCardElement(
-                                        x = if (col == 0) 48f else 520f,
-                                        y = (120f + row * 190f).coerceAtMost(1180f),
-                                        width = 410f,
+                                        x = center.x - 180f + offset,
+                                        y = center.y - 76f + offset,
+                                        width = 360f,
                                         height = 152f,
                                         stepNumber = 1,
                                         title = "New Step",
@@ -430,20 +537,22 @@ fun PreLabDesignerScreen(
                             onClick = {
                                 showSafetyStrip = false
                                 isArrowMode = false
-                                val offset = ((uiState.elements.size % 6) * 20f)
+                                val center = viewportCenterWorld()
+                                val offset = ((uiState.elements.size % 6) * 18f)
                                 viewModel.addElement(
                                     PreLabElement.TextBoxElement(
-                                        x = 80f + offset,
-                                        y = 120f + offset,
-                                        width = 340f,
-                                        height = 84f,
+                                        x = center.x - 140f + offset,
+                                        y = center.y - 40f + offset,
+                                        width = 280f,
+                                        height = 80f,
+                                        fontSizeSp = 14f,
                                         text = "Add reaction note..."
                                     )
                                 )
                             }
                         )
                         DockActionButton(
-                            icon = Icons.Outlined.ArrowRightAlt,
+                            icon = Icons.AutoMirrored.Outlined.ArrowRightAlt,
                             label = "Arrow",
                             enabled = !uiState.isBenchMode,
                             active = isArrowMode,
@@ -477,11 +586,12 @@ fun PreLabDesignerScreen(
                             onClick = {
                                 showSafetyStrip = false
                                 isArrowMode = false
+                                val center = viewportCenterWorld()
                                 viewModel.addElement(
                                     PreLabElement.ReagentTableElement(
-                                        x = 48f,
-                                        y = 220f,
-                                        width = 904f,
+                                        x = center.x - 300f,
+                                        y = center.y - 100f,
+                                        width = 600f,
                                         height = 200f,
                                         rows = listOf(
                                             ReagentRow("Substrate", "—", "1.0 mmol", "1.0"),
@@ -512,177 +622,377 @@ fun PreLabDesignerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .background(PreLabColors.PaperWhite)
                 .clipToBounds()
-                .pointerInput(isArrowMode) {
-                    if (!isArrowMode) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            canvasScale = (canvasScale * zoom).coerceIn(0.45f, 3.0f)
-                            canvasPanX += pan.x
-                            canvasPanY += pan.y
-                        }
+        ) {
+            viewportWidthPx = constraints.maxWidth.toFloat()
+            viewportHeightPx = constraints.maxHeight.toFloat()
+
+            val effectiveScale = basePxPerUnit * canvasScale
+            val originX = uiState.canvasBounds.left
+            val originY = uiState.canvasBounds.top
+
+            val sortedElements = remember(uiState.elements) {
+                uiState.elements.sortedBy { it.zIndex }
+            }
+            val arrows = remember(sortedElements) {
+                sortedElements.filterIsInstance<PreLabElement.ArrowConnectorElement>()
+            }
+            val selectedElement = remember(uiState.elements, uiState.selectedElementId) {
+                uiState.elements.firstOrNull { it.id == uiState.selectedElementId }
+            }
+
+            // Latest states read inside the unmoving unified gesture controller
+            val latestElements by rememberUpdatedState(sortedElements)
+            val latestSelectedId by rememberUpdatedState(uiState.selectedElementId)
+            val latestIsBenchMode by rememberUpdatedState(uiState.isBenchMode)
+            val latestIsArrowMode by rememberUpdatedState(isArrowMode)
+            val latestSnap by rememberUpdatedState(snapToGrid)
+            val latestScale by rememberUpdatedState(canvasScale)
+            val latestPanX by rememberUpdatedState(canvasPanX)
+            val latestPanY by rememberUpdatedState(canvasPanY)
+            val latestBasePx by rememberUpdatedState(basePxPerUnit)
+            val latestViewConfig by rememberUpdatedState(viewConfig)
+            val latestMeasuredHeights by rememberUpdatedState(measuredWorldHeights)
+            val latestVm by rememberUpdatedState(viewModel)
+
+            // 1. Seamless infinite viewport grid (scales and pans smoothly with zero paper border)
+            if (uiState.showGrid) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val stepPx = (PreLabCanvasDefaults.GRID_SIZE * effectiveScale).coerceAtLeast(10f)
+                    val offsetX = ((canvasPanX % stepPx) + stepPx) % stepPx
+                    val offsetY = ((canvasPanY % stepPx) + stepPx) % stepPx
+                    val lineColor = PreLabColors.GridLine.copy(
+                        alpha = (canvasScale * 1.15f).coerceIn(0.32f, 0.85f)
+                    )
+                    var x = offsetX
+                    while (x < size.width) {
+                        drawLine(
+                            color = lineColor,
+                            start = Offset(x, 0f),
+                            end = Offset(x, size.height),
+                            strokeWidth = 1f
+                        )
+                        x += stepPx
+                    }
+                    var y = offsetY
+                    while (y < size.height) {
+                        drawLine(
+                            color = lineColor,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 1f
+                        )
+                        y += stepPx
                     }
                 }
-                .pointerInput(isArrowMode) {
-                    if (!isArrowMode) {
-                        detectTapGestures { viewModel.selectElement(null) }
-                    }
-                },
-            contentAlignment = Alignment.Center
-        ) {
-            val horizontalMarginPx = with(density) { 24.dp.toPx() }
-            val verticalMarginPx = with(density) { 24.dp.toPx() }
-            val availW = (constraints.maxWidth - horizontalMarginPx).coerceAtLeast(100f)
-            val availH = (constraints.maxHeight - verticalMarginPx).coerceAtLeast(100f)
-            val logicalToPx = minOf(
-                availW / PreLabCanvasDefaults.CANVAS_WIDTH,
-                availH / PreLabCanvasDefaults.CANVAS_HEIGHT
-            )
-            val paperWPx = PreLabCanvasDefaults.CANVAS_WIDTH * logicalToPx
-            val paperHPx = PreLabCanvasDefaults.CANVAS_HEIGHT * logicalToPx
-            val paperWDp = (paperWPx / density.density).dp
-            val paperHDp = (paperHPx / density.density).dp
-            val logicalToDpScale = logicalToPx / density.density
+            }
 
-            // White A4 Portrait Sheet
+            // 2. World-space scaled canvas layer (unbounded so arrows/cards never clip at viewport edge)
+            val worldW = uiState.canvasBounds.width.dp
+            val worldH = uiState.canvasBounds.height.dp
             Box(
                 modifier = Modifier
-                    .size(width = paperWDp, height = paperHDp)
+                    .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                    .size(width = worldW, height = worldH)
                     .graphicsLayer {
+                        transformOrigin = TransformOrigin(0f, 0f)
                         scaleX = canvasScale
                         scaleY = canvasScale
-                        translationX = canvasPanX
-                        translationY = canvasPanY
-                    }
-                    .shadow(8.dp, RoundedCornerShape(6.dp))
-                    .background(PreLabColors.PaperWhite, RoundedCornerShape(6.dp))
-                    .pointerInput(isArrowMode, logicalToPx) {
-                        if (isArrowMode) {
-                            detectDragGestures(
-                                onDragStart = { startPx ->
-                                    val logical = Offset(
-                                        (startPx.x / logicalToPx).coerceIn(0f, PreLabCanvasDefaults.CANVAS_WIDTH),
-                                        (startPx.y / logicalToPx).coerceIn(0f, PreLabCanvasDefaults.CANVAS_HEIGHT)
-                                    )
-                                    arrowDragStart = logical
-                                    arrowDragCurrent = logical
-                                },
-                                onDrag = { change, _ ->
-                                    change.consume()
-                                    arrowDragCurrent = Offset(
-                                        (change.position.x / logicalToPx).coerceIn(0f, PreLabCanvasDefaults.CANVAS_WIDTH),
-                                        (change.position.y / logicalToPx).coerceIn(0f, PreLabCanvasDefaults.CANVAS_HEIGHT)
-                                    )
-                                },
-                                onDragEnd = {
-                                    val s = arrowDragStart
-                                    val e = arrowDragCurrent
-                                    if (s != null && e != null && (e - s).getDistance() > 24f) {
-                                        val arrow = PreLabElement.ArrowConnectorElement(
-                                            startX = s.x,
-                                            startY = s.y,
-                                            endX = e.x,
-                                            endY = e.y,
-                                            label = "",
-                                            arrowStyle = ArrowStyle.STRAIGHT
-                                        )
-                                        viewModel.addElement(arrow)
-                                        editingElement = arrow
-                                        isArrowMode = false
-                                    }
-                                    arrowDragStart = null
-                                    arrowDragCurrent = null
-                                },
-                                onDragCancel = {
-                                    arrowDragStart = null
-                                    arrowDragCurrent = null
-                                }
-                            )
-                        }
+                        translationX = canvasPanX + originX * effectiveScale
+                        translationY = canvasPanY + originY * effectiveScale
                     }
             ) {
-                // Optional LabSetup-style grid
-                if (uiState.showGrid) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val step = PreLabCanvasDefaults.GRID_SIZE * logicalToPx
-                        var x = step
-                        while (x < size.width) {
-                            drawLine(
-                                color = PreLabColors.GridLine,
-                                start = Offset(x, 0f),
-                                end = Offset(x, size.height),
-                                strokeWidth = 1f
-                            )
-                            x += step
-                        }
-                        var y = step
-                        while (y < size.height) {
-                            drawLine(
-                                color = PreLabColors.GridLine,
-                                start = Offset(0f, y),
-                                end = Offset(size.width, y),
-                                strokeWidth = 1f
-                            )
-                            y += step
-                        }
-                    }
-                }
-
-                val sortedElements = remember(uiState.elements) {
-                    uiState.elements.sortedBy { it.zIndex }
-                }
-                val arrows = remember(sortedElements) {
-                    sortedElements.filterIsInstance<PreLabElement.ArrowConnectorElement>()
-                }
-
-                // Vector arrow lines underneath cards/pills
                 PreLabArrowCanvasLayer(
                     arrows = arrows,
                     selectedElementId = uiState.selectedElementId,
                     previewStart = arrowDragStart,
                     previewEnd = arrowDragCurrent,
-                    logicalToPx = logicalToPx,
+                    originX = originX,
+                    originY = originY,
+                    basePxPerUnit = basePxPerUnit,
                     modifier = Modifier.fillMaxSize()
                 )
 
-                // Draggable, resizable elements
                 sortedElements.forEach { element ->
                     if (element !is PreLabElement.ArrowConnectorElement) {
-                        PreLabPositionedElement(
+                        PreLabElementVisual(
                             element = element,
-                            isSelected = element.id == uiState.selectedElementId,
-                            isBenchMode = uiState.isBenchMode,
-                            snapToGrid = snapToGrid,
-                            logicalToPx = logicalToPx,
-                            onSelect = { viewModel.selectElement(element.id) },
-                            onMoveCommit = { nx, ny -> viewModel.moveElement(element.id, nx, ny) },
-                            onResizeCommit = { nw, nh -> viewModel.resizeElement(element.id, nw, nh) },
-                            onEdit = { editingElement = element },
-                            onDelete = { viewModel.deleteElement(element.id) },
-                            onToggleStepCheck = { viewModel.toggleStepChecked(element.id) }
+                            originX = originX,
+                            originY = originY,
+                            basePxPerUnit = basePxPerUnit,
+                            onMeasuredWorldHeight = { worldHeight ->
+                                val prev = measuredWorldHeights[element.id]
+                                if (prev == null || kotlin.math.abs(prev - worldHeight) > 0.5f) {
+                                    measuredWorldHeights[element.id] = worldHeight
+                                }
+                            }
                         )
                     }
                 }
 
-                // Arrow midpoint labels + selection pills
                 arrows.forEach { arrow ->
-                    PreLabArrowOverlayPill(
+                    PreLabArrowMicroLabel(
                         arrow = arrow,
                         isSelected = arrow.id == uiState.selectedElementId,
-                        isBenchMode = uiState.isBenchMode,
-                        logicalToDpScale = logicalToDpScale,
-                        onSelect = { viewModel.selectElement(arrow.id) },
-                        onEdit = { editingElement = arrow },
-                        onDelete = { viewModel.deleteElement(arrow.id) }
+                        originX = originX,
+                        originY = originY,
+                        basePxPerUnit = basePxPerUnit
                     )
                 }
             }
 
-            // Floating Arrow-Connect instruction banner
+            // 3. Unmoving viewport gesture layer — eliminates Compose offset-feedback drag bugs forever
+            val handleRadiusPx = with(density) { 26.dp.toPx() }
+            val arrowSlopPx = with(density) { 24.dp.toPx() }
+            val boxPadPx = with(density) { 6.dp.toPx() }
+            val selectionPadPx = with(density) { 4.dp.toPx() }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false)
+                            val downPos = down.position
+
+                            fun currEff(): Float = (latestBasePx * latestScale).coerceAtLeast(0.01f)
+                            fun toWorld(screen: Offset): Offset {
+                                val eff = currEff()
+                                return Offset(
+                                    x = (screen.x - latestPanX) / eff,
+                                    y = (screen.y - latestPanY) / eff
+                                )
+                            }
+                            fun toScreen(worldX: Float, worldY: Float): Offset {
+                                val eff = currEff()
+                                return Offset(
+                                    x = latestPanX + worldX * eff,
+                                    y = latestPanY + worldY * eff
+                                )
+                            }
+
+                            val downWorld = toWorld(downPos)
+                            val elementsSnap = latestElements
+                            val selectedSnap = elementsSnap.firstOrNull { it.id == latestSelectedId }
+                            val benchMode = latestIsBenchMode
+                            val arrowMode = latestIsArrowMode
+
+                            val target: PreLabDragTarget = when {
+                                arrowMode && !benchMode -> PreLabDragTarget.NewArrow
+                                !benchMode && selectedSnap != null -> {
+                                    val handleHit = hitTestSelectedHandles(
+                                        selected = selectedSnap,
+                                        screenPos = downPos,
+                                        measuredWorldHeight = latestMeasuredHeights[selectedSnap.id],
+                                        handleRadiusPx = handleRadiusPx,
+                                        selectionPadPx = selectionPadPx,
+                                        toScreen = ::toScreen
+                                    )
+                                    handleHit ?: hitTestTopmostElement(
+                                        elements = elementsSnap,
+                                        worldPos = downWorld,
+                                        measuredHeights = latestMeasuredHeights,
+                                        arrowSlopWorld = arrowSlopPx / currEff(),
+                                        boxPadWorld = boxPadPx / currEff()
+                                    )?.let { PreLabDragTarget.MoveItem(it.id) }
+                                        ?: PreLabDragTarget.PanBackground
+                                }
+                                else -> {
+                                    if (benchMode) {
+                                        PreLabDragTarget.PanBackground
+                                    } else {
+                                        hitTestTopmostElement(
+                                            elements = elementsSnap,
+                                            worldPos = downWorld,
+                                            measuredHeights = latestMeasuredHeights,
+                                            arrowSlopWorld = arrowSlopPx / currEff(),
+                                            boxPadWorld = boxPadPx / currEff()
+                                        )?.let { PreLabDragTarget.MoveItem(it.id) }
+                                            ?: PreLabDragTarget.PanBackground
+                                    }
+                                }
+                            }
+
+                            var totalDragPx = 0f
+                            var movedBeyondSlop = false
+                            var startedGesture = false
+                            var inMultiTouch = false
+                            var arrowStartWorld: Offset? = null
+                            var arrowEndWorld: Offset? = null
+                            val slop = latestViewConfig.touchSlop
+
+                            do {
+                                val event = awaitPointerEvent()
+                                val pressedCount = event.changes.count { it.pressed }
+                                if (pressedCount == 0) break
+
+                                if (pressedCount >= 2) {
+                                    if (startedGesture) {
+                                        val finishedId = target.elementIdOrNull()
+                                        if (finishedId != null) {
+                                            latestVm.finishGesture(finishedId, latestSnap)
+                                        }
+                                        startedGesture = false
+                                    }
+                                    arrowDragStart = null
+                                    arrowDragCurrent = null
+                                    arrowStartWorld = null
+                                    arrowEndWorld = null
+                                    inMultiTouch = true
+
+                                    val zoom = event.calculateZoom()
+                                    val pan = event.calculatePan()
+                                    val centroid = event.calculateCentroid(useCurrent = false)
+                                    val oldScale = latestScale
+                                    val newScale = (oldScale * zoom).coerceIn(MIN_CANVAS_ZOOM, MAX_CANVAS_ZOOM)
+                                    val ratio = newScale / oldScale
+                                    if (centroid != Offset.Unspecified) {
+                                        canvasPanX = centroid.x - (centroid.x - canvasPanX) * ratio + pan.x
+                                        canvasPanY = centroid.y - (centroid.y - canvasPanY) * ratio + pan.y
+                                    } else {
+                                        canvasPanX += pan.x
+                                        canvasPanY += pan.y
+                                    }
+                                    canvasScale = newScale
+                                    event.changes.forEach { it.consume() }
+                                } else if (!inMultiTouch) {
+                                    val change = event.changes.first()
+                                    val delta = change.position - change.previousPosition
+                                    if (delta == Offset.Zero) continue
+
+                                    totalDragPx += delta.getDistance()
+                                    if (!movedBeyondSlop && totalDragPx > slop) {
+                                        movedBeyondSlop = true
+                                    }
+
+                                    if (movedBeyondSlop) {
+                                        change.consume()
+                                        val eff = currEff()
+                                        val dxW = delta.x / eff
+                                        val dyW = delta.y / eff
+
+                                        when (target) {
+                                            PreLabDragTarget.PanBackground -> {
+                                                canvasPanX += delta.x
+                                                canvasPanY += delta.y
+                                            }
+                                            PreLabDragTarget.NewArrow -> {
+                                                if (arrowStartWorld == null) {
+                                                    arrowStartWorld = downWorld
+                                                    arrowDragStart = downWorld
+                                                }
+                                                val currWorld = toWorld(change.position)
+                                                arrowEndWorld = currWorld
+                                                arrowDragCurrent = currWorld
+                                            }
+                                            is PreLabDragTarget.MoveItem -> {
+                                                if (!startedGesture) {
+                                                    latestVm.beginGesture(target.id)
+                                                    startedGesture = true
+                                                }
+                                                latestVm.moveItemBy(target.id, dxW, dyW)
+                                            }
+                                            is PreLabDragTarget.ResizeBox -> {
+                                                if (!startedGesture) {
+                                                    latestVm.beginGesture(target.id)
+                                                    startedGesture = true
+                                                }
+                                                latestVm.resizeItemBy(target.id, dxW, dyW)
+                                            }
+                                            is PreLabDragTarget.ArrowStart -> {
+                                                if (!startedGesture) {
+                                                    latestVm.beginGesture(target.id)
+                                                    startedGesture = true
+                                                }
+                                                latestVm.moveArrowStartBy(target.id, dxW, dyW)
+                                            }
+                                            is PreLabDragTarget.ArrowEnd -> {
+                                                if (!startedGesture) {
+                                                    latestVm.beginGesture(target.id)
+                                                    startedGesture = true
+                                                }
+                                                latestVm.moveArrowEndBy(target.id, dxW, dyW)
+                                            }
+                                            is PreLabDragTarget.ArrowControl -> {
+                                                if (!startedGesture) {
+                                                    latestVm.beginGesture(target.id)
+                                                    startedGesture = true
+                                                }
+                                                latestVm.moveArrowControlBy(target.id, dxW, dyW)
+                                            }
+                                        }
+                                    }
+                                }
+                            } while (event.changes.any { it.pressed })
+
+                            // Pointer up / gesture completion
+                            when {
+                                target == PreLabDragTarget.NewArrow && !inMultiTouch -> {
+                                    val s = arrowStartWorld
+                                    val e = arrowEndWorld
+                                    if (s != null && e != null && hypot(e.x - s.x, e.y - s.y) > 24f) {
+                                        latestVm.addElement(
+                                            PreLabElement.ArrowConnectorElement(
+                                                startX = s.x,
+                                                startY = s.y,
+                                                endX = e.x,
+                                                endY = e.y,
+                                                label = "",
+                                                arrowStyle = ArrowStyle.STRAIGHT
+                                            )
+                                        )
+                                        isArrowMode = false
+                                    }
+                                    arrowDragStart = null
+                                    arrowDragCurrent = null
+                                }
+                                startedGesture -> {
+                                    val finishedId = target.elementIdOrNull()
+                                    if (finishedId != null) {
+                                        latestVm.finishGesture(finishedId, latestSnap)
+                                    }
+                                }
+                                !movedBeyondSlop && !inMultiTouch -> {
+                                    // Clean single tap
+                                    val tapped = hitTestTopmostElement(
+                                        elements = elementsSnap,
+                                        worldPos = downWorld,
+                                        measuredHeights = latestMeasuredHeights,
+                                        arrowSlopWorld = arrowSlopPx / currEff(),
+                                        boxPadWorld = boxPadPx / currEff()
+                                    )
+                                    if (benchMode) {
+                                        if (tapped is PreLabElement.StepCardElement) {
+                                            latestVm.toggleStepChecked(tapped.id)
+                                        }
+                                    } else {
+                                        latestVm.selectElement(tapped?.id)
+                                    }
+                                }
+                            }
+                        }
+                    }
+            )
+
+            // 4. Crisp screen-space selection chrome, resize/endpoint/curve handles & 48dp action buttons
+            if (!uiState.isBenchMode && !isArrowMode) {
+                PreLabSelectionOverlay(
+                    selectedElement = selectedElement,
+                    measuredWorldHeight = selectedElement?.let { measuredWorldHeights[it.id] },
+                    effectiveScale = effectiveScale,
+                    canvasPanX = canvasPanX,
+                    canvasPanY = canvasPanY,
+                    onEdit = { editingElement = it },
+                    onDelete = { viewModel.deleteElement(it) }
+                )
+            }
+
+            // 5. Floating Arrow-Connect instruction banner (unclipped on narrow phones)
             AnimatedVisibility(
                 visible = isArrowMode,
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 12.dp)
+                    .padding(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
@@ -690,24 +1000,24 @@ fun PreLabDesignerScreen(
                     shadowElevation = 6.dp
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                        modifier = Modifier.padding(start = 16.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
                             text = "Drag between two points to draw an arrow",
                             color = PreLabColors.PaperWhite,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 2,
+                            modifier = Modifier.weight(1f, fill = false)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
-                        IconButton(
-                            onClick = { isArrowMode = false }
-                        ) {
+                        IconButton(onClick = { isArrowMode = false }) {
                             Icon(
                                 imageVector = Icons.Outlined.Close,
                                 contentDescription = "Cancel arrow mode",
                                 tint = PreLabColors.PaperWhite,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
@@ -720,6 +1030,20 @@ fun PreLabDesignerScreen(
         PreLabImportBottomSheet(
             molSketchProjects = uiState.molSketchProjects,
             labSetupAssets = uiState.labSetupAssets,
+            onDrawNewInMolSketch = {
+                val center = viewportCenterWorld()
+                PreLabInsertBridge.prepareReturnContext(uiState.currentSheetId, center.x, center.y)
+                viewModel.saveCurrentSheetNow(showToast = false) {
+                    onDrawInMolSketch?.invoke()
+                }
+            },
+            onBuildNewInLabSetup = {
+                val center = viewportCenterWorld()
+                PreLabInsertBridge.prepareReturnContext(uiState.currentSheetId, center.x, center.y)
+                viewModel.saveCurrentSheetNow(showToast = false) {
+                    onBuildInLabSetup?.invoke()
+                }
+            },
             onImportMolSketch = { viewModel.importMolSketchProject(it) },
             onImportLabSetup = { viewModel.importLabSetupAsset(it) },
             onPickFromGallery = {
@@ -769,11 +1093,71 @@ fun PreLabDesignerScreen(
     }
 }
 
+private fun PreLabDragTarget.elementIdOrNull(): String? = when (this) {
+    is PreLabDragTarget.MoveItem -> id
+    is PreLabDragTarget.ResizeBox -> id
+    is PreLabDragTarget.ArrowStart -> id
+    is PreLabDragTarget.ArrowEnd -> id
+    is PreLabDragTarget.ArrowControl -> id
+    PreLabDragTarget.PanBackground, PreLabDragTarget.NewArrow -> null
+}
+
+private fun hitTestSelectedHandles(
+    selected: PreLabElement,
+    screenPos: Offset,
+    measuredWorldHeight: Float?,
+    handleRadiusPx: Float,
+    selectionPadPx: Float,
+    toScreen: (Float, Float) -> Offset
+): PreLabDragTarget? {
+    fun near(a: Offset, b: Offset): Boolean = hypot(a.x - b.x, a.y - b.y) <= handleRadiusPx
+
+    return if (selected is PreLabElement.ArrowConnectorElement) {
+        val startScreen = toScreen(selected.startX, selected.startY)
+        val endScreen = toScreen(selected.endX, selected.endY)
+        when {
+            near(screenPos, endScreen) -> PreLabDragTarget.ArrowEnd(selected.id)
+            near(screenPos, startScreen) -> PreLabDragTarget.ArrowStart(selected.id)
+            selected.arrowStyle == ArrowStyle.CURVED -> {
+                val (cx, cy) = selected.resolvedControlPoint()
+                if (near(screenPos, toScreen(cx, cy))) PreLabDragTarget.ArrowControl(selected.id) else null
+            }
+            else -> null
+        }
+    } else {
+        val effH = maxOf(selected.height, measuredWorldHeight ?: selected.height)
+        val corner = toScreen(selected.x + selected.width, selected.y + effH) + Offset(selectionPadPx, selectionPadPx)
+        if (near(screenPos, corner)) PreLabDragTarget.ResizeBox(selected.id) else null
+    }
+}
+
+private fun hitTestTopmostElement(
+    elements: List<PreLabElement>,
+    worldPos: Offset,
+    measuredHeights: Map<String, Float>,
+    arrowSlopWorld: Float,
+    boxPadWorld: Float
+): PreLabElement? {
+    for (i in elements.lastIndex downTo 0) {
+        val el = elements[i]
+        if (el is PreLabElement.ArrowConnectorElement) {
+            if (distanceToArrowWorld(worldPos, el) <= arrowSlopWorld) return el
+        } else {
+            val effH = maxOf(el.height, measuredHeights[el.id] ?: el.height)
+            val insideX = worldPos.x >= el.x - boxPadWorld && worldPos.x <= el.x + el.width + boxPadWorld
+            val insideY = worldPos.y >= el.y - boxPadWorld && worldPos.y <= el.y + effH + boxPadWorld
+            if (insideX && insideY) return el
+        }
+    }
+    return null
+}
+
 @Composable
 private fun MiniTogglePill(
     label: String,
     icon: ImageVector?,
     active: Boolean,
+    testTag: String,
     onClick: () -> Unit
 ) {
     Surface(
@@ -783,10 +1167,13 @@ private fun MiniTogglePill(
             width = 1.dp,
             color = if (active) PreLabColors.PurpleBorder else PreLabColors.BorderSubtle
         ),
-        modifier = Modifier.clickable(onClick = onClick)
+        modifier = Modifier
+            .minimumInteractiveComponentSize()
+            .clickable(onClick = onClick)
+            .testTag(testTag)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
@@ -800,7 +1187,7 @@ private fun MiniTogglePill(
             }
             Text(
                 text = label,
-                fontSize = 11.sp,
+                fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = if (active) PreLabColors.Purple else PreLabColors.SlateBody
             )
@@ -826,6 +1213,7 @@ private fun DockActionButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .background(
                 color = if (active) PreLabColors.PurpleSoft else Color.Transparent,
                 shape = RoundedCornerShape(12.dp)

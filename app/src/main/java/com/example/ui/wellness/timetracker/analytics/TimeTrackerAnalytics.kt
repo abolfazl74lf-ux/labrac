@@ -89,12 +89,34 @@ data class ProjectForecast(
     val daysBehind: Int,
     val extraMinutesPerDayNeeded: Int,
     val status: ForecastStatus,
-    val statusMessage: String
+    val statusMessage: String,
+    /** Target pace needed from today to meet the deadline (remainingHours / max(1, daysUntil)). */
+    val requiredHoursPerDay: Double = 0.0,
+    /** True when velocity is >= 0.05 h/day but projected finish exceeds 5 years. */
+    val isBeyondFiveYears: Boolean = false,
+    /** True when the project is manually marked completed/archived or target hours reached. */
+    val isCompleted: Boolean = false
 )
+
+data class StudyStreakSummary(
+    val currentStreakDays: Int,
+    val todayProductiveSeconds: Long,
+    val dailyGoalMinutes: Int,
+    val isTodayGoalMet: Boolean
+) {
+    val goalProgress: Float
+        get() = if (dailyGoalMinutes > 0) {
+            (todayProductiveSeconds.toFloat() / (dailyGoalMinutes * 60f)).coerceIn(0f, 1f)
+        } else 0f
+}
 
 object TimeTrackerAnalytics {
 
     private const val MS_PER_DAY = 86_400_000L
+    const val MIN_LOGGED_SECONDS_FOR_STREAK = 900L // 15 minutes
+    const val MIN_LOGGED_SECONDS_FOR_FORECAST = 900L // 15 minutes
+    const val MIN_VELOCITY_FOR_FORECAST_H_PER_DAY = 0.05
+    const val MAX_PROJECTION_DAYS = 365.0 * 5.0 // 5 years
 
     /**
      * Computes Focus Efficiency % = productive / (productive + wasted) * 100.
@@ -120,6 +142,57 @@ object TimeTrackerAnalytics {
             efficiencyPercent = pct.coerceIn(0f, 100f),
             sessionCount = sessions.size,
             wastedSessionCount = wastedCount
+        )
+    }
+
+    /**
+     * Computes consecutive study days ending today (or yesterday if today hasn't reached 15m yet)
+     * with at least [MIN_LOGGED_SECONDS_FOR_STREAK] (15 minutes) of productive logged time.
+     */
+    fun computeStudyStreak(
+        sessions: List<TimeSessionEntity>,
+        dailyGoalMinutes: Int = 240,
+        nowMillis: Long = System.currentTimeMillis()
+    ): StudyStreakSummary {
+        val cal = Calendar.getInstance().apply {
+            timeInMillis = nowMillis
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val todayStart = cal.timeInMillis
+        val productiveByDay = HashMap<Long, Long>()
+        for (s in sessions) {
+            if (s.isWastedTime || s.durationSeconds <= 0L) continue
+            val dayCal = Calendar.getInstance().apply {
+                timeInMillis = s.startTimeMillis
+                set(Calendar.HOUR_OF_DAY, 0)
+                set(Calendar.MINUTE, 0)
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+            }
+            val key = dayCal.timeInMillis
+            productiveByDay[key] = (productiveByDay[key] ?: 0L) + s.durationSeconds
+        }
+
+        val todaySeconds = productiveByDay[todayStart] ?: 0L
+        var streak = 0
+        val checkCal = Calendar.getInstance().apply { timeInMillis = todayStart }
+        if ((productiveByDay[todayStart] ?: 0L) < MIN_LOGGED_SECONDS_FOR_STREAK) {
+            // Grace: allow streak to continue from yesterday before today's 15m is logged.
+            checkCal.add(Calendar.DAY_OF_YEAR, -1)
+        }
+        while ((productiveByDay[checkCal.timeInMillis] ?: 0L) >= MIN_LOGGED_SECONDS_FOR_STREAK) {
+            streak++
+            checkCal.add(Calendar.DAY_OF_YEAR, -1)
+        }
+
+        return StudyStreakSummary(
+            currentStreakDays = streak,
+            todayProductiveSeconds = todaySeconds,
+            dailyGoalMinutes = dailyGoalMinutes.coerceAtLeast(60),
+            isTodayGoalMet = todaySeconds >= dailyGoalMinutes.coerceAtLeast(60) * 60L
         )
     }
 
@@ -278,9 +351,10 @@ object TimeTrackerAnalytics {
         val weekByProject = last7DaysSessions.groupBy { it.projectId }
 
         return projects.map { project ->
-            val completedHours = allByProject[project.id].orEmpty()
+            val projectCompletedSeconds = allByProject[project.id].orEmpty()
                 .filterNot { it.isWastedTime }
-                .sumOf { it.durationSeconds.coerceAtLeast(0L) } / 3600.0
+                .sumOf { it.durationSeconds.coerceAtLeast(0L) }
+            val completedHours = projectCompletedSeconds / 3600.0
             val target = project.targetHours.coerceAtLeast(0f)
             val remainingHours = (target.toDouble() - completedHours).coerceAtLeast(0.0)
 
@@ -292,16 +366,15 @@ object TimeTrackerAnalytics {
             val usesProjectVelocity = projectVelocity > 0.0
             val effectiveVelocity = if (usesProjectVelocity) projectVelocity else overallVelocityPerDay
 
-            val estimatedCompletionMillis = if (remainingHours <= 0.0) {
-                nowMillis
-            } else if (effectiveVelocity > 0.0) {
-                val daysNeeded = remainingHours / effectiveVelocity
-                nowMillis + (daysNeeded * MS_PER_DAY).toLong()
+            val deadline = project.deadlineMillis
+            val daysUntilDeadline = deadline?.let { ((it - nowMillis).toDouble() / MS_PER_DAY) }
+            val requiredHoursPerDay = if (deadline != null && remainingHours > 0.0) {
+                remainingHours / (daysUntilDeadline?.coerceAtLeast(1.0) ?: 1.0)
             } else {
-                null
+                0.0
             }
 
-            if (remainingHours <= 0.0 && target > 0f) {
+            if (project.isCompleted || (remainingHours <= 0.0 && target > 0f)) {
                 return@map ProjectForecast(
                     projectId = project.id,
                     projectTitle = project.title,
@@ -309,24 +382,60 @@ object TimeTrackerAnalytics {
                     colorHex = project.colorHex,
                     targetHours = target,
                     completedHours = completedHours,
-                    remainingHours = 0.0,
-                    deadlineMillis = project.deadlineMillis,
+                    remainingHours = remainingHours,
+                    deadlineMillis = deadline,
                     velocityHoursPerDay = effectiveVelocity,
                     usesProjectVelocity = usesProjectVelocity,
-                    estimatedCompletionDateMillis = nowMillis,
+                    estimatedCompletionDateMillis = if (remainingHours <= 0.0) nowMillis else null,
                     daysBehind = 0,
                     extraMinutesPerDayNeeded = 0,
                     status = ForecastStatus.COMPLETED,
-                    statusMessage = "Completed (${formatHours(completedHours)}h / ${formatHours(target.toDouble())}h)"
+                    statusMessage = "Completed (${formatHours(completedHours)}h / ${formatHours(target.toDouble())}h)",
+                    requiredHoursPerDay = 0.0,
+                    isBeyondFiveYears = false,
+                    isCompleted = true
                 )
             }
 
-            val deadline = project.deadlineMillis
+            val hasEnoughData = projectCompletedSeconds >= MIN_LOGGED_SECONDS_FOR_FORECAST &&
+                effectiveVelocity >= MIN_VELOCITY_FOR_FORECAST_H_PER_DAY
+
+            if (!hasEnoughData) {
+                return@map ProjectForecast(
+                    projectId = project.id,
+                    projectTitle = project.title,
+                    category = project.category,
+                    colorHex = project.colorHex,
+                    targetHours = target,
+                    completedHours = completedHours,
+                    remainingHours = remainingHours,
+                    deadlineMillis = deadline,
+                    velocityHoursPerDay = effectiveVelocity,
+                    usesProjectVelocity = usesProjectVelocity,
+                    estimatedCompletionDateMillis = null,
+                    daysBehind = 0,
+                    extraMinutesPerDayNeeded = 0,
+                    status = ForecastStatus.INSUFFICIENT_DATA,
+                    statusMessage = "Log ≥ 15m to estimate finish date",
+                    requiredHoursPerDay = requiredHoursPerDay,
+                    isBeyondFiveYears = false,
+                    isCompleted = false
+                )
+            }
+
+            val projectedDaysNeeded = remainingHours / effectiveVelocity
+            val isBeyondFiveYears = projectedDaysNeeded > MAX_PROJECTION_DAYS
+            val estimatedCompletionMillis = if (isBeyondFiveYears) {
+                null
+            } else {
+                nowMillis + (projectedDaysNeeded * MS_PER_DAY).toLong()
+            }
+
             if (deadline == null) {
-                val msg = if (effectiveVelocity > 0.0) {
-                    "No deadline set • Pace ${formatHours(effectiveVelocity)}h/day"
+                val msg = if (isBeyondFiveYears) {
+                    "No deadline set • > 5 years at current pace"
                 } else {
-                    "No deadline set • Log sessions to calculate velocity"
+                    "No deadline set • Pace ${formatHours(effectiveVelocity)}h/day"
                 }
                 return@map ProjectForecast(
                     projectId = project.id,
@@ -342,47 +451,26 @@ object TimeTrackerAnalytics {
                     estimatedCompletionDateMillis = estimatedCompletionMillis,
                     daysBehind = 0,
                     extraMinutesPerDayNeeded = 0,
-                    status = if (effectiveVelocity > 0.0) ForecastStatus.NO_DEADLINE else ForecastStatus.INSUFFICIENT_DATA,
-                    statusMessage = msg
+                    status = ForecastStatus.NO_DEADLINE,
+                    statusMessage = msg,
+                    requiredHoursPerDay = 0.0,
+                    isBeyondFiveYears = isBeyondFiveYears,
+                    isCompleted = false
                 )
             }
 
-            val daysUntilDeadline = ((deadline - nowMillis).toDouble() / MS_PER_DAY)
-            if (effectiveVelocity <= 0.0) {
-                val requiredPerDayMinutes = if (daysUntilDeadline > 0.0) {
-                    ceil((remainingHours / daysUntilDeadline) * 60.0).toInt()
-                } else {
-                    ceil(remainingHours * 60.0).toInt()
-                }
-                val overdueDays = if (daysUntilDeadline < 0.0) ceil(-daysUntilDeadline).toInt() else 0
-                return@map ProjectForecast(
-                    projectId = project.id,
-                    projectTitle = project.title,
-                    category = project.category,
-                    colorHex = project.colorHex,
-                    targetHours = target,
-                    completedHours = completedHours,
-                    remainingHours = remainingHours,
-                    deadlineMillis = deadline,
-                    velocityHoursPerDay = 0.0,
-                    usesProjectVelocity = false,
-                    estimatedCompletionDateMillis = null,
-                    daysBehind = overdueDays,
-                    extraMinutesPerDayNeeded = requiredPerDayMinutes,
-                    status = ForecastStatus.INSUFFICIENT_DATA,
-                    statusMessage = if (overdueDays > 0) {
-                        "Overdue by $overdueDays day${if (overdueDays == 1) "" else "s"} — need ${formatMinutes(requiredPerDayMinutes)} total"
-                    } else {
-                        "Need ~${formatMinutes(requiredPerDayMinutes)}/day to hit deadline"
-                    }
-                )
-            }
-
-            if (daysUntilDeadline <= 0.0) {
-                val overdueDays = ceil(-daysUntilDeadline).toInt().coerceAtLeast(1)
-                val extraDaysToFinish = ceil(remainingHours / effectiveVelocity).toInt()
-                val totalBehind = overdueDays + extraDaysToFinish
+            val safeDaysUntil = daysUntilDeadline ?: 0.0
+            if (safeDaysUntil <= 0.0) {
+                val overdueDays = ceil(-safeDaysUntil).toInt().coerceAtLeast(1)
                 val catchUpMinutes = ceil(remainingHours * 60.0).toInt()
+                val statusMsg = if (isBeyondFiveYears) {
+                    "Overdue by $overdueDays day${if (overdueDays == 1) "" else "s"} • > 5 years at current pace"
+                } else {
+                    val extraDaysToFinish = ceil(projectedDaysNeeded).toInt()
+                    val totalBehind = overdueDays + extraDaysToFinish
+                    "Behind by $totalBehind day${if (totalBehind == 1) "" else "s"} — ${formatHours(remainingHours)}h remaining"
+                }
+                val daysBehindValue = if (isBeyondFiveYears) overdueDays else overdueDays + ceil(projectedDaysNeeded).toInt()
                 return@map ProjectForecast(
                     projectId = project.id,
                     projectTitle = project.title,
@@ -395,17 +483,43 @@ object TimeTrackerAnalytics {
                     velocityHoursPerDay = effectiveVelocity,
                     usesProjectVelocity = usesProjectVelocity,
                     estimatedCompletionDateMillis = estimatedCompletionMillis,
-                    daysBehind = totalBehind,
+                    daysBehind = daysBehindValue,
                     extraMinutesPerDayNeeded = catchUpMinutes,
                     status = ForecastStatus.BEHIND,
-                    statusMessage = "Behind by $totalBehind day${if (totalBehind == 1) "" else "s"} — ${formatHours(remainingHours)}h remaining"
+                    statusMessage = statusMsg,
+                    requiredHoursPerDay = requiredHoursPerDay,
+                    isBeyondFiveYears = isBeyondFiveYears,
+                    isCompleted = false
                 )
             }
 
-            val projectedDaysNeeded = remainingHours / effectiveVelocity
-            val requiredHoursPerDay = remainingHours / daysUntilDeadline
-            val deltaDays = projectedDaysNeeded - daysUntilDeadline
+            if (isBeyondFiveYears) {
+                val extraMinutesPerDay = ((requiredHoursPerDay - effectiveVelocity) * 60.0)
+                    .roundToInt()
+                    .coerceAtLeast(1)
+                return@map ProjectForecast(
+                    projectId = project.id,
+                    projectTitle = project.title,
+                    category = project.category,
+                    colorHex = project.colorHex,
+                    targetHours = target,
+                    completedHours = completedHours,
+                    remainingHours = remainingHours,
+                    deadlineMillis = deadline,
+                    velocityHoursPerDay = effectiveVelocity,
+                    usesProjectVelocity = usesProjectVelocity,
+                    estimatedCompletionDateMillis = null,
+                    daysBehind = 0,
+                    extraMinutesPerDayNeeded = extraMinutesPerDay,
+                    status = ForecastStatus.BEHIND,
+                    statusMessage = "> 5 years at current pace — target ${formatPace(requiredHoursPerDay)}/day",
+                    requiredHoursPerDay = requiredHoursPerDay,
+                    isBeyondFiveYears = true,
+                    isCompleted = false
+                )
+            }
 
+            val deltaDays = projectedDaysNeeded - safeDaysUntil
             if (deltaDays <= 0.01) {
                 ProjectForecast(
                     projectId = project.id,
@@ -422,7 +536,10 @@ object TimeTrackerAnalytics {
                     daysBehind = 0,
                     extraMinutesPerDayNeeded = 0,
                     status = ForecastStatus.ON_TRACK,
-                    statusMessage = "On Track"
+                    statusMessage = "On Track",
+                    requiredHoursPerDay = requiredHoursPerDay,
+                    isBeyondFiveYears = false,
+                    isCompleted = false
                 )
             } else {
                 val daysBehind = ceil(deltaDays).toInt().coerceAtLeast(1)
@@ -444,9 +561,23 @@ object TimeTrackerAnalytics {
                     daysBehind = daysBehind,
                     extraMinutesPerDayNeeded = extraMinutesPerDay,
                     status = ForecastStatus.BEHIND,
-                    statusMessage = "Behind by $daysBehind day${if (daysBehind == 1) "" else "s"} — need +${extraMinutesPerDay}m/day"
+                    statusMessage = "Behind by $daysBehind day${if (daysBehind == 1) "" else "s"} — need +${extraMinutesPerDay}m/day",
+                    requiredHoursPerDay = requiredHoursPerDay,
+                    isBeyondFiveYears = false,
+                    isCompleted = false
                 )
             }
+        }
+    }
+
+    fun formatPace(hoursPerDay: Double): String {
+        val totalMinutes = (hoursPerDay.coerceAtLeast(0.0) * 60.0).roundToInt()
+        val h = totalMinutes / 60
+        val m = totalMinutes % 60
+        return when {
+            h > 0 && m > 0 -> "${h}h ${m}m"
+            h > 0 -> "${h}h"
+            else -> "${m}m"
         }
     }
 

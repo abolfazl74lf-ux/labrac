@@ -112,6 +112,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -199,6 +200,11 @@ fun EducationVideoPlayerScreen(
     var showLandscapeMusicSheet by remember { mutableStateOf(false) }
     var playbackError by remember(activeLesson.id) { mutableStateOf<String?>(null) }
     var subtitleAppearance by remember(context) { mutableStateOf(SubtitleAppearanceStore.load(context)) }
+    var activeSubtitleCues by remember(activeLesson.id) { mutableStateOf<List<String>>(emptyList()) }
+    val subtitlesEnabled = activeSubtitleLang != EducationProgressState.SUBTITLE_LANG_OFF
+    val useDockedSubtitles = !isEffectivelyFullscreen &&
+        subtitleAppearance.position == SubtitlePosition.BELOW_VIDEO &&
+        subtitlesEnabled
 
     // Tell parent screen to hide underlying UI completely while fullscreen is active.
     LaunchedEffect(isEffectivelyFullscreen) {
@@ -327,6 +333,7 @@ fun EducationVideoPlayerScreen(
                     .setPreferredTextLanguage("fa")
             }
             else -> {
+                activeSubtitleCues = emptyList()
                 builder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
             }
         }
@@ -360,6 +367,12 @@ fun EducationVideoPlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 playbackError = "Unable to play this encrypted lesson (${error.errorCodeName})."
+            }
+
+            override fun onCues(cueGroup: CueGroup) {
+                activeSubtitleCues = cueGroup.cues.mapNotNull { cue ->
+                    cue.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                }
             }
         }
         videoPlayer.addListener(listener)
@@ -571,7 +584,12 @@ fun EducationVideoPlayerScreen(
                                                 controlsVisible = visibility == android.view.View.VISIBLE
                                             }
                                         )
-                                        applySubtitleAppearance(subtitleView, subtitleAppearance)
+                                        applySubtitleAppearance(
+                                            subtitleView = subtitleView,
+                                            appearance = subtitleAppearance,
+                                            hidden = useDockedSubtitles || !subtitlesEnabled,
+                                            applySafeBottomInset = isEffectivelyFullscreen
+                                        )
                                         player = videoPlayer
                                     }
                                 },
@@ -579,7 +597,12 @@ fun EducationVideoPlayerScreen(
                                     if (view.player !== videoPlayer) {
                                         view.player = videoPlayer
                                     }
-                                    applySubtitleAppearance(view.subtitleView, subtitleAppearance)
+                                    applySubtitleAppearance(
+                                        subtitleView = view.subtitleView,
+                                        appearance = subtitleAppearance,
+                                        hidden = useDockedSubtitles || !subtitlesEnabled,
+                                        applySafeBottomInset = isEffectivelyFullscreen
+                                    )
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
@@ -610,6 +633,18 @@ fun EducationVideoPlayerScreen(
                                 )
                             }
                         }
+                    }
+
+                    // Docked Subtitle Bar immediately below 16:9 video in portrait (hidden when Off or Overlay mode)
+                    if (useDockedSubtitles) {
+                        val dockedCueText = remember(activeSubtitleCues) {
+                            activeSubtitleCues.joinToString("\n")
+                        }
+                        DockedSubtitleBar(
+                            cueText = dockedCueText,
+                            isRtl = activeSubtitleLang == EducationProgressState.SUBTITLE_LANG_FA,
+                            appearance = subtitleAppearance
+                        )
                     }
 
                     // Clean distraction-free Portrait area below video: lesson context + Study Music Player + Prev/Next

@@ -2,6 +2,8 @@ package com.example
 
 import com.example.ui.prelab.PreLabCanvasReducer
 import com.example.ui.prelab.PreLabUiState
+import com.example.ui.prelab.bridge.PreLabAssetBridge
+import com.example.ui.prelab.bridge.PreLabInsertBridge
 import com.example.ui.prelab.data.ArrowStyle
 import com.example.ui.prelab.data.PreLabCanvasDefaults
 import com.example.ui.prelab.data.PreLabElement
@@ -85,8 +87,8 @@ class PreLabPhase1Test {
                 id = "sb1",
                 x = 640f,
                 y = 40f,
-                width = 160f,
-                height = 48f,
+                width = 240f,
+                height = 104f,
                 zIndex = 5,
                 badgeType = SafetyBadgeType.FUME_HOOD
             )
@@ -245,5 +247,201 @@ class PreLabPhase1Test {
                 assertFalse("Step cards ${a.id} and ${b.id} overlap", overlapsX && overlapsY)
             }
         }
+
+        // Safety Precaution Cards must be wide & unclipped and not overlap each other
+        val safetyCards = elements.filterIsInstance<PreLabElement.SafetyBadgeElement>()
+        assertEquals(3, safetyCards.size)
+        for (card in safetyCards) {
+            assertTrue("Safety card too narrow: ${card.width}", card.width >= 180f)
+            assertTrue("Safety card too short: ${card.height}", card.height >= 88f)
+            assertTrue("Safety card default precaution missing", card.resolvedNote.isNotBlank())
+        }
+        for (i in safetyCards.indices) {
+            for (j in i + 1 until safetyCards.size) {
+                val a = safetyCards[i]
+                val b = safetyCards[j]
+                val overlapsX = a.x < b.x + b.width && a.x + a.width > b.x
+                val overlapsY = a.y < b.y + b.height && a.y + a.height > b.y
+                assertFalse("Safety cards ${a.id} and ${b.id} overlap", overlapsX && overlapsY)
+            }
+        }
+    }
+
+    @Test
+    fun incrementalDrag_supportsRepeatedMovesAndSnapsOnlyOnCommit() {
+        var state = PreLabCanvasReducer.addElement(
+            PreLabUiState(),
+            PreLabElement.TextBoxElement(id = "t1", x = 100f, y = 100f, width = 280f, height = 80f, text = "Drag me")
+        )
+        val initialUndoCount = state.undoStack.size
+
+        // Drag #1 (unaligned intermediate deltas)
+        state = PreLabCanvasReducer.beginGestureSnapshot(state)
+        state = PreLabCanvasReducer.moveItemBy(state, "t1", 13.4f, 7.2f)
+        state = PreLabCanvasReducer.moveItemBy(state, "t1", 11.1f, 8.9f)
+        // Before commit, position stays exact (no live snap jitter)
+        assertEquals(124.5f, state.elements.first().x, 0.001f)
+        assertEquals(116.1f, state.elements.first().y, 0.001f)
+        // Commit snaps to 20-unit grid and keeps only 1 undo entry for the whole drag
+        state = PreLabCanvasReducer.snapItemToGrid(state, "t1")
+        state = PreLabCanvasReducer.pruneUnchangedSnapshot(state)
+        assertEquals(120f, state.elements.first().x, 0.001f)
+        assertEquals(120f, state.elements.first().y, 0.001f)
+        assertEquals(initialUndoCount + 1, state.undoStack.size)
+
+        // Drag #2 immediately afterward (regression test for stale-drag bug)
+        state = PreLabCanvasReducer.beginGestureSnapshot(state)
+        state = PreLabCanvasReducer.moveItemBy(state, "t1", 62f, -43f)
+        state = PreLabCanvasReducer.snapItemToGrid(state, "t1")
+        state = PreLabCanvasReducer.pruneUnchangedSnapshot(state)
+        assertEquals(180f, state.elements.first().x, 0.001f)
+        assertEquals(80f, state.elements.first().y, 0.001f)
+        assertEquals(initialUndoCount + 2, state.undoStack.size)
+
+        // Undo reverts cleanly to Drag #1 result
+        state = PreLabCanvasReducer.undo(state)
+        assertEquals(120f, state.elements.first().x, 0.001f)
+        assertEquals(120f, state.elements.first().y, 0.001f)
+    }
+
+    @Test
+    fun resizeAndArrowHandles_respectMinimumsAndMoveIndependently() {
+        var state = PreLabCanvasReducer.addElement(
+            PreLabUiState(),
+            PreLabElement.SafetyBadgeElement(id = "s1", x = 100f, y = 100f, badgeType = SafetyBadgeType.OXIDIZER)
+        )
+        state = PreLabCanvasReducer.resizeItemBy(state, "s1", -500f, -500f)
+        val safety = state.elements.first() as PreLabElement.SafetyBadgeElement
+        assertEquals(PreLabCanvasReducer.MIN_SAFETY_WIDTH, safety.width, 0.001f)
+        assertEquals(PreLabCanvasReducer.MIN_SAFETY_HEIGHT, safety.height, 0.001f)
+
+        state = PreLabCanvasReducer.addElement(
+            state,
+            PreLabElement.ArrowConnectorElement(id = "a1", startX = 100f, startY = 200f, endX = 300f, endY = 200f)
+        )
+        state = PreLabCanvasReducer.moveArrowStartBy(state, "a1", -20f, 30f)
+        state = PreLabCanvasReducer.moveArrowEndBy(state, "a1", 40f, -10f)
+        state = PreLabCanvasReducer.moveArrowControlBy(state, "a1", 0f, -60f)
+
+        val arrow = state.elements.last() as PreLabElement.ArrowConnectorElement
+        assertEquals(80f, arrow.startX, 0.001f)
+        assertEquals(230f, arrow.startY, 0.001f)
+        assertEquals(340f, arrow.endX, 0.001f)
+        assertEquals(190f, arrow.endY, 0.001f)
+        assertEquals(ArrowStyle.CURVED, arrow.arrowStyle)
+        assertTrue(arrow.hasCustomControl)
+    }
+
+    @Test
+    fun canvasBounds_autoExpandInAllFourDirectionsWithoutShiftingItems() {
+        var state = PreLabCanvasReducer.addElement(
+            PreLabUiState(),
+            PreLabElement.TextBoxElement(id = "anchor", x = 400f, y = 400f, width = 200f, height = 80f, text = "Anchor")
+        )
+        val startBounds = state.canvasBounds
+
+        // Move near left & top edge (and into negative world coords)
+        state = PreLabCanvasReducer.moveItemBy(state, "anchor", -450f, -450f)
+        assertEquals(-50f, state.elements.first().x, 0.001f)
+        assertEquals(-50f, state.elements.first().y, 0.001f)
+        assertTrue("Expected left bound to expand", state.canvasBounds.left < startBounds.left)
+        assertTrue("Expected top bound to expand", state.canvasBounds.top < startBounds.top)
+
+        // Move past initial right & bottom edges
+        state = PreLabCanvasReducer.moveItemBy(state, "anchor", 2500f, 3300f)
+        assertTrue("Expected right bound to expand", state.canvasBounds.right > startBounds.right)
+        assertTrue("Expected bottom bound to expand", state.canvasBounds.bottom > startBounds.bottom)
+
+        val tight = PreLabCanvasDefaults.computeContentBounds(state.elements, margin = 48f)
+        assertEquals(2402f, tight.left, 0.001f)
+        assertEquals(3202f, tight.top, 0.001f)
+    }
+
+    @Test
+    fun jsonCodec_decodesLegacyPhase1JsonGracefully() {
+        val legacyJson = """
+            [
+              {"type":"TEXT_BOX","id":"old_tb","x":10,"y":20,"width":220,"height":60,"text":"Legacy note","isBold":false},
+              {"type":"SAFETY_BADGE","id":"old_sb","x":40,"y":120,"width":140,"height":40,"badgeType":"TOXIC"},
+              {"type":"ARROW_CONNECTOR","id":"old_ar","startX":10,"startY":10,"endX":110,"endY":10,"label":"","arrowStyle":"STRAIGHT"}
+            ]
+        """.trimIndent()
+        val decoded = PreLabElementJsonCodec.decode(legacyJson)
+        assertEquals(3, decoded.size)
+
+        val tb = decoded[0] as PreLabElement.TextBoxElement
+        assertEquals(14f, tb.fontSizeSp, 0.001f)
+
+        val sb = decoded[1] as PreLabElement.SafetyBadgeElement
+        assertTrue(sb.width >= 180f)
+        assertTrue(sb.height >= 88f)
+        assertEquals(SafetyBadgeType.TOXIC.defaultPrecaution, sb.resolvedNote)
+
+        val ar = decoded[2] as PreLabElement.ArrowConnectorElement
+        assertEquals("", ar.label)
+        assertFalse(ar.hasCustomControl)
+    }
+
+    @Test
+    fun estimateTextBoxHeight_growsForMultiLineBilingualText() {
+        val shortH = PreLabCanvasDefaults.estimateTextBoxHeight("Short", width = 280f, fontSizeSp = 14f, isBold = false)
+        val longText = "توضیحات آزمایش با جزییات کامل\nHeat mixture to 80°C under N2 for 2 hours and monitor conversion by TLC every 30 minutes until starting material disappears."
+        val longH = PreLabCanvasDefaults.estimateTextBoxHeight(longText, width = 280f, fontSizeSp = 14f, isBold = false)
+        assertTrue("Long bilingual text should yield taller box ($longH <= $shortH)", longH > shortH + 40f)
+    }
+
+    @Test
+    fun insertBridge_roundTripsSheetContextAndResultOnce() {
+        PreLabInsertBridge.clear()
+        PreLabInsertBridge.prepareReturnContext(sheetId = "sheet-42", centerX = 520f, centerY = 640f)
+        assertEquals("sheet-42", PreLabInsertBridge.activeSheetId)
+
+        PreLabInsertBridge.publishResult(
+            imageFilePath = "/data/user/0/pkg/files/prelab_assets/asset_123.png",
+            label = "C6H6",
+            sourceType = PreLabImageSource.MOLSKETCH
+        )
+        val first = PreLabInsertBridge.consumeResult()
+        assertNotNull(first)
+        assertEquals("C6H6", first!!.label)
+        assertEquals(PreLabImageSource.MOLSKETCH, first.sourceType)
+        assertEquals(520f, first.targetCenterX!!, 0.001f)
+        assertEquals(640f, first.targetCenterY!!, 0.001f)
+
+        // Consuming again returns null so diagrams never duplicate
+        assertNull(PreLabInsertBridge.consumeResult())
+        PreLabInsertBridge.clear()
+    }
+
+    @Test
+    fun computeDiagramDisplaySize_preservesAspectRatio() {
+        val (wideW, wideH) = PreLabAssetBridge.computeDiagramDisplaySize(1600, 800, maxWidth = 360f, maxHeight = 260f)
+        assertEquals(360f, wideW, 0.01f)
+        assertEquals(180f, wideH, 0.01f)
+
+        val (tallW, tallH) = PreLabAssetBridge.computeDiagramDisplaySize(600, 1200, maxWidth = 360f, maxHeight = 260f)
+        assertEquals(260f, tallH, 0.01f)
+        assertEquals(130f, tallW, 0.01f)
+    }
+
+    @Test
+    fun resizeImageElement_preservesAspectRatio() {
+        var state = PreLabCanvasReducer.addElement(
+            PreLabUiState(),
+            PreLabElement.ImageElement(
+                id = "img1",
+                x = 100f,
+                y = 100f,
+                width = 300f,
+                height = 150f,
+                localFilePath = "/data/user/0/pkg/files/prelab_assets/asset_1.png",
+                sourceType = PreLabImageSource.LABSETUP,
+                caption = "Apparatus Setup"
+            )
+        )
+        state = PreLabCanvasReducer.resizeItemBy(state, "img1", 100f, 10f)
+        val resized = state.elements.first() as PreLabElement.ImageElement
+        assertEquals(400f, resized.width, 0.01f)
+        assertEquals(200f, resized.height, 0.01f)
     }
 }

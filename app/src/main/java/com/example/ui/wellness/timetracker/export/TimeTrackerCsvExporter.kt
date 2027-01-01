@@ -89,7 +89,11 @@ object TimeTrackerCsvExporter {
                     formatDecimal(f.remainingHours, 2),
                     formatDecimal(f.velocityHoursPerDay, 2),
                     f.deadlineMillis?.let { dateFormat.format(Date(it)) } ?: "None",
-                    f.estimatedCompletionDateMillis?.let { dateFormat.format(Date(it)) } ?: "N/A",
+                    when {
+                        f.isBeyondFiveYears -> "> 5 years at current pace"
+                        f.estimatedCompletionDateMillis != null -> dateFormat.format(Date(f.estimatedCompletionDateMillis))
+                        else -> "N/A"
+                    },
                     f.status.name,
                     f.statusMessage
                 )
@@ -156,10 +160,12 @@ object TimeTrackerCsvExporter {
                 "Category",
                 "Task",
                 "Type",
+                "Timer Mode",
                 "Pause / Distraction Reason",
                 "Duration (sec)",
                 "Duration (min)",
-                "Duration (hrs)"
+                "Duration (hrs)",
+                "Note"
             )
         )
         for (s in sessions.sortedByDescending { it.startTimeMillis }) {
@@ -174,10 +180,12 @@ object TimeTrackerCsvExporter {
                     proj?.category ?: "",
                     task?.title ?: "General / Unassigned",
                     if (s.isWastedTime) "Wasted" else "Productive",
+                    s.timerMode.ifBlank { "Stopwatch" },
                     s.pauseReason.orEmpty(),
                     s.durationSeconds.toString(),
                     formatDecimal(s.durationSeconds / 60.0, 1),
-                    formatDecimal(s.durationSeconds / 3600.0, 2)
+                    formatDecimal(s.durationSeconds / 3600.0, 2),
+                    s.note.orEmpty()
                 )
             )
         }

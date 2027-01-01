@@ -10,6 +10,10 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * Room entity storing a freeform Pre-Lab Designer sheet.
@@ -46,14 +50,58 @@ enum class PreLabImageSource {
 
 enum class SafetyBadgeType(
     val displayLabel: String,
+    val defaultPrecaution: String,
     val colorHex: Long,
     val textColorHex: Long
 ) {
-    FUME_HOOD("Fume Hood", 0xFF0284C7L, 0xFFFFFFFFL),
-    FLAMMABLE("Flammable", 0xFFDC2626L, 0xFFFFFFFFL),
-    TOXIC("Toxic", 0xFF7C3AEDL, 0xFFFFFFFFL),
-    CORROSIVE("Corrosive", 0xFFEA580CL, 0xFFFFFFFFL),
-    HIGH_TEMP("High Temp", 0xFFD97706L, 0xFFFFFFFFL)
+    FUME_HOOD(
+        displayLabel = "Fume Hood",
+        defaultPrecaution = "Perform reaction inside certified fume hood",
+        colorHex = 0xFF0284C7L,
+        textColorHex = 0xFFFFFFFFL
+    ),
+    FLAMMABLE(
+        displayLabel = "Flammable",
+        defaultPrecaution = "Keep away from heat, sparks & open flame",
+        colorHex = 0xFFDC2626L,
+        textColorHex = 0xFFFFFFFFL
+    ),
+    TOXIC(
+        displayLabel = "Toxic",
+        defaultPrecaution = "Avoid inhalation & skin contact; dispose in hazardous waste",
+        colorHex = 0xFF7C3AEDL,
+        textColorHex = 0xFFFFFFFFL
+    ),
+    CORROSIVE(
+        displayLabel = "Corrosive",
+        defaultPrecaution = "Wear acid-resistant gloves & splash goggles",
+        colorHex = 0xFFEA580CL,
+        textColorHex = 0xFFFFFFFFL
+    ),
+    HIGH_TEMP(
+        displayLabel = "High Temp",
+        defaultPrecaution = "Use heat-resistant gloves & tongs; allow to cool",
+        colorHex = 0xFFD97706L,
+        textColorHex = 0xFFFFFFFFL
+    ),
+    OXIDIZER(
+        displayLabel = "Oxidizer",
+        defaultPrecaution = "Store separately from flammables & reducing agents",
+        colorHex = 0xFFB45309L,
+        textColorHex = 0xFFFFFFFFL
+    ),
+    BIOHAZARD(
+        displayLabel = "Biohazard",
+        defaultPrecaution = "Use biosafety cabinet & decontaminate waste before disposal",
+        colorHex = 0xFF9F1239L,
+        textColorHex = 0xFFFFFFFFL
+    ),
+    EYE_PROTECTION(
+        displayLabel = "Eye Protection",
+        defaultPrecaution = "Safety goggles required at all times in this zone",
+        colorHex = 0xFF0F766EL,
+        textColorHex = 0xFFFFFFFFL
+    )
 }
 
 data class ReagentRow(
@@ -64,8 +112,23 @@ data class ReagentRow(
 )
 
 /**
- * Polymorphic sealed hierarchy for every item on the freeform Pre-Lab canvas.
- * Coordinates and dimensions live in a logical A4 portrait canvas space (default 1000 x 1414 units).
+ * World-space bounding rectangle used for auto-expanding canvas bounds, Fit All, and Smart Export.
+ */
+data class PreLabRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float
+) {
+    val width: Float get() = (right - left).coerceAtLeast(1f)
+    val height: Float get() = (bottom - top).coerceAtLeast(1f)
+    val centerX: Float get() = (left + right) / 2f
+    val centerY: Float get() = (top + bottom) / 2f
+}
+
+/**
+ * Polymorphic sealed hierarchy for every item on the virtually infinite Pre-Lab canvas.
+ * Coordinates and dimensions live in unbounded world units (1 unit ≈ 1 dp at 100% base scale).
  */
 sealed class PreLabElement {
     abstract val id: String
@@ -89,12 +152,13 @@ sealed class PreLabElement {
         override val id: String = UUID.randomUUID().toString(),
         override val x: Float,
         override val y: Float,
-        override val width: Float = 260f,
+        override val width: Float = 280f,
         override val height: Float = 72f,
         override val rotation: Float = 0f,
         override val zIndex: Int = 0,
         val text: String,
         val isBold: Boolean = false,
+        val fontSizeSp: Float = 14f,
         val backgroundColor: Long = 0xFFFFFFFFL,
         val borderColor: Long = 0xFFCBD5E1L
     ) : PreLabElement() {
@@ -112,8 +176,8 @@ sealed class PreLabElement {
         override val id: String = UUID.randomUUID().toString(),
         override val x: Float,
         override val y: Float,
-        override val width: Float = 320f,
-        override val height: Float = 136f,
+        override val width: Float = 360f,
+        override val height: Float = 152f,
         override val rotation: Float = 0f,
         override val zIndex: Int = 0,
         val stepNumber: Int,
@@ -138,15 +202,86 @@ sealed class PreLabElement {
         val startY: Float,
         val endX: Float,
         val endY: Float,
-        override val x: Float = minOf(startX, endX),
-        override val y: Float = minOf(startY, endY),
-        override val width: Float = kotlin.math.abs(endX - startX).coerceAtLeast(24f),
-        override val height: Float = kotlin.math.abs(endY - startY).coerceAtLeast(24f),
+        override val x: Float = min(startX, endX),
+        override val y: Float = min(startY, endY),
+        override val width: Float = abs(endX - startX).coerceAtLeast(24f),
+        override val height: Float = abs(endY - startY).coerceAtLeast(24f),
         override val rotation: Float = 0f,
         override val zIndex: Int = 0,
         val label: String = "",
-        val arrowStyle: ArrowStyle = ArrowStyle.STRAIGHT
+        val arrowStyle: ArrowStyle = ArrowStyle.STRAIGHT,
+        val controlX: Float = (startX + endX) / 2f,
+        val controlY: Float = (startY + endY) / 2f,
+        val hasCustomControl: Boolean = false
     ) : PreLabElement() {
+
+        /** Computes the active quadratic Bezier control point (custom handle or automatic arc). */
+        fun resolvedControlPoint(): Pair<Float, Float> {
+            if (hasCustomControl) return controlX to controlY
+            val mx = (startX + endX) / 2f
+            val my = (startY + endY) / 2f
+            val dx = endX - startX
+            val dy = endY - startY
+            val len = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+            val nx = -dy / len
+            val ny = dx / len
+            val curveOffset = (len * 0.18f).coerceIn(32f, 110f)
+            return (mx + nx * curveOffset) to (my + ny * curveOffset)
+        }
+
+        /** Computes the midpoint of the rendered shaft (straight or quadratic Bezier t=0.5). */
+        fun shaftMidpoint(): Pair<Float, Float> {
+            return if (arrowStyle == ArrowStyle.CURVED) {
+                val (cx, cy) = resolvedControlPoint()
+                val mx = 0.25f * startX + 0.5f * cx + 0.25f * endX
+                val my = 0.25f * startY + 0.5f * cy + 0.25f * endY
+                mx to my
+            } else {
+                ((startX + endX) / 2f) to ((startY + endY) / 2f)
+            }
+        }
+
+        /** Unit normal vector pointing roughly "above" the shaft for compact offset micro-labels. */
+        fun labelNormal(): Pair<Float, Float> {
+            val dx = endX - startX
+            val dy = endY - startY
+            val len = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
+            var nx = -dy / len
+            var ny = dx / len
+            // Prefer upward normal so labels naturally float above horizontal/angled arrows
+            if (ny > 0.25f || (abs(ny) <= 0.25f && nx < 0f)) {
+                nx = -nx
+                ny = -ny
+            }
+            return nx to ny
+        }
+
+        fun withEndpoints(
+            newStartX: Float = startX,
+            newStartY: Float = startY,
+            newEndX: Float = endX,
+            newEndY: Float = endY,
+            newControlX: Float = controlX,
+            newControlY: Float = controlY,
+            newHasCustomControl: Boolean = hasCustomControl
+        ): ArrowConnectorElement {
+            val minX = min(newStartX, newEndX)
+            val minY = min(newStartY, newEndY)
+            return copy(
+                startX = newStartX,
+                startY = newStartY,
+                endX = newEndX,
+                endY = newEndY,
+                x = minX,
+                y = minY,
+                width = abs(newEndX - newStartX).coerceAtLeast(24f),
+                height = abs(newEndY - newStartY).coerceAtLeast(24f),
+                controlX = newControlX,
+                controlY = newControlY,
+                hasCustomControl = newHasCustomControl
+            )
+        }
+
         override fun copyTransform(
             x: Float,
             y: Float,
@@ -167,7 +302,9 @@ sealed class PreLabElement {
                 startX = startX + dx,
                 startY = startY + dy,
                 endX = endX + dx,
-                endY = endY + dy
+                endY = endY + dy,
+                controlX = controlX + dx,
+                controlY = controlY + dy
             )
         }
     }
@@ -176,8 +313,8 @@ sealed class PreLabElement {
         override val id: String = UUID.randomUUID().toString(),
         override val x: Float,
         override val y: Float,
-        override val width: Float = 280f,
-        override val height: Float = 200f,
+        override val width: Float = 320f,
+        override val height: Float = 220f,
         override val rotation: Float = 0f,
         override val zIndex: Int = 0,
         val localFilePath: String,
@@ -198,7 +335,7 @@ sealed class PreLabElement {
         override val id: String = UUID.randomUUID().toString(),
         override val x: Float,
         override val y: Float,
-        override val width: Float = 560f,
+        override val width: Float = 600f,
         override val height: Float = 220f,
         override val rotation: Float = 0f,
         override val zIndex: Int = 0,
@@ -218,12 +355,20 @@ sealed class PreLabElement {
         override val id: String = UUID.randomUUID().toString(),
         override val x: Float,
         override val y: Float,
-        override val width: Float = 152f,
-        override val height: Float = 48f,
+        override val width: Float = 240f,
+        override val height: Float = 104f,
         override val rotation: Float = 0f,
         override val zIndex: Int = 0,
-        val badgeType: SafetyBadgeType
+        val badgeType: SafetyBadgeType,
+        /**
+         * Editable precaution text shown underneath the colored hazard header.
+         * Null means "use [badgeType.defaultPrecaution]"; empty string `""` hides the body.
+         */
+        val note: String? = badgeType.defaultPrecaution
     ) : PreLabElement() {
+        val resolvedNote: String
+            get() = note ?: badgeType.defaultPrecaution
+
         override fun copyTransform(
             x: Float,
             y: Float,
@@ -237,7 +382,7 @@ sealed class PreLabElement {
 
 /**
  * Deterministic polymorphic JSON codec backed by Gson (no Kotlin serialization plugin required).
- * Writes an explicit `"type"` discriminator on every element object so schema evolution stays safe.
+ * Fully backward compatible with older Phase 1 sheets lacking `fontSizeSp`, `note`, or `controlX/Y`.
  */
 object PreLabElementJsonCodec {
     private const val KEY_TYPE = "type"
@@ -303,12 +448,13 @@ object PreLabElementJsonCodec {
                     id = obj.stringOr("id", UUID.randomUUID().toString()),
                     x = obj.floatOr("x", 0f),
                     y = obj.floatOr("y", 0f),
-                    width = obj.floatOr("width", 260f),
+                    width = obj.floatOr("width", 280f),
                     height = obj.floatOr("height", 72f),
                     rotation = obj.floatOr("rotation", 0f),
                     zIndex = obj.intOr("zIndex", 0),
                     text = obj.stringOr("text", ""),
                     isBold = obj.booleanOr("isBold", false),
+                    fontSizeSp = obj.floatOr("fontSizeSp", 14f).coerceIn(10f, 32f),
                     backgroundColor = obj.longOr("backgroundColor", 0xFFFFFFFFL),
                     borderColor = obj.longOr("borderColor", 0xFFCBD5E1L)
                 )
@@ -316,8 +462,8 @@ object PreLabElementJsonCodec {
                     id = obj.stringOr("id", UUID.randomUUID().toString()),
                     x = obj.floatOr("x", 0f),
                     y = obj.floatOr("y", 0f),
-                    width = obj.floatOr("width", 320f),
-                    height = obj.floatOr("height", 136f),
+                    width = obj.floatOr("width", 360f),
+                    height = obj.floatOr("height", 152f),
                     rotation = obj.floatOr("rotation", 0f),
                     zIndex = obj.intOr("zIndex", 0),
                     stepNumber = obj.intOr("stepNumber", 1),
@@ -334,19 +480,22 @@ object PreLabElementJsonCodec {
                     val styleName = obj.stringOr("arrowStyle", ArrowStyle.STRAIGHT.name)
                     PreLabElement.ArrowConnectorElement(
                         id = obj.stringOr("id", UUID.randomUUID().toString()),
-                        x = obj.floatOr("x", minOf(sx, ex)),
-                        y = obj.floatOr("y", minOf(sy, ey)),
-                        width = obj.floatOr("width", kotlin.math.abs(ex - sx).coerceAtLeast(24f)),
-                        height = obj.floatOr("height", kotlin.math.abs(ey - sy).coerceAtLeast(24f)),
-                        rotation = obj.floatOr("rotation", 0f),
-                        zIndex = obj.intOr("zIndex", 0),
                         startX = sx,
                         startY = sy,
                         endX = ex,
                         endY = ey,
+                        x = obj.floatOr("x", min(sx, ex)),
+                        y = obj.floatOr("y", min(sy, ey)),
+                        width = obj.floatOr("width", abs(ex - sx).coerceAtLeast(24f)),
+                        height = obj.floatOr("height", abs(ey - sy).coerceAtLeast(24f)),
+                        rotation = obj.floatOr("rotation", 0f),
+                        zIndex = obj.intOr("zIndex", 0),
                         label = obj.stringOr("label", ""),
                         arrowStyle = runCatching { ArrowStyle.valueOf(styleName) }
-                            .getOrDefault(ArrowStyle.STRAIGHT)
+                            .getOrDefault(ArrowStyle.STRAIGHT),
+                        controlX = obj.floatOr("controlX", (sx + ex) / 2f),
+                        controlY = obj.floatOr("controlY", (sy + ey) / 2f),
+                        hasCustomControl = obj.booleanOr("hasCustomControl", false)
                     )
                 }
                 TYPE_IMAGE -> {
@@ -355,8 +504,8 @@ object PreLabElementJsonCodec {
                         id = obj.stringOr("id", UUID.randomUUID().toString()),
                         x = obj.floatOr("x", 0f),
                         y = obj.floatOr("y", 0f),
-                        width = obj.floatOr("width", 280f),
-                        height = obj.floatOr("height", 200f),
+                        width = obj.floatOr("width", 320f),
+                        height = obj.floatOr("height", 220f),
                         rotation = obj.floatOr("rotation", 0f),
                         zIndex = obj.intOr("zIndex", 0),
                         localFilePath = obj.stringOr("localFilePath", ""),
@@ -376,7 +525,7 @@ object PreLabElementJsonCodec {
                         id = obj.stringOr("id", UUID.randomUUID().toString()),
                         x = obj.floatOr("x", 0f),
                         y = obj.floatOr("y", 0f),
-                        width = obj.floatOr("width", 560f),
+                        width = obj.floatOr("width", 600f),
                         height = obj.floatOr("height", 220f),
                         rotation = obj.floatOr("rotation", 0f),
                         zIndex = obj.intOr("zIndex", 0),
@@ -385,16 +534,24 @@ object PreLabElementJsonCodec {
                 }
                 TYPE_SAFETY_BADGE -> {
                     val badgeName = obj.stringOr("badgeType", SafetyBadgeType.FUME_HOOD.name)
+                    val resolvedBadge = runCatching { SafetyBadgeType.valueOf(badgeName) }
+                        .getOrDefault(SafetyBadgeType.FUME_HOOD)
+                    val hasNoteKey = obj.has("note")
+                    val decodedNote = if (hasNoteKey) {
+                        if (obj.get("note").isJsonNull) null else obj.get("note").asString
+                    } else {
+                        resolvedBadge.defaultPrecaution
+                    }
                     PreLabElement.SafetyBadgeElement(
                         id = obj.stringOr("id", UUID.randomUUID().toString()),
                         x = obj.floatOr("x", 0f),
                         y = obj.floatOr("y", 0f),
-                        width = obj.floatOr("width", 152f),
-                        height = obj.floatOr("height", 48f),
+                        width = obj.floatOr("width", 240f).coerceAtLeast(180f),
+                        height = obj.floatOr("height", 104f).coerceAtLeast(88f),
                         rotation = obj.floatOr("rotation", 0f),
                         zIndex = obj.intOr("zIndex", 0),
-                        badgeType = runCatching { SafetyBadgeType.valueOf(badgeName) }
-                            .getOrDefault(SafetyBadgeType.FUME_HOOD)
+                        badgeType = resolvedBadge,
+                        note = decodedNote
                     )
                 }
                 else -> null
@@ -422,12 +579,17 @@ object PreLabElementJsonCodec {
 }
 
 /**
- * Pure Kotlin canvas helpers shared by ViewModel, exporter, and unit tests.
+ * Pure Kotlin canvas geometry helpers shared by ViewModel, Canvas UI, exporter, and unit tests.
  */
 object PreLabCanvasDefaults {
     const val CANVAS_WIDTH = 1000f
-    const val CANVAS_HEIGHT = 1414f // A4 portrait ratio (1 : 1.414)
+    const val CANVAS_HEIGHT = 1414f
+    const val WORKSPACE_INITIAL_WIDTH = 2400f
+    const val WORKSPACE_INITIAL_HEIGHT = 3200f
+    const val EDGE_TRIGGER_MARGIN = 160f
+    const val EXPAND_PADDING = 360f
     const val GRID_SIZE = 40f
+    const val SNAP_STEP = 20f
 
     fun nextStepNumber(elements: List<PreLabElement>): Int {
         val maxStep = elements
@@ -441,9 +603,102 @@ object PreLabCanvasDefaults {
     }
 
     /**
-     * Generates a non-overlapping, lab-ready "Standard Synthesis" blueprint
-     * containing a header box, safety badges, reagent stoichiometry table,
-     * step cards, and directional connectors.
+     * Computes the tight bounding rectangle around all placed elements (with [margin] padding).
+     * Used by **Fit All** and **Smart Export** so expanded flowcharts never clip.
+     */
+    fun computeContentBounds(
+        elements: List<PreLabElement>,
+        margin: Float = 48f
+    ): PreLabRect {
+        if (elements.isEmpty()) {
+            return PreLabRect(0f, 0f, CANVAS_WIDTH, CANVAS_HEIGHT)
+        }
+        var minX = Float.POSITIVE_INFINITY
+        var minY = Float.POSITIVE_INFINITY
+        var maxX = Float.NEGATIVE_INFINITY
+        var maxY = Float.NEGATIVE_INFINITY
+
+        for (el in elements) {
+            when (el) {
+                is PreLabElement.ArrowConnectorElement -> {
+                    val (cx, cy) = if (el.arrowStyle == ArrowStyle.CURVED) {
+                        el.resolvedControlPoint()
+                    } else {
+                        ((el.startX + el.endX) / 2f) to ((el.startY + el.endY) / 2f)
+                    }
+                    minX = min(minX, min(min(el.startX, el.endX), cx) - 20f)
+                    minY = min(minY, min(min(el.startY, el.endY), cy) - 28f)
+                    maxX = max(maxX, max(max(el.startX, el.endX), cx) + 20f)
+                    maxY = max(maxY, max(max(el.startY, el.endY), cy) + 28f)
+                }
+                else -> {
+                    minX = min(minX, el.x)
+                    minY = min(minY, el.y)
+                    maxX = max(maxX, el.x + el.width)
+                    maxY = max(maxY, el.y + el.height)
+                }
+            }
+        }
+        return PreLabRect(
+            left = minX - margin,
+            top = minY - margin,
+            right = maxX + margin,
+            bottom = maxY + margin
+        )
+    }
+
+    /**
+     * Auto-expands workspace bounds in all 4 directions without shifting any existing elements.
+     * Whenever any element enters within [EDGE_TRIGGER_MARGIN] of an edge, that edge grows by [EXPAND_PADDING].
+     */
+    fun expandBoundsIfNeeded(
+        current: PreLabRect,
+        elements: List<PreLabElement>,
+        edgeTrigger: Float = EDGE_TRIGGER_MARGIN,
+        expandBy: Float = EXPAND_PADDING
+    ): PreLabRect {
+        if (elements.isEmpty()) return current
+        val content = computeContentBounds(elements, margin = 0f)
+        var left = current.left
+        var top = current.top
+        var right = current.right
+        var bottom = current.bottom
+
+        if (content.left - left < edgeTrigger) {
+            left = min(left - expandBy, content.left - expandBy)
+        }
+        if (content.top - top < edgeTrigger) {
+            top = min(top - expandBy, content.top - expandBy)
+        }
+        if (right - content.right < edgeTrigger) {
+            right = max(right + expandBy, content.right + expandBy)
+        }
+        if (bottom - content.bottom < edgeTrigger) {
+            bottom = max(bottom + expandBy, content.bottom + expandBy)
+        }
+        return PreLabRect(left, top, right, bottom)
+    }
+
+    /**
+     * Estimates a comfortable minimum height for a Text Box so wrapped English/Persian text
+     * is immediately readable right after clicking Apply.
+     */
+    fun estimateTextBoxHeight(text: String, width: Float, fontSizeSp: Float, isBold: Boolean): Float {
+        val innerWidth = (width - 24f).coerceAtLeast(80f)
+        val avgCharWidth = fontSizeSp * if (isBold) 0.62f else 0.56f
+        val charsPerLine = (innerWidth / avgCharWidth).toInt().coerceAtLeast(8)
+        var totalLines = 0
+        for (paragraph in text.ifBlank { " " }.split('\n')) {
+            val len = paragraph.length.coerceAtLeast(1)
+            totalLines += (len + charsPerLine - 1) / charsPerLine
+        }
+        val lineHeight = fontSizeSp * 1.45f
+        return (totalLines * lineHeight + 28f).coerceAtLeast(64f)
+    }
+
+    /**
+     * Generates a clean, unclipped "Standard Synthesis" blueprint using the redesigned
+     * Safety Precaution Cards and subtle offset arrow labels.
      */
     fun buildStandardSynthesisTemplate(title: String = "Standard Synthesis"): List<PreLabElement> {
         val safeTitle = title.ifBlank { "Standard Synthesis" }
@@ -457,40 +712,41 @@ object PreLabCanvasDefaults {
                 zIndex = 0,
                 text = safeTitle,
                 isBold = true,
+                fontSizeSp = 20f,
                 backgroundColor = 0xFF0F172AL,
                 borderColor = 0xFF0F172AL
             ),
             PreLabElement.SafetyBadgeElement(
                 id = "tpl_badge_hood",
                 x = 48f,
-                y = 144f,
-                width = 160f,
-                height = 48f,
+                y = 148f,
+                width = 288f,
+                height = 104f,
                 zIndex = 1,
                 badgeType = SafetyBadgeType.FUME_HOOD
             ),
             PreLabElement.SafetyBadgeElement(
                 id = "tpl_badge_flam",
-                x = 224f,
-                y = 144f,
-                width = 160f,
-                height = 48f,
+                x = 356f,
+                y = 148f,
+                width = 288f,
+                height = 104f,
                 zIndex = 2,
                 badgeType = SafetyBadgeType.FLAMMABLE
             ),
             PreLabElement.SafetyBadgeElement(
                 id = "tpl_badge_temp",
-                x = 400f,
-                y = 144f,
-                width = 160f,
-                height = 48f,
+                x = 664f,
+                y = 148f,
+                width = 288f,
+                height = 104f,
                 zIndex = 3,
                 badgeType = SafetyBadgeType.HIGH_TEMP
             ),
             PreLabElement.ReagentTableElement(
                 id = "tpl_reagents",
                 x = 48f,
-                y = 220f,
+                y = 280f,
                 width = 904f,
                 height = 240f,
                 zIndex = 4,
@@ -504,19 +760,20 @@ object PreLabCanvasDefaults {
             PreLabElement.TextBoxElement(
                 id = "tpl_note_scheme",
                 x = 48f,
-                y = 488f,
+                y = 548f,
                 width = 904f,
-                height = 84f,
+                height = 76f,
                 zIndex = 5,
                 text = "Reaction Scheme / Apparatus Area — Import from MolSketch or LabSetup",
                 isBold = false,
+                fontSizeSp = 14f,
                 backgroundColor = 0xFFF8FAFCL,
                 borderColor = 0xFF94A3B8L
             ),
             PreLabElement.StepCardElement(
                 id = "tpl_step_1",
                 x = 48f,
-                y = 616f,
+                y = 664f,
                 width = 396f,
                 height = 168f,
                 zIndex = 6,
@@ -529,9 +786,9 @@ object PreLabCanvasDefaults {
             PreLabElement.ArrowConnectorElement(
                 id = "tpl_arrow_1_2",
                 startX = 444f,
-                startY = 700f,
+                startY = 748f,
                 endX = 556f,
-                endY = 700f,
+                endY = 748f,
                 zIndex = 7,
                 label = "Reflux",
                 arrowStyle = ArrowStyle.STRAIGHT
@@ -539,7 +796,7 @@ object PreLabCanvasDefaults {
             PreLabElement.StepCardElement(
                 id = "tpl_step_2",
                 x = 556f,
-                y = 616f,
+                y = 664f,
                 width = 396f,
                 height = 168f,
                 zIndex = 8,
@@ -552,9 +809,9 @@ object PreLabCanvasDefaults {
             PreLabElement.ArrowConnectorElement(
                 id = "tpl_arrow_2_3",
                 startX = 754f,
-                startY = 784f,
+                startY = 832f,
                 endX = 246f,
-                endY = 876f,
+                endY = 928f,
                 zIndex = 9,
                 label = "Cool & Quench",
                 arrowStyle = ArrowStyle.CURVED
@@ -562,7 +819,7 @@ object PreLabCanvasDefaults {
             PreLabElement.StepCardElement(
                 id = "tpl_step_3",
                 x = 48f,
-                y = 876f,
+                y = 928f,
                 width = 396f,
                 height = 168f,
                 zIndex = 10,
@@ -575,9 +832,9 @@ object PreLabCanvasDefaults {
             PreLabElement.ArrowConnectorElement(
                 id = "tpl_arrow_3_4",
                 startX = 444f,
-                startY = 960f,
+                startY = 1012f,
                 endX = 556f,
-                endY = 960f,
+                endY = 1012f,
                 zIndex = 11,
                 label = "Concentrate",
                 arrowStyle = ArrowStyle.STRAIGHT
@@ -585,7 +842,7 @@ object PreLabCanvasDefaults {
             PreLabElement.StepCardElement(
                 id = "tpl_step_4",
                 x = 556f,
-                y = 876f,
+                y = 928f,
                 width = 396f,
                 height = 168f,
                 zIndex = 12,
@@ -598,12 +855,13 @@ object PreLabCanvasDefaults {
             PreLabElement.TextBoxElement(
                 id = "tpl_observations",
                 x = 48f,
-                y = 1084f,
+                y = 1136f,
                 width = 904f,
-                height = 180f,
+                height = 148f,
                 zIndex = 13,
                 text = "Bench Observations / Yield Notes:",
                 isBold = true,
+                fontSizeSp = 15f,
                 backgroundColor = 0xFFFFFBEBL,
                 borderColor = 0xFFF59E0BL
             )

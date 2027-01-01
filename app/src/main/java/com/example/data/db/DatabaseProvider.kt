@@ -218,6 +218,25 @@ object DatabaseProvider {
         }
     }
 
+    val MIGRATION_30_31 = object : Migration(30, 31) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            try {
+                db.execSQL("ALTER TABLE `research_projects` ADD COLUMN `isCompleted` INTEGER NOT NULL DEFAULT 0")
+            } catch (_: Exception) {}
+            try {
+                db.execSQL("ALTER TABLE `time_sessions` ADD COLUMN `note` TEXT")
+            } catch (_: Exception) {}
+        }
+    }
+
+    val MIGRATION_31_32 = object : Migration(31, 32) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            try {
+                db.execSQL("ALTER TABLE `time_sessions` ADD COLUMN `timerMode` TEXT NOT NULL DEFAULT 'Stopwatch'")
+            } catch (_: Exception) {}
+        }
+    }
+
     fun getDatabase(context: Context): AppDatabase {
         return INSTANCE ?: synchronized(this) {
             val instance = Room.databaseBuilder(
@@ -235,7 +254,9 @@ object DatabaseProvider {
                 MIGRATION_26_27,
                 MIGRATION_27_28,
                 MIGRATION_28_29,
-                MIGRATION_29_30
+                MIGRATION_29_30,
+                MIGRATION_30_31,
+                MIGRATION_31_32
             )
             .fallbackToDestructiveMigration()
             .build()

@@ -449,12 +449,12 @@ class QuickLogActivity : ComponentActivity() {
                         horizontalArrangement = Arrangement.End
                     ) {
                         TextButton(
-                            onClick = onOpenApp,
+                            onClick = onDismiss,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
-                                .testTag("quick_log_open_app_button")
+                                .testTag("quick_log_dismiss_button")
                         ) {
-                            Text("Open LabRAC", color = TimeTrackerPalette.PurpleAccent, fontWeight = FontWeight.Bold)
+                            Text("Close", color = TimeTrackerPalette.HeroMuted, fontWeight = FontWeight.Medium)
                         }
                     }
                 }

@@ -78,6 +78,72 @@ object PreLabHandoffBridge {
 }
 
 /**
+ * File-backed result payload returned from MolSketch or LabSetup Insert-to-Pre-Lab mode.
+ */
+data class PreLabInsertResult(
+    val imageFilePath: String,
+    val label: String,
+    val sourceType: PreLabImageSource,
+    val targetCenterX: Float? = null,
+    val targetCenterY: Float? = null,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/**
+ * Return-mode navigation bridge preserving the active Pre-Lab sheet context and viewport center
+ * across round-trips into MolSketch or LabSetup.
+ */
+object PreLabInsertBridge {
+    @Volatile
+    var activeSheetId: String? = null
+        private set
+
+    @Volatile
+    var targetViewportCenterX: Float? = null
+        private set
+
+    @Volatile
+    var targetViewportCenterY: Float? = null
+        private set
+
+    private val _pendingResult = MutableStateFlow<PreLabInsertResult?>(null)
+    val pendingResult: StateFlow<PreLabInsertResult?> = _pendingResult.asStateFlow()
+
+    fun prepareReturnContext(sheetId: String, centerX: Float, centerY: Float) {
+        activeSheetId = sheetId
+        targetViewportCenterX = centerX
+        targetViewportCenterY = centerY
+    }
+
+    fun publishResult(
+        imageFilePath: String,
+        label: String,
+        sourceType: PreLabImageSource
+    ) {
+        _pendingResult.value = PreLabInsertResult(
+            imageFilePath = imageFilePath,
+            label = label.trim(),
+            sourceType = sourceType,
+            targetCenterX = targetViewportCenterX,
+            targetCenterY = targetViewportCenterY
+        )
+    }
+
+    fun consumeResult(): PreLabInsertResult? {
+        val current = _pendingResult.value
+        _pendingResult.value = null
+        return current
+    }
+
+    fun clear() {
+        activeSheetId = null
+        targetViewportCenterX = null
+        targetViewportCenterY = null
+        _pendingResult.value = null
+    }
+}
+
+/**
  * Cross-tool import bridge for:
  *  - Saved MolSketch drawings (renders off-screen to internal PNG via [generateMoleculeBitmap])
  *  - Saved LabSetup PNG/JPG exports inside `filesDir/labsetup_exports/`
@@ -261,6 +327,59 @@ object PreLabAssetBridge {
             val prefix = sourceType.name.lowercase()
             persistBitmapInternal(context = context, bitmap = bitmap, prefix = prefix)
         }
+    }
+
+    /**
+     * Saves a rendered high-resolution diagram [Bitmap] from MolSketch or LabSetup Insert mode
+     * into `filesDir/prelab_assets/asset_<uuid>.png` on [Dispatchers.IO].
+     */
+    suspend fun saveBitmapAsPreLabAssetPng(
+        context: Context,
+        bitmap: Bitmap
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            persistBitmapInternal(context = context, bitmap = bitmap, prefix = "asset")
+        }
+    }
+
+    /**
+     * Reads image width/height using bounds-only decoding (zero full bitmap allocation).
+     */
+    fun readImageDimensions(filePath: String): Pair<Int, Int>? {
+        if (filePath.isBlank()) return null
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(filePath, opts)
+            if (opts.outWidth > 0 && opts.outHeight > 0) opts.outWidth to opts.outHeight else null
+        }.getOrNull()
+    }
+
+    /**
+     * Pure helper returning crisp aspect-ratio-preserving world dimensions `(width, height)`
+     * bounded within `[maxWidth] x [maxHeight]` and at least `[minEdge]` on its longest side.
+     */
+    fun computeDiagramDisplaySize(
+        bitmapWidth: Int,
+        bitmapHeight: Int,
+        maxWidth: Float = 360f,
+        maxHeight: Float = 260f,
+        minEdge: Float = 140f
+    ): Pair<Float, Float> {
+        if (bitmapWidth <= 0 || bitmapHeight <= 0) return 320f to 220f
+        val aspect = bitmapWidth.toFloat() / bitmapHeight.toFloat()
+        var w = maxWidth
+        var h = w / aspect
+        if (h > maxHeight) {
+            h = maxHeight
+            w = h * aspect
+        }
+        val longest = maxOf(w, h)
+        if (longest < minEdge && longest > 0f) {
+            val scale = minEdge / longest
+            w *= scale
+            h *= scale
+        }
+        return w.coerceIn(96f, maxWidth) to h.coerceIn(72f, maxHeight)
     }
 
     /**

@@ -11,10 +11,14 @@ import com.example.data.db.LabTask
 import com.example.ui.calculators.structure.SavedProject
 import com.example.ui.prelab.bridge.PreLabAssetBridge
 import com.example.ui.prelab.bridge.PreLabHandoffBridge
+import com.example.ui.prelab.bridge.PreLabInsertBridge
+import com.example.ui.prelab.bridge.PreLabInsertResult
 import com.example.ui.prelab.bridge.PreLabSavedAsset
+import com.example.ui.prelab.data.ArrowStyle
 import com.example.ui.prelab.data.PreLabCanvasDefaults
 import com.example.ui.prelab.data.PreLabElement
 import com.example.ui.prelab.data.PreLabImageSource
+import com.example.ui.prelab.data.PreLabRect
 import com.example.ui.prelab.data.PreLabRepository
 import com.example.ui.prelab.data.PreLabSheetEntity
 import com.example.ui.prelab.export.PreLabExporter
@@ -24,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
+import kotlin.math.roundToInt
 
 sealed class PreLabExportState {
     data object Idle : PreLabExportState()
@@ -43,6 +48,12 @@ data class PreLabUiState(
     val title: String = "Untitled Pre-Lab Sheet",
     val linkedTaskId: String? = null,
     val elements: List<PreLabElement> = emptyList(),
+    val canvasBounds: PreLabRect = PreLabRect(
+        0f,
+        0f,
+        PreLabCanvasDefaults.WORKSPACE_INITIAL_WIDTH,
+        PreLabCanvasDefaults.WORKSPACE_INITIAL_HEIGHT
+    ),
     val selectedElementId: String? = null,
     val isBenchMode: Boolean = false,
     val showGrid: Boolean = true,
@@ -57,21 +68,34 @@ data class PreLabUiState(
 }
 
 /**
- * Pure Kotlin state reducer for Pre-Lab canvas operations (add, update, delete, move, resize,
- * undo/redo, step auto-numbering, bench mode, grid toggle, and Standard Synthesis template).
- * Kept pure so JVM unit tests can verify every canvas invariant directly.
+ * Pure Kotlin state reducer supporting incremental world-space dragging/resizing,
+ * arrow endpoint & curve-handle manipulation, single-undo-per-gesture snapshots,
+ * snap-on-commit, and 4-direction auto-expanding canvas bounds.
  */
 object PreLabCanvasReducer {
     const val MAX_UNDO_HISTORY = 30
-    const val MIN_ELEMENT_SIZE = 32f
+    const val MIN_ELEMENT_WIDTH = 64f
+    const val MIN_ELEMENT_HEIGHT = 44f
+    const val MIN_SAFETY_WIDTH = 180f
+    const val MIN_SAFETY_HEIGHT = 88f
 
     fun pushUndo(state: PreLabUiState, nextElements: List<PreLabElement>): PreLabUiState {
         val nextUndo = (state.undoStack + listOf(state.elements)).takeLast(MAX_UNDO_HISTORY)
         return state.copy(
             elements = nextElements,
+            canvasBounds = PreLabCanvasDefaults.expandBoundsIfNeeded(state.canvasBounds, nextElements),
             undoStack = nextUndo,
             redoStack = emptyList(),
             hasUnsavedChanges = true
+        )
+    }
+
+    /** Captures a single undo snapshot before a continuous drag/resize gesture begins. */
+    fun beginGestureSnapshot(state: PreLabUiState): PreLabUiState {
+        val nextUndo = (state.undoStack + listOf(state.elements)).takeLast(MAX_UNDO_HISTORY)
+        return state.copy(
+            undoStack = nextUndo,
+            redoStack = emptyList()
         )
     }
 
@@ -103,12 +127,74 @@ object PreLabCanvasReducer {
         return pushUndo(state, nextList).copy(selectedElementId = nextSelected)
     }
 
+    /**
+     * Moves any canvas element (including ArrowConnectorElement + its endpoints & curve handle)
+     * by an incremental world-space delta WITHOUT clamping to a small fixed page or spamming undo.
+     */
+    fun moveItemBy(state: PreLabUiState, elementId: String, dx: Float, dy: Float): PreLabUiState {
+        if (dx == 0f && dy == 0f) return state
+        val idx = state.elements.indexOfFirst { it.id == elementId }
+        if (idx == -1) return state
+        val existing = state.elements[idx]
+        val moved = when (existing) {
+            is PreLabElement.ArrowConnectorElement -> existing.withEndpoints(
+                newStartX = existing.startX + dx,
+                newStartY = existing.startY + dy,
+                newEndX = existing.endX + dx,
+                newEndY = existing.endY + dy,
+                newControlX = existing.controlX + dx,
+                newControlY = existing.controlY + dy,
+                newHasCustomControl = existing.hasCustomControl
+            )
+            else -> existing.copyTransform(x = existing.x + dx, y = existing.y + dy)
+        }
+        val nextList = state.elements.toMutableList().apply { set(idx, moved) }
+        return state.copy(
+            elements = nextList,
+            canvasBounds = PreLabCanvasDefaults.expandBoundsIfNeeded(state.canvasBounds, nextList),
+            hasUnsavedChanges = true
+        )
+    }
+
+    /** Absolute move helper (records undo cleanly) for programmatic moves & unit tests. */
     fun moveElement(state: PreLabUiState, elementId: String, newX: Float, newY: Float): PreLabUiState {
         val existing = state.elements.firstOrNull { it.id == elementId } ?: return state
-        val clampedX = newX.coerceIn(0f, (PreLabCanvasDefaults.CANVAS_WIDTH - 24f))
-        val clampedY = newY.coerceIn(0f, (PreLabCanvasDefaults.CANVAS_HEIGHT - 24f))
-        if (existing.x == clampedX && existing.y == clampedY) return state
-        return updateElement(state, existing.copyTransform(x = clampedX, y = clampedY))
+        if (existing.x == newX && existing.y == newY) return state
+        return updateElement(state, existing.copyTransform(x = newX, y = newY))
+    }
+
+    /**
+     * Resizes any box-like element incrementally during a live resize-handle drag (no undo spam).
+     */
+    fun resizeItemBy(state: PreLabUiState, elementId: String, dw: Float, dh: Float): PreLabUiState {
+        if (dw == 0f && dh == 0f) return state
+        val idx = state.elements.indexOfFirst { it.id == elementId }
+        if (idx == -1) return state
+        val existing = state.elements[idx]
+        if (existing is PreLabElement.ArrowConnectorElement) return state
+
+        val minW = if (existing is PreLabElement.SafetyBadgeElement) MIN_SAFETY_WIDTH else MIN_ELEMENT_WIDTH
+        val minH = if (existing is PreLabElement.SafetyBadgeElement) MIN_SAFETY_HEIGHT else MIN_ELEMENT_HEIGHT
+        val (nextW, nextH) = if (existing is PreLabElement.ImageElement && existing.height > 1f) {
+            val aspect = existing.width / existing.height
+            val candidateW = (existing.width + dw).coerceAtLeast(minW)
+            val candidateH = (existing.height + dh).coerceAtLeast(minH)
+            val scaledW = if (kotlin.math.abs(dw) >= kotlin.math.abs(dh)) candidateW else candidateH * aspect
+            val clampedW = maxOf(scaledW, minW, minH * aspect)
+            clampedW to (clampedW / aspect)
+        } else {
+            (existing.width + dw).coerceAtLeast(minW) to (existing.height + dh).coerceAtLeast(minH)
+        }
+        if (nextW == existing.width && nextH == existing.height) return state
+
+        val nextList = state.elements.toMutableList().apply {
+            set(idx, existing.copyTransform(width = nextW, height = nextH))
+        }
+        return state.copy(
+            elements = nextList,
+            canvasBounds = PreLabCanvasDefaults.expandBoundsIfNeeded(state.canvasBounds, nextList),
+            hasUnsavedChanges = true
+        )
     }
 
     fun resizeElement(
@@ -118,10 +204,108 @@ object PreLabCanvasReducer {
         newHeight: Float
     ): PreLabUiState {
         val existing = state.elements.firstOrNull { it.id == elementId } ?: return state
-        val clampedW = newWidth.coerceIn(MIN_ELEMENT_SIZE, PreLabCanvasDefaults.CANVAS_WIDTH)
-        val clampedH = newHeight.coerceIn(MIN_ELEMENT_SIZE, PreLabCanvasDefaults.CANVAS_HEIGHT)
+        val minW = if (existing is PreLabElement.SafetyBadgeElement) MIN_SAFETY_WIDTH else MIN_ELEMENT_WIDTH
+        val minH = if (existing is PreLabElement.SafetyBadgeElement) MIN_SAFETY_HEIGHT else MIN_ELEMENT_HEIGHT
+        val clampedW = newWidth.coerceAtLeast(minW)
+        val clampedH = newHeight.coerceAtLeast(minH)
         if (existing.width == clampedW && existing.height == clampedH) return state
         return updateElement(state, existing.copyTransform(width = clampedW, height = clampedH))
+    }
+
+    fun moveArrowStartBy(state: PreLabUiState, arrowId: String, dx: Float, dy: Float): PreLabUiState {
+        val idx = state.elements.indexOfFirst { it.id == arrowId }
+        val arrow = state.elements.getOrNull(idx) as? PreLabElement.ArrowConnectorElement ?: return state
+        val moved = arrow.withEndpoints(
+            newStartX = arrow.startX + dx,
+            newStartY = arrow.startY + dy
+        )
+        val nextList = state.elements.toMutableList().apply { set(idx, moved) }
+        return state.copy(
+            elements = nextList,
+            canvasBounds = PreLabCanvasDefaults.expandBoundsIfNeeded(state.canvasBounds, nextList),
+            hasUnsavedChanges = true
+        )
+    }
+
+    fun moveArrowEndBy(state: PreLabUiState, arrowId: String, dx: Float, dy: Float): PreLabUiState {
+        val idx = state.elements.indexOfFirst { it.id == arrowId }
+        val arrow = state.elements.getOrNull(idx) as? PreLabElement.ArrowConnectorElement ?: return state
+        val moved = arrow.withEndpoints(
+            newEndX = arrow.endX + dx,
+            newEndY = arrow.endY + dy
+        )
+        val nextList = state.elements.toMutableList().apply { set(idx, moved) }
+        return state.copy(
+            elements = nextList,
+            canvasBounds = PreLabCanvasDefaults.expandBoundsIfNeeded(state.canvasBounds, nextList),
+            hasUnsavedChanges = true
+        )
+    }
+
+    fun moveArrowControlBy(state: PreLabUiState, arrowId: String, dx: Float, dy: Float): PreLabUiState {
+        val idx = state.elements.indexOfFirst { it.id == arrowId }
+        val arrow = state.elements.getOrNull(idx) as? PreLabElement.ArrowConnectorElement ?: return state
+        val (currCx, currCy) = arrow.resolvedControlPoint()
+        val moved = arrow.withEndpoints(
+            newControlX = currCx + dx,
+            newControlY = currCy + dy,
+            newHasCustomControl = true
+        ).copy(arrowStyle = ArrowStyle.CURVED)
+        val nextList = state.elements.toMutableList().apply { set(idx, moved) }
+        return state.copy(
+            elements = nextList,
+            canvasBounds = PreLabCanvasDefaults.expandBoundsIfNeeded(state.canvasBounds, nextList),
+            hasUnsavedChanges = true
+        )
+    }
+
+    /** Snaps an item's coordinates/endpoints cleanly to the grid ONLY at drag end. */
+    fun snapItemToGrid(
+        state: PreLabUiState,
+        elementId: String,
+        gridStep: Float = PreLabCanvasDefaults.SNAP_STEP
+    ): PreLabUiState {
+        if (gridStep <= 0f) return state
+        val idx = state.elements.indexOfFirst { it.id == elementId }
+        if (idx == -1) return state
+        fun snap(v: Float): Float = (v / gridStep).roundToInt() * gridStep
+        val existing = state.elements[idx]
+        val snapped = when (existing) {
+            is PreLabElement.ArrowConnectorElement -> existing.withEndpoints(
+                newStartX = snap(existing.startX),
+                newStartY = snap(existing.startY),
+                newEndX = snap(existing.endX),
+                newEndY = snap(existing.endY),
+                newControlX = if (existing.hasCustomControl) snap(existing.controlX) else existing.controlX,
+                newControlY = if (existing.hasCustomControl) snap(existing.controlY) else existing.controlY
+            )
+            else -> existing.copyTransform(
+                x = snap(existing.x),
+                y = snap(existing.y),
+                width = snap(existing.width).coerceAtLeast(
+                    if (existing is PreLabElement.SafetyBadgeElement) MIN_SAFETY_WIDTH else MIN_ELEMENT_WIDTH
+                ),
+                height = snap(existing.height).coerceAtLeast(
+                    if (existing is PreLabElement.SafetyBadgeElement) MIN_SAFETY_HEIGHT else MIN_ELEMENT_HEIGHT
+                )
+            )
+        }
+        val nextList = state.elements.toMutableList().apply { set(idx, snapped) }
+        return state.copy(
+            elements = nextList,
+            canvasBounds = PreLabCanvasDefaults.expandBoundsIfNeeded(state.canvasBounds, nextList),
+            hasUnsavedChanges = true
+        )
+    }
+
+    /** Removes a no-op gesture snapshot if a tap didn't actually change element geometry. */
+    fun pruneUnchangedSnapshot(state: PreLabUiState): PreLabUiState {
+        val last = state.undoStack.lastOrNull() ?: return state
+        return if (last == state.elements) {
+            state.copy(undoStack = state.undoStack.dropLast(1))
+        } else {
+            state
+        }
     }
 
     fun toggleStepChecked(state: PreLabUiState, elementId: String): PreLabUiState {
@@ -148,6 +332,7 @@ object PreLabCanvasReducer {
         val validSelection = state.selectedElementId?.takeIf { selId -> previous.any { it.id == selId } }
         return state.copy(
             elements = previous,
+            canvasBounds = PreLabCanvasDefaults.expandBoundsIfNeeded(state.canvasBounds, previous),
             undoStack = nextUndo,
             redoStack = nextRedo,
             selectedElementId = validSelection,
@@ -162,6 +347,7 @@ object PreLabCanvasReducer {
         val validSelection = state.selectedElementId?.takeIf { selId -> restored.any { it.id == selId } }
         return state.copy(
             elements = restored,
+            canvasBounds = PreLabCanvasDefaults.expandBoundsIfNeeded(state.canvasBounds, restored),
             undoStack = nextUndo,
             redoStack = nextRedo,
             selectedElementId = validSelection,
@@ -183,7 +369,7 @@ object PreLabCanvasReducer {
 }
 
 /**
- * ViewModel powering the Pre-Lab Sheet Designer (Phase 1 data/state/import/export layer).
+ * ViewModel powering the Pre-Lab Sheet Designer.
  */
 class PreLabViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -230,6 +416,12 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
                 title = title,
                 linkedTaskId = linkedTaskId,
                 elements = emptyList(),
+                canvasBounds = PreLabRect(
+                    0f,
+                    0f,
+                    PreLabCanvasDefaults.WORKSPACE_INITIAL_WIDTH,
+                    PreLabCanvasDefaults.WORKSPACE_INITIAL_HEIGHT
+                ),
                 selectedElementId = null,
                 isBenchMode = false,
                 hasUnsavedChanges = false,
@@ -248,6 +440,12 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
             val decoded = repository.decodeElements(sheet)
+            val baseBounds = PreLabRect(
+                0f,
+                0f,
+                PreLabCanvasDefaults.WORKSPACE_INITIAL_WIDTH,
+                PreLabCanvasDefaults.WORKSPACE_INITIAL_HEIGHT
+            )
             _uiState.update {
                 it.copy(
                     currentSheetId = sheet.id,
@@ -255,6 +453,7 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
                     title = sheet.title,
                     linkedTaskId = sheet.linkedTaskId,
                     elements = decoded,
+                    canvasBounds = PreLabCanvasDefaults.expandBoundsIfNeeded(baseBounds, decoded),
                     selectedElementId = null,
                     isBenchMode = false,
                     hasUnsavedChanges = false,
@@ -268,6 +467,17 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun saveCurrentSheet() {
+        saveCurrentSheetNow(showToast = true, onComplete = null)
+    }
+
+    /**
+     * Immediately persists the active Pre-Lab sheet (used before navigating into MolSketch/LabSetup
+     * and right after inserting a returned diagram) without wiping in-memory state.
+     */
+    fun saveCurrentSheetNow(
+        showToast: Boolean = false,
+        onComplete: ((String) -> Unit)? = null
+    ) {
         val snapshot = _uiState.value
         viewModelScope.launch {
             val saved = repository.saveSheet(
@@ -282,9 +492,10 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
                     currentSheetCreatedAt = saved.createdAt,
                     title = saved.title,
                     hasUnsavedChanges = false,
-                    statusMessage = "Saved Pre-Lab sheet"
+                    statusMessage = if (showToast) "Saved Pre-Lab sheet" else it.statusMessage
                 )
             }
+            onComplete?.invoke(saved.id)
         }
     }
 
@@ -319,6 +530,44 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
 
     fun deleteElement(elementId: String) {
         _uiState.update { PreLabCanvasReducer.deleteElement(it, elementId) }
+    }
+
+    fun beginGesture(elementId: String? = null) {
+        _uiState.update { state ->
+            val withSelection = if (elementId != null) state.copy(selectedElementId = elementId) else state
+            PreLabCanvasReducer.beginGestureSnapshot(withSelection)
+        }
+    }
+
+    fun moveItemBy(elementId: String, dx: Float, dy: Float) {
+        _uiState.update { PreLabCanvasReducer.moveItemBy(it, elementId, dx, dy) }
+    }
+
+    fun resizeItemBy(elementId: String, dw: Float, dh: Float) {
+        _uiState.update { PreLabCanvasReducer.resizeItemBy(it, elementId, dw, dh) }
+    }
+
+    fun moveArrowStartBy(arrowId: String, dx: Float, dy: Float) {
+        _uiState.update { PreLabCanvasReducer.moveArrowStartBy(it, arrowId, dx, dy) }
+    }
+
+    fun moveArrowEndBy(arrowId: String, dx: Float, dy: Float) {
+        _uiState.update { PreLabCanvasReducer.moveArrowEndBy(it, arrowId, dx, dy) }
+    }
+
+    fun moveArrowControlBy(arrowId: String, dx: Float, dy: Float) {
+        _uiState.update { PreLabCanvasReducer.moveArrowControlBy(it, arrowId, dx, dy) }
+    }
+
+    fun finishGesture(elementId: String, snapToGrid: Boolean) {
+        _uiState.update { state ->
+            val maybeSnapped = if (snapToGrid) {
+                PreLabCanvasReducer.snapItemToGrid(state, elementId)
+            } else {
+                state
+            }
+            PreLabCanvasReducer.pruneUnchangedSnapshot(maybeSnapped)
+        }
     }
 
     fun moveElement(elementId: String, newX: Float, newY: Float) {
@@ -429,13 +678,55 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /**
-     * Checks [PreLabHandoffBridge] for a pending bitmap sent by MolSketch or LabSetup
-     * and inserts it onto the canvas.
-     */
     fun consumePendingHandoff() {
         val pending = PreLabHandoffBridge.consumePendingAsset() ?: return
         importBitmapDirect(pending.bitmap, pending.sourceType, pending.caption)
+    }
+
+    /**
+     * Handles a diagram returned from MolSketch or LabSetup Insert mode:
+     * validates the PNG path, sizes it to its natural aspect ratio, centers it in the
+     * active viewport, selects it, shows a confirmation snackbar, and auto-saves the sheet.
+     */
+    fun applyInsertedDiagram(
+        result: PreLabInsertResult,
+        fallbackCenterX: Float? = null,
+        fallbackCenterY: Float? = null
+    ) {
+        val app = getApplication<Application>()
+        if (!PreLabAssetBridge.isSafePreLabAssetPath(app, result.imageFilePath)) {
+            _uiState.update { it.copy(statusMessage = "Could not load inserted diagram.") }
+            return
+        }
+        val dims = PreLabAssetBridge.readImageDimensions(result.imageFilePath)
+        val (dispW, dispH) = PreLabAssetBridge.computeDiagramDisplaySize(
+            bitmapWidth = dims?.first ?: 320,
+            bitmapHeight = dims?.second ?: 220
+        )
+        val centerX = result.targetCenterX ?: fallbackCenterX
+        val centerY = result.targetCenterY ?: fallbackCenterY
+        val targetX = if (centerX != null) centerX - dispW / 2f else 120f
+        val targetY = if (centerY != null) centerY - dispH / 2f else 220f
+
+        val label = result.label.trim().takeIf { it.isNotEmpty() }
+        val element = PreLabElement.ImageElement(
+            x = targetX,
+            y = targetY,
+            width = dispW,
+            height = dispH,
+            localFilePath = result.imageFilePath,
+            sourceType = result.sourceType,
+            caption = label
+        )
+        addElement(element)
+        val sourceLabel = when (result.sourceType) {
+            PreLabImageSource.MOLSKETCH -> "MolSketch"
+            PreLabImageSource.LABSETUP -> "LabSetup"
+            PreLabImageSource.GALLERY -> "Gallery"
+        }
+        _uiState.update { it.copy(statusMessage = "Inserted from $sourceLabel") }
+        PreLabInsertBridge.clear()
+        saveCurrentSheetNow(showToast = false)
     }
 
     private fun addImageElement(
@@ -443,19 +734,29 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
         sourceType: PreLabImageSource,
         caption: String?
     ) {
-        val offset = ((_uiState.value.elements.size % 6) * 20f)
+        val dims = PreLabAssetBridge.readImageDimensions(localFilePath)
+        val (dispW, dispH) = PreLabAssetBridge.computeDiagramDisplaySize(
+            bitmapWidth = dims?.first ?: 320,
+            bitmapHeight = dims?.second ?: 220
+        )
+        val offset = ((_uiState.value.elements.size % 6) * 24f)
         val element = PreLabElement.ImageElement(
             x = 120f + offset,
             y = 260f + offset,
-            width = 320f,
-            height = 220f,
+            width = dispW,
+            height = dispH,
             localFilePath = localFilePath,
             sourceType = sourceType,
             caption = caption?.trim()?.takeIf { it.isNotEmpty() }
         )
         addElement(element)
+        val sourceLabel = when (sourceType) {
+            PreLabImageSource.MOLSKETCH -> "MolSketch"
+            PreLabImageSource.LABSETUP -> "LabSetup"
+            PreLabImageSource.GALLERY -> "Gallery"
+        }
         _uiState.update {
-            it.copy(statusMessage = "Imported image from ${sourceType.name}")
+            it.copy(statusMessage = "Inserted from $sourceLabel")
         }
     }
 

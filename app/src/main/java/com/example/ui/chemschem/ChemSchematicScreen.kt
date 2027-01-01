@@ -42,6 +42,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteSweep
@@ -80,6 +81,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -133,6 +135,7 @@ import com.example.model.LabItem
 import com.example.model.Sticker
 import com.example.model.ToolCategory
 import com.example.ui.calculators.structure.ChemicalEditorScreen
+import com.example.ui.prelab.bridge.PreLabAssetBridge
 import com.example.util.BitmapUtils
 import com.example.util.EraserUtils
 import com.example.util.SchematicExporter
@@ -176,15 +179,17 @@ fun hitTestMolecule(touch: Offset, mol: ImportedMolecule): Boolean {
 
 @Composable
 fun LabSetupScreen(
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    onInsertToPreLab: ((imageFilePath: String, label: String) -> Unit)? = null
 ) {
-    ChemSchematicScreen(onBack = onBack)
+    ChemSchematicScreen(onBack = onBack, onInsertToPreLab = onInsertToPreLab)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ChemSchematicScreen(
-    onBack: (() -> Unit)? = null
+    onBack: (() -> Unit)? = null,
+    onInsertToPreLab: ((imageFilePath: String, label: String) -> Unit)? = null
 ) {
     if (onBack != null) {
         BackHandler(onBack = onBack)
@@ -527,17 +532,30 @@ fun ChemSchematicScreen(
         return
     }
 
+    var isInsertingToPreLab by remember { mutableStateOf(false) }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
-                    Text(
-                        text = "LabSetup",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column {
+                        Text(
+                            text = "LabSetup",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (onInsertToPreLab != null) {
+                            Text(
+                                text = "Build for Pre-Lab",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 },
                 navigationIcon = {
                     if (onBack != null) {
@@ -554,31 +572,106 @@ fun ChemSchematicScreen(
                     }
                 },
                 actions = {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
+                    if (onInsertToPreLab != null) {
+                        val hasContent = stickers.isNotEmpty() || drawnPaths.isNotEmpty() || vectorArrows.isNotEmpty()
+                        Button(
                             onClick = {
-                                // TODO: Connect audio guide for LabSetup
+                                if (!hasContent || isInsertingToPreLab) return@Button
+                                isInsertingToPreLab = true
+                                selectedStickerId = null
+                                selectedVectorArrowId = null
+                                val currentStickers = stickers.toList()
+                                val currentDrawnPaths = drawnPaths.toList()
+                                val currentVectorArrows = vectorArrows.toList()
+                                scope.launch {
+                                    val result = withContext(Dispatchers.IO) {
+                                        val bitmap = SchematicExporter.exportHighResSchematic(
+                                            stickers = currentStickers,
+                                            context = context,
+                                            drawnPaths = currentDrawnPaths,
+                                            vectorArrows = currentVectorArrows
+                                        ) ?: return@withContext Result.failure<String>(
+                                            IllegalStateException("Canvas is empty. Add apparatus first.")
+                                        )
+                                        try {
+                                            val pngResult = PreLabAssetBridge.saveBitmapAsPreLabAssetPng(context, bitmap)
+                                            // Also store a reusable copy inside LabSetup's saved library
+                                            runCatching {
+                                                PreLabAssetBridge.saveLabSetupBitmapToLibrary(
+                                                    context = context,
+                                                    bitmap = bitmap,
+                                                    name = "Apparatus Setup"
+                                                )
+                                            }
+                                            pngResult
+                                        } finally {
+                                            if (!bitmap.isRecycled) bitmap.recycle()
+                                        }
+                                    }
+                                    isInsertingToPreLab = false
+                                    result.onSuccess { path ->
+                                        onInsertToPreLab(path, "Apparatus Setup")
+                                    }.onFailure { err ->
+                                        snackbarHostState.showSnackbar(
+                                            message = err.message ?: "Failed to export apparatus.",
+                                            duration = SnackbarDuration.Short
+                                        )
+                                    }
+                                }
                             },
-                            modifier = Modifier.testTag("labsetup_audio_guide_button")
+                            enabled = hasContent && !isInsertingToPreLab,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF6D28D9),
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("labsetup_insert_prelab_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.HelpOutline,
-                                contentDescription = "Audio Guide"
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (isInsertingToPreLab) "Saving…" else "Insert into Pre-Lab",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
-                        IconButton(
-                            onClick = {
-                                // TODO: Connect science info dialog/sheet for LabSetup
-                            },
-                            modifier = Modifier.testTag("labsetup_science_info_button")
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ErrorOutline,
-                                contentDescription = "Science Behind LabSetup"
-                            )
+                            IconButton(
+                                onClick = {
+                                    // TODO: Connect audio guide for LabSetup
+                                },
+                                modifier = Modifier.testTag("labsetup_audio_guide_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.HelpOutline,
+                                    contentDescription = "Audio Guide"
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    // TODO: Connect science info dialog/sheet for LabSetup
+                                },
+                                modifier = Modifier.testTag("labsetup_science_info_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ErrorOutline,
+                                    contentDescription = "Science Behind LabSetup"
+                                )
+                            }
                         }
                     }
                 },

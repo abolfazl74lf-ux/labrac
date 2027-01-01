@@ -46,10 +46,33 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.view.View
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.SubtitleView
 import kotlin.math.roundToInt
+
+/**
+ * Placement mode for lesson subtitles in portrait playback.
+ * In landscape fullscreen, subtitles always render inside the video frame with safe bottom padding.
+ */
+enum class SubtitlePosition(val key: String, val label: String) {
+    OVERLAY("overlay", "Overlay"),
+    BELOW_VIDEO("below_video", "Below Video");
+
+    companion object {
+        fun fromKey(key: String?): SubtitlePosition =
+            entries.firstOrNull { it.key == key } ?: OVERLAY
+    }
+}
 
 /**
  * Edge rendering style options for Media3 [SubtitleView].
@@ -80,7 +103,9 @@ data class SubtitleAppearance(
     val textColorArgb: Int = DEFAULT_TEXT_COLOR,
     val bgColorArgb: Int = DEFAULT_BG_COLOR,
     val bgOpacityPercent: Int = DEFAULT_BG_OPACITY_PERCENT,
-    val edgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.OUTLINE
+    val edgeStyle: SubtitleEdgeStyle = SubtitleEdgeStyle.OUTLINE,
+    val position: SubtitlePosition = SubtitlePosition.OVERLAY,
+    val bottomOffsetDp: Int = DEFAULT_BOTTOM_OFFSET_DP
 ) {
     val computedBgArgb: Int
         get() {
@@ -118,6 +143,8 @@ data class SubtitleAppearance(
         const val DEFAULT_BG_OPACITY_PERCENT: Int = 35
         const val DEFAULT_FRACTIONAL_TEXT_SIZE: Float = 0.047f
         const val DEFAULT_BOTTOM_PADDING_FRACTION: Float = 0.085f
+        const val DEFAULT_BOTTOM_OFFSET_DP: Int = 0
+        const val MAX_BOTTOM_OFFSET_DP: Int = 48
 
         const val OUTLINE_EDGE_COLOR: Int = 0xCC000000.toInt()
         const val SHADOW_EDGE_COLOR: Int = 0xE6000000.toInt()
@@ -143,17 +170,40 @@ data class SubtitleAppearance(
  * Applies [appearance] live to Media3 [SubtitleView] while keeping embedded VTT styles overridden.
  */
 @OptIn(UnstableApi::class)
-fun applySubtitleAppearance(subtitleView: SubtitleView?, appearance: SubtitleAppearance) {
+fun applySubtitleAppearance(
+    subtitleView: SubtitleView?,
+    appearance: SubtitleAppearance,
+    hidden: Boolean = false,
+    applySafeBottomInset: Boolean = false
+) {
     subtitleView ?: return
+    subtitleView.visibility = if (hidden) View.GONE else View.VISIBLE
     subtitleView.setApplyEmbeddedStyles(false)
     subtitleView.setApplyEmbeddedFontSizes(false)
     subtitleView.setStyle(appearance.toCaptionStyleCompat())
     subtitleView.setFractionalTextSize(SubtitleAppearance.DEFAULT_FRACTIONAL_TEXT_SIZE)
     subtitleView.setBottomPaddingFraction(SubtitleAppearance.DEFAULT_BOTTOM_PADDING_FRACTION)
+
+    val density = subtitleView.resources.displayMetrics.density
+    val userOffsetPx = (appearance.bottomOffsetDp.coerceIn(0, SubtitleAppearance.MAX_BOTTOM_OFFSET_DP) * density).roundToInt()
+    val safeBottomInsetPx = if (applySafeBottomInset) {
+        val rootInsets = ViewCompat.getRootWindowInsets(subtitleView)
+        val navBottom = rootInsets?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+        val cutoutBottom = rootInsets?.getInsets(WindowInsetsCompat.Type.displayCutout())?.bottom ?: 0
+        maxOf(navBottom, cutoutBottom)
+    } else {
+        0
+    }
+    subtitleView.setPadding(
+        subtitleView.paddingLeft,
+        subtitleView.paddingTop,
+        subtitleView.paddingRight,
+        userOffsetPx + safeBottomInsetPx
+    )
 }
 
 /**
- * Lightweight local persistence for subtitle appearance across lessons, rotations, and app restarts.
+ * Lightweight local persistence for subtitle appearance and position across lessons, rotations, and restarts.
  */
 object SubtitleAppearanceStore {
     private const val PREFS_NAME = "education_subtitle_prefs"
@@ -161,6 +211,8 @@ object SubtitleAppearanceStore {
     private const val KEY_BG_COLOR = "bg_color_argb"
     private const val KEY_BG_OPACITY = "bg_opacity_percent"
     private const val KEY_EDGE_STYLE = "edge_style"
+    private const val KEY_POSITION = "subtitle_position"
+    private const val KEY_BOTTOM_OFFSET_DP = "subtitle_bottom_offset_dp"
 
     fun load(context: Context): SubtitleAppearance {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -169,7 +221,10 @@ object SubtitleAppearanceStore {
             bgColorArgb = prefs.getInt(KEY_BG_COLOR, SubtitleAppearance.DEFAULT_BG_COLOR),
             bgOpacityPercent = prefs.getInt(KEY_BG_OPACITY, SubtitleAppearance.DEFAULT_BG_OPACITY_PERCENT)
                 .coerceIn(0, 100),
-            edgeStyle = SubtitleEdgeStyle.fromKey(prefs.getString(KEY_EDGE_STYLE, null))
+            edgeStyle = SubtitleEdgeStyle.fromKey(prefs.getString(KEY_EDGE_STYLE, null)),
+            position = SubtitlePosition.fromKey(prefs.getString(KEY_POSITION, null)),
+            bottomOffsetDp = prefs.getInt(KEY_BOTTOM_OFFSET_DP, SubtitleAppearance.DEFAULT_BOTTOM_OFFSET_DP)
+                .coerceIn(0, SubtitleAppearance.MAX_BOTTOM_OFFSET_DP)
         )
     }
 
@@ -180,7 +235,84 @@ object SubtitleAppearanceStore {
             .putInt(KEY_BG_COLOR, appearance.bgColorArgb)
             .putInt(KEY_BG_OPACITY, appearance.bgOpacityPercent.coerceIn(0, 100))
             .putString(KEY_EDGE_STYLE, appearance.edgeStyle.key)
+            .putString(KEY_POSITION, appearance.position.key)
+            .putInt(KEY_BOTTOM_OFFSET_DP, appearance.bottomOffsetDp.coerceIn(0, SubtitleAppearance.MAX_BOTTOM_OFFSET_DP))
             .apply()
+    }
+}
+
+/**
+ * Dedicated docked subtitle bar rendered immediately below the 16:9 video frame in portrait
+ * when [SubtitlePosition.BELOW_VIDEO] is active and subtitles are enabled.
+ */
+@Composable
+fun DockedSubtitleBar(
+    cueText: String,
+    isRtl: Boolean,
+    appearance: SubtitleAppearance,
+    modifier: Modifier = Modifier
+) {
+    val bgPillColor = Color(appearance.computedBgArgb)
+    val cueTextColor = Color(appearance.textColorArgb)
+    val cueShadow = when (appearance.edgeStyle) {
+        SubtitleEdgeStyle.OUTLINE -> Shadow(
+            color = Color(SubtitleAppearance.OUTLINE_EDGE_COLOR),
+            offset = Offset(0f, 0f),
+            blurRadius = 4f
+        )
+        SubtitleEdgeStyle.DROP_SHADOW -> Shadow(
+            color = Color(SubtitleAppearance.SHADOW_EDGE_COLOR),
+            offset = Offset(2f, 2f),
+            blurRadius = 4f
+        )
+        SubtitleEdgeStyle.BOX -> null
+    }
+
+    Surface(
+        color = Color(0xFF06080C),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("docked_subtitle_bar")
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 58.dp)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                if (cueText.isNotBlank()) {
+                    CompositionLocalProvider(
+                        LocalLayoutDirection provides if (isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(bgPillColor)
+                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = cueText,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = 15.sp,
+                                    lineHeight = 22.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    textDirection = if (isRtl) TextDirection.Rtl else TextDirection.Ltr,
+                                    shadow = cueShadow
+                                ),
+                                color = cueTextColor,
+                                textAlign = TextAlign.Center,
+                                maxLines = 4,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.testTag("docked_subtitle_text")
+                            )
+                        }
+                    }
+                }
+            }
+            HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+        }
     }
 }
 
@@ -286,6 +418,95 @@ fun SubtitleAppearanceSection(
                     overflow = TextOverflow.Ellipsis
                 )
             }
+        }
+
+        // Subtitle Position (Overlay inside video vs Below Video docked bar)
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(
+                text = "Subtitle Position",
+                style = MaterialTheme.typography.labelMedium,
+                color = Color.White.copy(alpha = 0.85f)
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SubtitlePosition.entries.forEach { pos ->
+                    val selected = appearance.position == pos
+                    FilterChip(
+                        selected = selected,
+                        onClick = { onAppearanceChange(appearance.copy(position = pos)) },
+                        label = {
+                            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = pos.label,
+                                    fontSize = 12.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                )
+                            }
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = Color(0xFF1E2736),
+                            labelColor = Color.White.copy(alpha = 0.88f),
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .testTag("subtitle_position_${pos.key}")
+                    )
+                }
+            }
+            Text(
+                text = "In landscape fullscreen, subtitles stay inside the video frame with bottom margin.",
+                style = MaterialTheme.typography.labelSmall,
+                color = Color.White.copy(alpha = 0.56f)
+            )
+        }
+
+        // Bottom vertical offset / margin slider (0dp..48dp)
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Vertical Offset (Overlay / Fullscreen)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White.copy(alpha = 0.85f)
+                )
+                Text(
+                    text = "${appearance.bottomOffsetDp} dp",
+                    style = MaterialTheme.typography.labelMedium.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = Color(0xFF93C5FD)
+                )
+            }
+            Slider(
+                value = appearance.bottomOffsetDp.toFloat(),
+                onValueChange = { value ->
+                    onAppearanceChange(
+                        appearance.copy(
+                            bottomOffsetDp = value.roundToInt().coerceIn(0, SubtitleAppearance.MAX_BOTTOM_OFFSET_DP)
+                        )
+                    )
+                },
+                valueRange = 0f..SubtitleAppearance.MAX_BOTTOM_OFFSET_DP.toFloat(),
+                colors = SliderDefaults.colors(
+                    thumbColor = Color(0xFF93C5FD),
+                    activeTrackColor = Color(0xFF93C5FD),
+                    inactiveTrackColor = Color.White.copy(alpha = 0.2f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("subtitle_bottom_offset_slider")
+            )
         }
 
         // Opacity slider

@@ -95,12 +95,14 @@ import androidx.compose.ui.unit.sp
 import com.example.ui.calculators.molarmass.MolSketchBridge
 import com.example.ui.calculators.molarmass.MolSketchTransfer
 import com.example.ui.calculators.synthesisexplorer.MolSketchHandoffBridge
+import com.example.ui.prelab.bridge.PreLabAssetBridge
 import com.example.ui.theme.BackgroundLight
 import com.example.ui.theme.PrimaryPurple
 import com.example.ui.theme.TextDark
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -346,17 +348,21 @@ fun StructureAnalyzerScreen(
     onFormulaPicked: (() -> Unit)? = null,
     onSendToMolarMass: (() -> Unit)? = null,
     synthesisPickerMode: Boolean = false,
-    onSendToSynthesis: (() -> Unit)? = null
+    onSendToSynthesis: (() -> Unit)? = null,
+    onInsertToPreLab: ((imageFilePath: String, label: String) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val preLabInsertScope = rememberCoroutineScope()
+    val isPreLabInsertMode = onInsertToPreLab != null
+    var isInsertingToPreLab by remember { mutableStateOf(false) }
 
     // Restore an imported MolSketch graph when editing from Molar Mass or Synthesis Explorer,
-    // start clean in pickerMode/synthesisPickerMode, or keep the default template otherwise.
-    val initialGraph = remember(pickerMode, synthesisPickerMode) {
+    // start clean in pickerMode/synthesisPickerMode/preLabInsertMode, or keep the default template otherwise.
+    val initialGraph = remember(pickerMode, synthesisPickerMode, isPreLabInsertMode) {
         val seedJson = MolSketchBridge.consumeEditSeed()
         when {
             !seedJson.isNullOrBlank() -> deserializeGraph(seedJson)
-            pickerMode || synthesisPickerMode -> MoleculeGraphState()
+            pickerMode || synthesisPickerMode || isPreLabInsertMode -> MoleculeGraphState()
             else -> TemplateFactory.createChitosanMonomer(center = Offset(480f, 430f))
         }
     }
@@ -402,8 +408,8 @@ fun StructureAnalyzerScreen(
     var isDraggingSelection by remember { mutableStateOf(false) }
 
     // Two-Screen Flow State: Screen 1 = Saved Structures Archive, Screen 2 = MolSketch Editor
-    var isEditingStructure by remember(pickerMode, synthesisPickerMode) {
-        mutableStateOf(pickerMode || synthesisPickerMode)
+    var isEditingStructure by remember(pickerMode, synthesisPickerMode, isPreLabInsertMode) {
+        mutableStateOf(pickerMode || synthesisPickerMode || isPreLabInsertMode)
     }
 
     // Local Save & Load (Project Library) State
@@ -651,9 +657,9 @@ fun StructureAnalyzerScreen(
         return
     }
 
-    // System Back gesture: pop back to caller in pickerMode, or return to Archive Landing Screen
+    // System Back gesture: pop back to caller in picker/insert modes, or return to Archive Landing Screen
     BackHandler {
-        if (pickerMode) {
+        if (pickerMode || synthesisPickerMode || isPreLabInsertMode) {
             onBack()
         } else {
             savedProjectsList = getAllSavedProjects(context)
@@ -722,6 +728,7 @@ fun StructureAnalyzerScreen(
                         )
                         Text(
                             text = when {
+                                isPreLabInsertMode -> "Draw for Pre-Lab"
                                 synthesisPickerMode -> "Sketch for Synthesis"
                                 pickerMode -> "Sketch for Molar Mass"
                                 else -> "2D Editor"
@@ -736,7 +743,7 @@ fun StructureAnalyzerScreen(
                 navigationIcon = {
                     IconButton(
                         onClick = {
-                            if (pickerMode) {
+                            if (pickerMode || synthesisPickerMode || isPreLabInsertMode) {
                                 onBack()
                             } else {
                                 savedProjectsList = getAllSavedProjects(context)
@@ -747,36 +754,112 @@ fun StructureAnalyzerScreen(
                     ) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = if (pickerMode) "Back to Molar Mass Calculator" else "Back to Archive"
+                            contentDescription = when {
+                                isPreLabInsertMode -> "Back to Pre-Lab Sheet"
+                                pickerMode -> "Back to Molar Mass Calculator"
+                                else -> "Back to Archive"
+                            }
                         )
                     }
                 },
                 actions = {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
+                    if (onInsertToPreLab != null) {
+                        val autoLabel = formulaAndWeight.first.trim().takeIf { it.isNotEmpty() } ?: "Chemical Structure"
+                        Button(
                             onClick = {
-                                // TODO: Connect audio guide for MolSketch
+                                if (!hasCanvasContent || isInsertingToPreLab) return@Button
+                                isInsertingToPreLab = true
+                                val graphSnapshot = currentGraph
+                                preLabInsertScope.launch {
+                                    val savedResult = withContext(Dispatchers.IO) {
+                                        val bitmap = generateMoleculeBitmap(
+                                            graph = graphSnapshot,
+                                            transparentBackground = false
+                                        )
+                                        try {
+                                            val pngResult = PreLabAssetBridge.saveBitmapAsPreLabAssetPng(context, bitmap)
+                                            // Also keep a reusable copy in MolSketch's saved library
+                                            runCatching {
+                                                saveProjectToStorage(
+                                                    context,
+                                                    SavedProject(
+                                                        id = UUID.randomUUID().toString(),
+                                                        name = autoLabel,
+                                                        jsonGraph = serializeGraph(graphSnapshot),
+                                                        timestamp = System.currentTimeMillis()
+                                                    )
+                                                )
+                                            }
+                                            pngResult
+                                        } finally {
+                                            if (!bitmap.isRecycled) bitmap.recycle()
+                                        }
+                                    }
+                                    isInsertingToPreLab = false
+                                    savedResult.onSuccess { path ->
+                                        onInsertToPreLab(path, autoLabel)
+                                    }.onFailure { err ->
+                                        Toast.makeText(
+                                            context,
+                                            err.message ?: "Failed to export structure.",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
                             },
-                            modifier = Modifier.testTag("molsketch_audio_guide_button")
+                            enabled = hasCanvasContent && !isInsertingToPreLab,
+                            shape = RoundedCornerShape(999.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = Color(0xFF6D28D9),
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .padding(end = 8.dp)
+                                .minimumInteractiveComponentSize()
+                                .testTag("molsketch_insert_prelab_btn")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.HelpOutline,
-                                contentDescription = "Audio Guide"
+                                imageVector = Icons.Default.Check,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (isInsertingToPreLab) "Saving…" else "Insert into Pre-Lab",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
-                        IconButton(
-                            onClick = {
-                                // TODO: Connect science info dialog/sheet for MolSketch
-                            },
-                            modifier = Modifier.testTag("molsketch_science_info_button")
+                    } else {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(
-                                imageVector = Icons.Outlined.ErrorOutline,
-                                contentDescription = "Science Behind MolSketch"
-                            )
+                            IconButton(
+                                onClick = {
+                                    // TODO: Connect audio guide for MolSketch
+                                },
+                                modifier = Modifier.testTag("molsketch_audio_guide_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.HelpOutline,
+                                    contentDescription = "Audio Guide"
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    // TODO: Connect science info dialog/sheet for MolSketch
+                                },
+                                modifier = Modifier.testTag("molsketch_science_info_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ErrorOutline,
+                                    contentDescription = "Science Behind MolSketch"
+                                )
+                            }
                         }
                     }
                 },

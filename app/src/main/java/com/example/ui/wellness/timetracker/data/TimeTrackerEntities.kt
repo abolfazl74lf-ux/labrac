@@ -17,7 +17,8 @@ data class ResearchProjectEntity(
     val targetHours: Float,
     val deadlineMillis: Long? = null,
     val colorHex: String = "#1565C0",
-    val createdAt: Long = System.currentTimeMillis()
+    val createdAt: Long = System.currentTimeMillis(),
+    val isCompleted: Boolean = false
 )
 
 /**
@@ -81,7 +82,9 @@ data class TimeSessionEntity(
     val endTimeMillis: Long,
     val durationSeconds: Long,
     val isWastedTime: Boolean = false,
-    val pauseReason: String? = null
+    val pauseReason: String? = null,
+    val note: String? = null,
+    val timerMode: String = TimeTrackerConstants.MODE_STOPWATCH
 )
 
 /**
@@ -120,4 +123,9 @@ object TimeTrackerConstants {
         REASON_MEETING,
         REASON_EQUIPMENT_WAIT
     )
+
+    const val MODE_STOPWATCH = "Stopwatch"
+    const val MODE_POMODORO = "Pomodoro"
+    const val MODE_COUNTDOWN = "Countdown"
+    const val MODE_MANUAL = "Manual"
 }

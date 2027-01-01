@@ -20,8 +20,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.CheckCircleOutline
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.TableChart
@@ -59,6 +62,8 @@ internal fun TimeTrackerProjectsTab(
     onExportExcelShare: () -> Unit,
     onAddProject: () -> Unit,
     onStartProject: (ResearchProjectEntity) -> Unit,
+    onEditProject: (ResearchProjectEntity) -> Unit,
+    onToggleCompleteProject: (ResearchProjectEntity) -> Unit,
     onDeleteProject: (ResearchProjectEntity) -> Unit
 ) {
     val totalsMap: Map<Long, ProjectTimeTotal> = uiState.projectTotals.associateBy { it.projectId }
@@ -223,22 +228,41 @@ internal fun TimeTrackerProjectsTab(
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(12.dp)
                                     .clip(CircleShape)
-                                    .background(accent)
+                                    .background(if (project.isCompleted) TimeTrackerPalette.Emerald else accent)
                             )
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = project.title,
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = project.title,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = if (project.isCompleted) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (project.isCompleted) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = TimeTrackerPalette.Emerald.copy(alpha = 0.14f)
+                                        ) {
+                                            Text(
+                                                text = "Done",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = TimeTrackerPalette.EmeraldDeep,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
@@ -257,31 +281,23 @@ internal fun TimeTrackerProjectsTab(
                                     }
                                 }
                             }
-                            IconButton(
-                                onClick = { onStartProject(project) },
-                                modifier = Modifier.testTag("project_start_btn_${project.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = "Start ${project.title}",
-                                    tint = TimeTrackerPalette.Emerald
-                                )
-                            }
-                            IconButton(
-                                onClick = { onDeleteProject(project) },
-                                modifier = Modifier.testTag("project_delete_btn_${project.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Delete ${project.title}",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            if (!project.isCompleted) {
+                                IconButton(
+                                    onClick = { onStartProject(project) },
+                                    modifier = Modifier.testTag("project_start_btn_${project.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = "Start ${project.title}",
+                                        tint = TimeTrackerPalette.Emerald
+                                    )
+                                }
                             }
                         }
 
                         LinearProgressIndicator(
-                            progress = { progress },
-                            color = accent,
+                            progress = { if (project.isCompleted) 1f else progress },
+                            color = if (project.isCompleted) TimeTrackerPalette.Emerald else accent,
                             trackColor = accent.copy(alpha = 0.16f),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -291,28 +307,50 @@ internal fun TimeTrackerProjectsTab(
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "${String.format(Locale.US, "%.1f", loggedHours)}h logged / ${String.format(Locale.US, "%.1f", project.targetHours)}h target",
+                                text = "${String.format(Locale.US, "%.1f", loggedHours)}h / ${String.format(Locale.US, "%.1f", project.targetHours)}h" +
+                                    if (wastedHours > 0.01) " • ${String.format(Locale.US, "%.1f", wastedHours)}h wasted" else " • ${(progress * 100).toInt()}%",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f)
                             )
-                            if (wastedHours > 0.01) {
-                                Text(
-                                    text = "${String.format(Locale.US, "%.1f", wastedHours)}h wasted",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = TimeTrackerPalette.Rose
-                                )
-                            } else {
-                                Text(
-                                    text = "${(progress * 100).toInt()}%",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontFeatureSettings = "tnum"
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onToggleCompleteProject(project) },
+                                    modifier = Modifier.testTag("project_complete_btn_${project.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (project.isCompleted) Icons.Filled.CheckCircle else Icons.Outlined.CheckCircleOutline,
+                                        contentDescription = if (project.isCompleted) "Reopen ${project.title}" else "Mark ${project.title} completed",
+                                        tint = if (project.isCompleted) TimeTrackerPalette.Emerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onEditProject(project) },
+                                    modifier = Modifier.testTag("project_edit_btn_${project.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = "Edit ${project.title}",
+                                        tint = TimeTrackerPalette.PurplePrimary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { onDeleteProject(project) },
+                                    modifier = Modifier.testTag("project_delete_btn_${project.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = "Delete ${project.title}",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }

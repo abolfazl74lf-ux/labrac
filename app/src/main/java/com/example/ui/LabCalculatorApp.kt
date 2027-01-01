@@ -1950,7 +1950,9 @@ fun LabCalculatorApp(
             }
             com.example.ui.prelab.ui.PreLabDesignerScreen(
                 viewModel = viewModel,
-                onBack = { navController.navigateUp() }
+                onBack = { navController.navigateUp() },
+                onDrawInMolSketch = { navController.navigate("structure_analyzer_prelab") },
+                onBuildInLabSetup = { navController.navigate("chem_sketch_prelab") }
             )
         }
         composable("prelab_designer_template") {
@@ -1967,7 +1969,9 @@ fun LabCalculatorApp(
             }
             com.example.ui.prelab.ui.PreLabDesignerScreen(
                 viewModel = viewModel,
-                onBack = { navController.navigateUp() }
+                onBack = { navController.navigateUp() },
+                onDrawInMolSketch = { navController.navigate("structure_analyzer_prelab") },
+                onBuildInLabSetup = { navController.navigate("chem_sketch_prelab") }
             )
         }
         composable(
@@ -1991,7 +1995,37 @@ fun LabCalculatorApp(
             }
             com.example.ui.prelab.ui.PreLabDesignerScreen(
                 viewModel = viewModel,
-                onBack = { navController.navigateUp() }
+                onBack = { navController.navigateUp() },
+                onDrawInMolSketch = { navController.navigate("structure_analyzer_prelab") },
+                onBuildInLabSetup = { navController.navigate("chem_sketch_prelab") }
+            )
+        }
+        composable("structure_analyzer_prelab") {
+            val viewModel: StructureAnalyzerViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+            StructureAnalyzerScreen(
+                viewModel = viewModel,
+                onBack = { navController.navigateUp() },
+                onInsertToPreLab = { imageFilePath, label ->
+                    com.example.ui.prelab.bridge.PreLabInsertBridge.publishResult(
+                        imageFilePath = imageFilePath,
+                        label = label,
+                        sourceType = com.example.ui.prelab.data.PreLabImageSource.MOLSKETCH
+                    )
+                    navController.popBackStack()
+                }
+            )
+        }
+        composable("chem_sketch_prelab") {
+            com.example.ui.chemschem.ChemSchematicScreen(
+                onBack = { navController.navigateUp() },
+                onInsertToPreLab = { imageFilePath, label ->
+                    com.example.ui.prelab.bridge.PreLabInsertBridge.publishResult(
+                        imageFilePath = imageFilePath,
+                        label = label,
+                        sourceType = com.example.ui.prelab.data.PreLabImageSource.LABSETUP
+                    )
+                    navController.popBackStack()
+                }
             )
         }
         composable("adsorption_release_lab") {

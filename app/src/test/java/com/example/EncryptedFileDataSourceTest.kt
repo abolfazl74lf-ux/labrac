@@ -127,6 +127,45 @@ class EncryptedFileDataSourceTest {
     }
 
     @Test
+    fun importer_resolvesCuratedEnglishTitlesForMahlulSazi() {
+        val tempDir = Files.createTempDirectory("labrac_mahlul_zip_test").toFile()
+        try {
+            val expectedTitles = listOf(
+                "Preparing Solutions",
+                "Solubility",
+                "Molarity vs. Molality",
+                "Percent Concentration",
+                "Normality",
+                "Dilution Factor Method",
+                "Mixing Parts or Volumes",
+                "Serial Dilution & Calculations",
+                "Solution Stoichiometry"
+            )
+            (1..9).reversed().forEach { num ->
+                val padded = String.format("%02d", num)
+                File(tempDir, "mahlul_lesson_${padded}.enc").writeBytes(byteArrayOf(1, 2, 3))
+                File(tempDir, "mahlul_lesson_${padded}_en.vtt").writeText("WEBVTT")
+                File(tempDir, "mahlul_lesson_${padded}_fa.vtt").writeText("WEBVTT")
+            }
+
+            val lessons = CoursePackImporter.buildOrderedLessons("mahlul_sazi", tempDir)
+            assertEquals(9, lessons.size)
+            assertEquals((1..9).toList(), lessons.map { it.order })
+            assertEquals(expectedTitles, lessons.map { it.title })
+            lessons.forEach { lesson ->
+                assertNull("No unrequested Persian title fallback expected", lesson.persianTitle)
+                assertNotNull(lesson.effectiveEnSubtitle)
+                assertNotNull(lesson.effectiveFaSubtitle)
+            }
+            assertTrue(CoursePackImporter.isRawMahlulFallbackTitle("Mahlul Lesson 01"))
+            assertTrue(CoursePackImporter.isRawMahlulFallbackTitle("mahlul_lesson_09"))
+            assertFalse(CoursePackImporter.isRawMahlulFallbackTitle("Preparing Solutions"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun importer_genericFallbackWorksForFutureCourses() {
         val tempDir = Files.createTempDirectory("labrac_origin_zip_test").toFile()
         try {

@@ -64,7 +64,7 @@ import com.example.ui.wellness.timetracker.data.TimeTrackerDao
         TimeSessionEntity::class,
         PreLabSheetEntity::class
     ],
-    version = 30,
+    version = 32,
     exportSchema = false
 )
 @TypeConverters(
@@ -111,7 +111,9 @@ abstract class AppDatabase : RoomDatabase() {
                 ).addMigrations(
                     DatabaseProvider.MIGRATION_27_28,
                     DatabaseProvider.MIGRATION_28_29,
-                    DatabaseProvider.MIGRATION_29_30
+                    DatabaseProvider.MIGRATION_29_30,
+                    DatabaseProvider.MIGRATION_30_31,
+                    DatabaseProvider.MIGRATION_31_32
                 )
                  .fallbackToDestructiveMigration()
                  .build().also { INSTANCE = it }

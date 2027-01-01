@@ -7,6 +7,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Biotech
+import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.Delete
 import androidx.compose.material.icons.outlined.Hexagon
 import androidx.compose.material.icons.outlined.Image
@@ -41,6 +44,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -49,9 +53,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -62,6 +68,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -69,12 +76,13 @@ import com.example.data.db.LabTask
 import com.example.ui.calculators.structure.SavedProject
 import com.example.ui.prelab.bridge.PreLabSavedAsset
 import com.example.ui.prelab.data.ArrowStyle
+import com.example.ui.prelab.data.PreLabCanvasDefaults
 import com.example.ui.prelab.data.PreLabElement
 import com.example.ui.prelab.data.ReagentRow
 import com.example.ui.prelab.data.SafetyBadgeType
 
 /**
- * Compact horizontal safety badge picker strip shown right above the bottom dock.
+ * Compact horizontal safety card picker strip shown right above the bottom dock.
  */
 @Composable
 fun SafetyBadgeQuickStrip(
@@ -93,7 +101,7 @@ fun SafetyBadgeQuickStrip(
         Row(
             modifier = Modifier
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -102,24 +110,25 @@ fun SafetyBadgeQuickStrip(
                     shape = RoundedCornerShape(999.dp),
                     color = Color(badge.colorHex),
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .clickable { onPickBadge(badge) }
                         .testTag("safety_pick_${badge.name.lowercase()}")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.WarningAmber,
                             contentDescription = null,
                             tint = Color(badge.textColorHex),
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = badge.displayLabel,
                             color = Color(badge.textColorHex),
-                            fontSize = 12.sp,
+                            fontSize = 12.5.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
@@ -130,14 +139,17 @@ fun SafetyBadgeQuickStrip(
 }
 
 /**
- * Clean Import BottomSheet with the 3 big source options:
- * MolSketch, LabSetup, and Phone Gallery (zero-permission Photo Picker).
+ * Clean Import BottomSheet with both **Create New** round-trip actions
+ * (`Draw New in MolSketch`, `Build New in LabSetup`) and secondary **Pick Saved (N)** options,
+ * plus zero-permission Phone Gallery upload.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PreLabImportBottomSheet(
     molSketchProjects: List<SavedProject>,
     labSetupAssets: List<PreLabSavedAsset>,
+    onDrawNewInMolSketch: () -> Unit,
+    onBuildNewInLabSetup: () -> Unit,
     onImportMolSketch: (SavedProject) -> Unit,
     onImportLabSetup: (PreLabSavedAsset) -> Unit,
     onPickFromGallery: () -> Unit,
@@ -161,8 +173,8 @@ fun PreLabImportBottomSheet(
         ) {
             Text(
                 text = when (subMode) {
-                    "molsketch" -> "Select MolSketch Structure"
-                    "labsetup" -> "Select LabSetup Export"
+                    "molsketch" -> "Pick Saved MolSketch Structure"
+                    "labsetup" -> "Pick Saved LabSetup Apparatus"
                     else -> "Import Diagram or Photo"
                 },
                 style = MaterialTheme.typography.titleMedium.copy(
@@ -173,46 +185,39 @@ fun PreLabImportBottomSheet(
 
             when (subMode) {
                 "molsketch" -> {
-                    if (molSketchProjects.isEmpty()) {
-                        Text(
-                            text = "No saved MolSketch drawings yet. Save a molecule in MolSketch first, then import it here.",
-                            style = MaterialTheme.typography.bodyMedium.copy(color = PreLabColors.SlateMuted)
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 280.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(molSketchProjects, key = { it.id }) { project ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = PreLabColors.SurfaceSubtle,
-                                    border = BorderStroke(1.dp, PreLabColors.BorderSubtle),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onImportMolSketch(project)
-                                            onDismiss()
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Hexagon,
-                                            contentDescription = null,
-                                            tint = PreLabColors.Purple
-                                        )
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Text(
-                                            text = project.name.ifBlank { "Untitled Structure" },
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = PreLabColors.SlateDark,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 280.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(molSketchProjects, key = { it.id }) { project ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = PreLabColors.SurfaceSubtle,
+                                border = BorderStroke(1.dp, PreLabColors.BorderSubtle),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onImportMolSketch(project)
+                                        onDismiss()
                                     }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Hexagon,
+                                        contentDescription = null,
+                                        tint = PreLabColors.Purple
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = project.name.ifBlank { "Untitled Structure" },
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PreLabColors.SlateDark,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -223,46 +228,39 @@ fun PreLabImportBottomSheet(
                 }
 
                 "labsetup" -> {
-                    if (labSetupAssets.isEmpty()) {
-                        Text(
-                            text = "No saved LabSetup exports found inside app storage yet.",
-                            style = MaterialTheme.typography.bodyMedium.copy(color = PreLabColors.SlateMuted)
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier.heightIn(max = 280.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(labSetupAssets, key = { it.filePath }) { asset ->
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = PreLabColors.SurfaceSubtle,
-                                    border = BorderStroke(1.dp, PreLabColors.BorderSubtle),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            onImportLabSetup(asset)
-                                            onDismiss()
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(14.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Biotech,
-                                            contentDescription = null,
-                                            tint = PreLabColors.Purple
-                                        )
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Text(
-                                            text = asset.displayName,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = PreLabColors.SlateDark,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                    LazyColumn(
+                        modifier = Modifier.heightIn(max = 280.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        items(labSetupAssets, key = { it.filePath }) { asset ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = PreLabColors.SurfaceSubtle,
+                                border = BorderStroke(1.dp, PreLabColors.BorderSubtle),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onImportLabSetup(asset)
+                                        onDismiss()
                                     }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Biotech,
+                                        contentDescription = null,
+                                        tint = PreLabColors.Purple
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = asset.displayName,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = PreLabColors.SlateDark,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
                         }
@@ -273,22 +271,43 @@ fun PreLabImportBottomSheet(
                 }
 
                 else -> {
-                    ImportBigOptionCard(
+                    // 1. MolSketch Section
+                    ImportToolSectionCard(
                         icon = Icons.Outlined.Hexagon,
-                        title = "Import from MolSketch",
-                        subtitle = if (molSketchProjects.isEmpty()) "No saved drawings yet"
-                        else "${molSketchProjects.size} saved structure(s)",
-                        testTag = "import_molsketch_option",
-                        onClick = { subMode = "molsketch" }
+                        sectionTitle = "MolSketch",
+                        subtitle = "Chemical structures & reaction schemes",
+                        primaryLabel = "Draw New in MolSketch",
+                        primaryTestTag = "import_draw_new_molsketch",
+                        onPrimaryClick = {
+                            onDismiss()
+                            onDrawNewInMolSketch()
+                        },
+                        secondaryLabel = if (molSketchProjects.isNotEmpty()) {
+                            "Pick Saved Structure (${molSketchProjects.size})"
+                        } else null,
+                        secondaryTestTag = "import_pick_saved_molsketch",
+                        onSecondaryClick = { subMode = "molsketch" }
                     )
-                    ImportBigOptionCard(
+
+                    // 2. LabSetup Section
+                    ImportToolSectionCard(
                         icon = Icons.Outlined.Biotech,
-                        title = "Import from LabSetup",
-                        subtitle = if (labSetupAssets.isEmpty()) "No saved apparatus PNGs yet"
-                        else "${labSetupAssets.size} saved export(s)",
-                        testTag = "import_labsetup_option",
-                        onClick = { subMode = "labsetup" }
+                        sectionTitle = "LabSetup",
+                        subtitle = "Glassware & bench apparatus diagrams",
+                        primaryLabel = "Build New in LabSetup",
+                        primaryTestTag = "import_build_new_labsetup",
+                        onPrimaryClick = {
+                            onDismiss()
+                            onBuildNewInLabSetup()
+                        },
+                        secondaryLabel = if (labSetupAssets.isNotEmpty()) {
+                            "Pick Saved Apparatus (${labSetupAssets.size})"
+                        } else null,
+                        secondaryTestTag = "import_pick_saved_labsetup",
+                        onSecondaryClick = { subMode = "labsetup" }
                     )
+
+                    // 3. Device Photo Section
                     ImportBigOptionCard(
                         icon = Icons.Outlined.Image,
                         title = "Upload from Gallery",
@@ -298,6 +317,106 @@ fun PreLabImportBottomSheet(
                             onDismiss()
                             onPickFromGallery()
                         }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImportToolSectionCard(
+    icon: ImageVector,
+    sectionTitle: String,
+    subtitle: String,
+    primaryLabel: String,
+    primaryTestTag: String,
+    onPrimaryClick: () -> Unit,
+    secondaryLabel: String?,
+    secondaryTestTag: String,
+    onSecondaryClick: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = PreLabColors.SurfaceSubtle,
+        border = BorderStroke(1.dp, PreLabColors.BorderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .background(PreLabColors.PurpleSoft, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = PreLabColors.Purple,
+                        modifier = Modifier.size(22.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = sectionTitle,
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = PreLabColors.SlateDark
+                        )
+                    )
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall.copy(color = PreLabColors.SlateMuted)
+                    )
+                }
+            }
+
+            Button(
+                onClick = onPrimaryClick,
+                colors = ButtonDefaults.buttonColors(containerColor = PreLabColors.Purple),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag(primaryTestTag)
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Add,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = primaryLabel,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (secondaryLabel != null) {
+                OutlinedButton(
+                    onClick = onSecondaryClick,
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, PreLabColors.PurpleBorder),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag(secondaryTestTag)
+                ) {
+                    Text(
+                        text = secondaryLabel,
+                        color = PreLabColors.Purple,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -325,12 +444,12 @@ private fun ImportBigOptionCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
+                .padding(horizontal = 14.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(46.dp)
+                    .size(42.dp)
                     .background(PreLabColors.PurpleSoft, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
@@ -338,10 +457,10 @@ private fun ImportBigOptionCard(
                     imageVector = icon,
                     contentDescription = null,
                     tint = PreLabColors.Purple,
-                    modifier = Modifier.size(24.dp)
+                    modifier = Modifier.size(22.dp)
                 )
             }
-            Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(12.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = title,
@@ -389,7 +508,7 @@ fun PreLabExportBottomSheet(
                 )
             )
             Text(
-                text = "Save a crisp A4 PDF or high-resolution PNG for printing or sharing with your lab group.",
+                text = "Exports your full flowchart tightly framed (auto portrait/landscape A4 PDF or crisp PNG).",
                 style = MaterialTheme.typography.bodySmall.copy(color = PreLabColors.SlateMuted)
             )
             Spacer(modifier = Modifier.height(4.dp))
@@ -459,6 +578,7 @@ fun PreLabTitleDialog(
                     onValueChange = { title = it },
                     label = { Text("Sheet Title") },
                     singleLine = true,
+                    textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (availableTasks.isNotEmpty()) {
@@ -500,6 +620,7 @@ fun PreLabTitleDialog(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PreLabElementEditorDialog(
     element: PreLabElement,
@@ -510,18 +631,41 @@ fun PreLabElementEditorDialog(
         is PreLabElement.TextBoxElement -> {
             var text by remember(element.id) { mutableStateOf(element.text) }
             var isBold by remember(element.id) { mutableStateOf(element.isBold) }
+            var fontSizeSp by remember(element.id) { mutableFloatStateOf(element.fontSizeSp) }
+            val fontOptions = remember { listOf("S" to 12f, "M" to 14f, "L" to 18f) }
+
             AlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text("Edit Text Box") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         OutlinedTextField(
                             value = text,
                             onValueChange = { text = it },
-                            label = { Text("Text") },
+                            label = { Text("Text (English / فارسی)") },
                             minLines = 3,
-                            modifier = Modifier.fillMaxWidth()
+                            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("edit_textbox_input")
                         )
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                text = "Font size",
+                                style = MaterialTheme.typography.labelMedium.copy(color = PreLabColors.SlateMuted)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                fontOptions.forEach { (label, spVal) ->
+                                    val isSelected = kotlin.math.abs(fontSizeSp - spVal) < 1f
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { fontSizeSp = spVal },
+                                        label = { Text(label, fontWeight = FontWeight.Bold) },
+                                        modifier = Modifier.testTag("textbox_size_${label.lowercase()}")
+                                    )
+                                }
+                            }
+                        }
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -533,7 +677,26 @@ fun PreLabElementEditorDialog(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { onSave(element.copy(text = text, isBold = isBold)) }) {
+                    TextButton(
+                        onClick = {
+                            val nextWidth = if (text.length > 28 && element.width < 300f) 300f else element.width
+                            val minNeededHeight = PreLabCanvasDefaults.estimateTextBoxHeight(
+                                text = text,
+                                width = nextWidth,
+                                fontSizeSp = fontSizeSp,
+                                isBold = isBold
+                            )
+                            onSave(
+                                element.copy(
+                                    text = text,
+                                    isBold = isBold,
+                                    fontSizeSp = fontSizeSp,
+                                    width = nextWidth,
+                                    height = maxOf(element.height, minNeededHeight)
+                                )
+                            )
+                        }
+                    ) {
                         Text("Apply", color = PreLabColors.Purple)
                     }
                 },
@@ -550,12 +713,16 @@ fun PreLabElementEditorDialog(
                 onDismissRequest = onDismiss,
                 title = { Text("Edit Step ${element.stepNumber}") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
                         OutlinedTextField(
                             value = title,
                             onValueChange = { title = it },
                             label = { Text("Step Title") },
                             singleLine = true,
+                            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -563,6 +730,7 @@ fun PreLabElementEditorDialog(
                             onValueChange = { details = it },
                             label = { Text("Details / Conditions") },
                             minLines = 3,
+                            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                             modifier = Modifier.fillMaxWidth()
                         )
                         OutlinedTextField(
@@ -609,8 +777,23 @@ fun PreLabElementEditorDialog(
                         OutlinedTextField(
                             value = label,
                             onValueChange = { label = it },
-                            label = { Text("Label (e.g., Stir 30m)") },
+                            label = { Text("Optional label (e.g., Reflux 2h)") },
                             singleLine = true,
+                            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                            trailingIcon = {
+                                if (label.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { label = "" },
+                                        modifier = Modifier.testTag("clear_arrow_label_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Clear arrow label",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -628,7 +811,18 @@ fun PreLabElementEditorDialog(
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { onSave(element.copy(label = label.trim(), arrowStyle = style)) }) {
+                    TextButton(
+                        onClick = {
+                            onSave(
+                                element.copy(
+                                    label = label.trim(),
+                                    arrowStyle = style,
+                                    hasCustomControl = if (style == ArrowStyle.STRAIGHT) false
+                                    else element.hasCustomControl
+                                )
+                            )
+                        }
+                    ) {
                         Text("Apply", color = PreLabColors.Purple)
                     }
                 },
@@ -647,6 +841,7 @@ fun PreLabElementEditorDialog(
                         onValueChange = { caption = it },
                         label = { Text("Caption (optional)") },
                         singleLine = true,
+                        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                         modifier = Modifier.fillMaxWidth()
                     )
                 },
@@ -708,6 +903,7 @@ fun PreLabElementEditorDialog(
                                     onValueChange = { editableRows[index] = row.copy(name = it) },
                                     label = { Text("Reagent") },
                                     singleLine = true,
+                                    textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
                                     modifier = Modifier.fillMaxWidth()
                                 )
                                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -757,22 +953,85 @@ fun PreLabElementEditorDialog(
 
         is PreLabElement.SafetyBadgeElement -> {
             var picked by remember(element.id) { mutableStateOf(element.badgeType) }
+            var note by remember(element.id) { mutableStateOf(element.resolvedNote) }
+
             AlertDialog(
                 onDismissRequest = onDismiss,
-                title = { Text("Change Safety Badge") },
+                title = { Text("Edit Safety Card") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SafetyBadgeType.entries.forEach { badge ->
-                            FilterChip(
-                                selected = picked == badge,
-                                onClick = { picked = badge },
-                                label = { Text(badge.displayLabel) }
-                            )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            SafetyBadgeType.entries.forEach { badge ->
+                                FilterChip(
+                                    selected = picked == badge,
+                                    onClick = {
+                                        val wasDefaultOrBlank = note.isBlank() || note == picked.defaultPrecaution
+                                        picked = badge
+                                        if (wasDefaultOrBlank) {
+                                            note = badge.defaultPrecaution
+                                        }
+                                    },
+                                    label = { Text(badge.displayLabel) }
+                                )
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = note,
+                            onValueChange = { note = it },
+                            label = { Text("Precaution note (English / فارسی)") },
+                            minLines = 2,
+                            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                            trailingIcon = {
+                                if (note.isNotEmpty()) {
+                                    IconButton(
+                                        onClick = { note = "" },
+                                        modifier = Modifier.testTag("clear_safety_note_button")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Close,
+                                            contentDescription = "Clear precaution note",
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(
+                                onClick = { note = picked.defaultPrecaution }
+                            ) {
+                                Text("Reset default", color = PreLabColors.Purple)
+                            }
                         }
                     }
                 },
                 confirmButton = {
-                    TextButton(onClick = { onSave(element.copy(badgeType = picked)) }) {
+                    TextButton(
+                        onClick = {
+                            onSave(
+                                element.copy(
+                                    badgeType = picked,
+                                    note = note.trim(),
+                                    width = element.width.coerceAtLeast(180f),
+                                    height = if (note.isBlank()) element.height.coerceAtLeast(48f)
+                                    else element.height.coerceAtLeast(88f)
+                                )
+                            )
+                        }
+                    ) {
                         Text("Apply", color = PreLabColors.Purple)
                     }
                 },

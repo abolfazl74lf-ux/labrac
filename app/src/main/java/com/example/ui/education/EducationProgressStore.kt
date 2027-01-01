@@ -42,6 +42,21 @@ class EducationProgressStore(context: Context) {
                         pack.directoryPath.isNotBlank() &&
                         File(pack.directoryPath).exists()
                 }
+                .map { pack ->
+                    val normalizedLessons = pack.lessons.map { lesson ->
+                        val stem = lesson.videoFileName.substringAfterLast('/').substringBeforeLast('.')
+                        val curated = CoursePackImporter.resolveCuratedTitle(pack.courseId, stem, lesson.order)
+                        if (curated != null && (lesson.title.isBlank() || CoursePackImporter.isRawMahlulFallbackTitle(lesson.title))) {
+                            lesson.copy(
+                                title = curated.first,
+                                persianTitle = lesson.persianTitle?.takeIf { it.isNotBlank() } ?: curated.second
+                            )
+                        } else {
+                            lesson
+                        }
+                    }
+                    pack.copy(lessons = normalizedLessons)
+                }
                 .associateBy { it.courseId }
             val normalizedLang = normalizeSubtitleLang(payload.preferredSubtitleLang)
             EducationProgressState(

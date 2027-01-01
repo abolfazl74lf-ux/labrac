@@ -7,7 +7,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,10 +16,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -30,34 +32,33 @@ import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -66,12 +67,53 @@ import com.example.ui.prelab.data.ArrowStyle
 import com.example.ui.prelab.data.PreLabElement
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
- * Draws all ArrowConnectorElement items plus an optional live preview arrow while dragging.
+ * Euclidean distance from [point] to an arrow shaft (straight segment or sampled quadratic Bezier).
+ */
+fun distanceToArrowWorld(point: Offset, arrow: PreLabElement.ArrowConnectorElement): Float {
+    val start = Offset(arrow.startX, arrow.startY)
+    val end = Offset(arrow.endX, arrow.endY)
+    return if (arrow.arrowStyle == ArrowStyle.CURVED) {
+        val (cx, cy) = arrow.resolvedControlPoint()
+        val ctrl = Offset(cx, cy)
+        val segments = 16
+        var best = Float.POSITIVE_INFINITY
+        var prev = start
+        for (i in 1..segments) {
+            val t = i.toFloat() / segments
+            val inv = 1f - t
+            val curr = Offset(
+                inv * inv * start.x + 2f * inv * t * ctrl.x + t * t * end.x,
+                inv * inv * start.y + 2f * inv * t * ctrl.y + t * t * end.y
+            )
+            val d = distancePointToSegment(point, prev, curr)
+            if (d < best) best = d
+            prev = curr
+        }
+        best
+    } else {
+        distancePointToSegment(point, start, end)
+    }
+}
+
+private fun distancePointToSegment(p: Offset, a: Offset, b: Offset): Float {
+    val abx = b.x - a.x
+    val aby = b.y - a.y
+    val lenSq = abx * abx + aby * aby
+    if (lenSq <= 0.0001f) return hypot(p.x - a.x, p.y - a.y)
+    val t = (((p.x - a.x) * abx + (p.y - a.y) * aby) / lenSq).coerceIn(0f, 1f)
+    val projX = a.x + t * abx
+    val projY = a.y + t * aby
+    return hypot(p.x - projX, p.y - projY)
+}
+
+/**
+ * Draws all [PreLabElement.ArrowConnectorElement] shafts in world coordinates (relative to [originX], [originY])
+ * plus an optional live preview arrow during Arrow-Connect mode.
  */
 @Composable
 fun PreLabArrowCanvasLayer(
@@ -79,31 +121,61 @@ fun PreLabArrowCanvasLayer(
     selectedElementId: String?,
     previewStart: Offset?,
     previewEnd: Offset?,
-    logicalToPx: Float,
+    originX: Float,
+    originY: Float,
+    basePxPerUnit: Float,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
-        val s = logicalToPx
+        val s = basePxPerUnit
+        val dashed = PathEffect.dashPathEffect(floatArrayOf(8f * s, 6f * s), 0f)
         for (arrow in arrows) {
             val isSelected = arrow.id == selectedElementId
             val color = if (isSelected) PreLabColors.Purple else PreLabColors.SlateBody
+            val startPx = Offset((arrow.startX - originX) * s, (arrow.startY - originY) * s)
+            val endPx = Offset((arrow.endX - originX) * s, (arrow.endY - originY) * s)
+            val ctrlPx = if (arrow.arrowStyle == ArrowStyle.CURVED) {
+                val (cx, cy) = arrow.resolvedControlPoint()
+                Offset((cx - originX) * s, (cy - originY) * s)
+            } else {
+                null
+            }
+
+            if (isSelected && ctrlPx != null) {
+                drawLine(
+                    color = PreLabColors.Purple.copy(alpha = 0.35f),
+                    start = startPx,
+                    end = ctrlPx,
+                    strokeWidth = 1.5f * s,
+                    pathEffect = dashed
+                )
+                drawLine(
+                    color = PreLabColors.Purple.copy(alpha = 0.35f),
+                    start = ctrlPx,
+                    end = endPx,
+                    strokeWidth = 1.5f * s,
+                    pathEffect = dashed
+                )
+            }
+
             drawVectorArrow(
-                start = Offset(arrow.startX * s, arrow.startY * s),
-                end = Offset(arrow.endX * s, arrow.endY * s),
-                style = arrow.arrowStyle,
+                start = startPx,
+                end = endPx,
+                control = ctrlPx,
                 color = color,
-                strokeWidth = if (isSelected) 4.5f * s else 3f * s,
-                headLength = 15f * s
+                strokeWidth = if (isSelected) 3.4f * s else 2.4f * s,
+                headLength = 13f * s
             )
         }
+
         if (previewStart != null && previewEnd != null) {
             drawVectorArrow(
-                start = Offset(previewStart.x * s, previewStart.y * s),
-                end = Offset(previewEnd.x * s, previewEnd.y * s),
-                style = ArrowStyle.STRAIGHT,
+                start = Offset((previewStart.x - originX) * s, (previewStart.y - originY) * s),
+                end = Offset((previewEnd.x - originX) * s, (previewEnd.y - originY) * s),
+                control = null,
                 color = PreLabColors.Purple.copy(alpha = 0.85f),
-                strokeWidth = 3.5f * s,
-                headLength = 15f * s
+                strokeWidth = 3f * s,
+                headLength = 13f * s
             )
         }
     }
@@ -112,30 +184,31 @@ fun PreLabArrowCanvasLayer(
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVectorArrow(
     start: Offset,
     end: Offset,
-    style: ArrowStyle,
+    control: Offset?,
     color: Color,
     strokeWidth: Float,
     headLength: Float
 ) {
     val endAngle: Double
-    if (style == ArrowStyle.CURVED) {
-        val mx = (start.x + end.x) / 2f
-        val my = (start.y + end.y) / 2f
-        val dx = end.x - start.x
-        val dy = end.y - start.y
-        val len = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
-        val nx = -dy / len
-        val ny = dx / len
-        val curveOffset = (len * 0.16f).coerceIn(24f, 90f)
-        val ctrl = Offset(mx + nx * curveOffset, my + ny * curveOffset)
+    if (control != null) {
         val path = Path().apply {
             moveTo(start.x, start.y)
-            quadraticBezierTo(ctrl.x, ctrl.y, end.x, end.y)
+            quadraticTo(control.x, control.y, end.x, end.y)
         }
-        drawPath(path = path, color = color, style = Stroke(width = strokeWidth, cap = StrokeCap.Round))
-        endAngle = atan2((end.y - ctrl.y).toDouble(), (end.x - ctrl.x).toDouble())
+        drawPath(
+            path = path,
+            color = color,
+            style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
+        )
+        endAngle = atan2((end.y - control.y).toDouble(), (end.x - control.x).toDouble())
     } else {
-        drawLine(color = color, start = start, end = end, strokeWidth = strokeWidth, cap = StrokeCap.Round)
+        drawLine(
+            color = color,
+            start = start,
+            end = end,
+            strokeWidth = strokeWidth,
+            cap = StrokeCap.Round
+        )
         endAngle = atan2((end.y - start.y).toDouble(), (end.x - start.x).toDouble())
     }
 
@@ -158,258 +231,109 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawVectorArrow(
 }
 
 /**
- * Renders the midpoint label pill for an [PreLabElement.ArrowConnectorElement],
- * plus quick Edit/Delete actions when selected.
+ * Compact optional micro-label positioned perpendicular to the arrow shaft midpoint.
+ * Renders NOTHING when [arrow.label] is blank.
  */
 @Composable
-fun PreLabArrowOverlayPill(
+fun PreLabArrowMicroLabel(
     arrow: PreLabElement.ArrowConnectorElement,
     isSelected: Boolean,
-    isBenchMode: Boolean,
-    logicalToDpScale: Float,
-    onSelect: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
+    originX: Float,
+    originY: Float,
+    basePxPerUnit: Float
 ) {
-    val labelPoint = remember(arrow) {
-        if (arrow.arrowStyle == ArrowStyle.CURVED) {
-            val mx = (arrow.startX + arrow.endX) / 2f
-            val my = (arrow.startY + arrow.endY) / 2f
-            val dx = arrow.endX - arrow.startX
-            val dy = arrow.endY - arrow.startY
-            val len = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
-            val nx = -dy / len
-            val ny = dx / len
-            val curveOffset = (len * 0.16f).coerceIn(24f, 90f)
-            val cx = mx + nx * curveOffset
-            val cy = my + ny * curveOffset
-            Offset(0.25f * arrow.startX + 0.5f * cx + 0.25f * arrow.endX, 0.25f * arrow.startY + 0.5f * cy + 0.25f * arrow.endY)
-        } else {
-            Offset((arrow.startX + arrow.endX) / 2f, (arrow.startY + arrow.endY) / 2f)
-        }
-    }
+    if (arrow.label.isBlank()) return
+    val (mx, my) = arrow.shaftMidpoint()
+    val (nx, ny) = arrow.labelNormal()
+    val labelOffsetWorld = 20f
+    val anchorX = ((mx + nx * labelOffsetWorld) - originX) * basePxPerUnit
+    val anchorY = ((my + ny * labelOffsetWorld) - originY) * basePxPerUnit
 
-    val centerX = (labelPoint.x * logicalToDpScale).dp
-    val centerY = (labelPoint.y * logicalToDpScale).dp
-    val hasLabel = arrow.label.isNotBlank()
-
-    if (hasLabel || isSelected) {
-        Row(
-            modifier = Modifier
-                .offset(x = centerX - 60.dp, y = centerY - 22.dp)
-                .clickable(enabled = !isBenchMode) { onSelect() },
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+    Box(
+        modifier = Modifier
+            .offset {
+                IntOffset(
+                    x = (anchorX - 64f * basePxPerUnit).roundToInt(),
+                    y = (anchorY - 12f * basePxPerUnit).roundToInt()
+                )
+            }
+            .width(128.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = if (isSelected) PreLabColors.PurpleSoft.copy(alpha = 0.94f)
+            else PreLabColors.PaperWhite.copy(alpha = 0.88f),
+            border = BorderStroke(
+                width = if (isSelected) 1.dp else 0.75.dp,
+                color = if (isSelected) PreLabColors.PurpleBorder else PreLabColors.BorderLight
+            )
         ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = if (isSelected) PreLabColors.PurpleSoft else PreLabColors.PaperWhite,
-                border = BorderStroke(
-                    width = if (isSelected) 1.5.dp else 1.dp,
-                    color = if (isSelected) PreLabColors.Purple else PreLabColors.BorderLight
-                ),
-                shadowElevation = if (isSelected) 4.dp else 1.dp
-            ) {
-                Text(
-                    text = if (hasLabel) arrow.label else "Arrow",
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
+            Text(
+                text = arrow.label,
+                style = LocalTextStyle.current.copy(
+                    fontSize = 10.5.sp,
+                    lineHeight = 13.sp,
+                    fontWeight = FontWeight.Medium,
                     color = if (isSelected) PreLabColors.Purple else PreLabColors.SlateDark,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                    maxLines = 1
-                )
-            }
-            if (isSelected && !isBenchMode) {
-                MiniCircleAction(icon = Icons.Outlined.Edit, contentDesc = "Edit arrow", onClick = onEdit)
-                MiniCircleAction(
-                    icon = Icons.Outlined.Close,
-                    contentDesc = "Delete arrow",
-                    tint = PreLabColors.Danger,
-                    onClick = onDelete
-                )
-            }
+                    textAlign = TextAlign.Center,
+                    textDirection = TextDirection.Content
+                ),
+                maxLines = 2,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+            )
         }
     }
 }
 
 /**
- * Interactive positioned card wrapper with drag, resize handle, purple selection box,
- * quick-edit, and delete icons (all locked cleanly when [isBenchMode] is active).
+ * Pure visual wrapper for any non-arrow element inside the world-space layer.
+ * Gesture handling lives on the unmoving viewport layer to prevent offset-feedback drag bugs.
  */
 @Composable
-fun PreLabPositionedElement(
+fun PreLabElementVisual(
     element: PreLabElement,
-    isSelected: Boolean,
-    isBenchMode: Boolean,
-    snapToGrid: Boolean,
-    logicalToPx: Float,
-    onSelect: () -> Unit,
-    onMoveCommit: (Float, Float) -> Unit,
-    onResizeCommit: (Float, Float) -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit,
-    onToggleStepCheck: () -> Unit
+    originX: Float,
+    originY: Float,
+    basePxPerUnit: Float,
+    onMeasuredWorldHeight: (Float) -> Unit
 ) {
-    var dragX by remember(element.id, element.x) { mutableFloatStateOf(element.x) }
-    var dragY by remember(element.id, element.y) { mutableFloatStateOf(element.y) }
-    var sizeW by remember(element.id, element.width) { mutableFloatStateOf(element.width) }
-    var sizeH by remember(element.id, element.height) { mutableFloatStateOf(element.height) }
-
-    val latestSnap by rememberUpdatedState(snapToGrid)
-    val latestOnMove by rememberUpdatedState(onMoveCommit)
-    val latestOnResize by rememberUpdatedState(onResizeCommit)
-    val latestOnSelect by rememberUpdatedState(onSelect)
-
-    fun maybeSnap(v: Float): Float = if (latestSnap) ((v / 20f).roundToInt() * 20f) else v
-
-    val leftPx = (dragX * logicalToPx).roundToInt()
-    val topPx = (dragY * logicalToPx).roundToInt()
-    val widthDp = (sizeW * logicalToPx / androidx.compose.ui.platform.LocalDensity.current.density).dp
-    val heightDp = (sizeH * logicalToPx / androidx.compose.ui.platform.LocalDensity.current.density).dp
+    val leftPx = ((element.x - originX) * basePxPerUnit).roundToInt()
+    val topPx = ((element.y - originY) * basePxPerUnit).roundToInt()
+    val widthDp = element.width.dp
+    val minHeightDp = element.height.dp
+    val autoGrowHeight = element is PreLabElement.TextBoxElement ||
+        element is PreLabElement.SafetyBadgeElement ||
+        element is PreLabElement.StepCardElement
 
     Box(
         modifier = Modifier
             .offset { IntOffset(leftPx, topPx) }
-            .size(width = widthDp, height = heightDp)
-            .graphicsLayer { rotationZ = element.rotation }
-            .pointerInput(element.id, isBenchMode, logicalToPx) {
-                if (!isBenchMode) {
-                    detectDragGestures(
-                        onDragStart = { latestOnSelect() },
-                        onDrag = { change, dragAmount ->
-                            change.consume()
-                            dragX = (dragX + dragAmount.x / logicalToPx).coerceIn(0f, 976f)
-                            dragY = (dragY + dragAmount.y / logicalToPx).coerceIn(0f, 1390f)
-                        },
-                        onDragEnd = {
-                            val finalX = maybeSnap(dragX).coerceIn(0f, 976f)
-                            val finalY = maybeSnap(dragY).coerceIn(0f, 1390f)
-                            dragX = finalX
-                            dragY = finalY
-                            latestOnMove(finalX, finalY)
-                        },
-                        onDragCancel = {
-                            dragX = element.x
-                            dragY = element.y
-                        }
-                    )
+            .width(widthDp)
+            .then(
+                if (autoGrowHeight) {
+                    Modifier
+                        .heightIn(min = minHeightDp)
+                        .wrapContentHeight(unbounded = true, align = Alignment.Top)
+                } else {
+                    Modifier.height(minHeightDp)
                 }
-            }
-            .clickable {
-                if (isBenchMode && element is PreLabElement.StepCardElement) {
-                    onToggleStepCheck()
-                } else if (!isBenchMode) {
-                    onSelect()
+            )
+            .graphicsLayer { rotationZ = element.rotation }
+            .onGloballyPositioned { coords ->
+                val measuredWorldH = coords.size.height / basePxPerUnit
+                if (measuredWorldH > 0f) {
+                    onMeasuredWorldHeight(measuredWorldH)
                 }
             }
     ) {
         when (element) {
             is PreLabElement.TextBoxElement -> PreLabTextBoxContent(element)
-            is PreLabElement.StepCardElement -> PreLabStepCardContent(
-                element = element,
-                isBenchMode = isBenchMode,
-                onToggleCheck = onToggleStepCheck
-            )
+            is PreLabElement.StepCardElement -> PreLabStepCardContent(element)
             is PreLabElement.ImageElement -> PreLabImageContent(element)
             is PreLabElement.ReagentTableElement -> PreLabReagentTableContent(element)
-            is PreLabElement.SafetyBadgeElement -> PreLabSafetyBadgeContent(element)
+            is PreLabElement.SafetyBadgeElement -> PreLabSafetyCardContent(element)
             is PreLabElement.ArrowConnectorElement -> Unit
-        }
-
-        // Purple bounding box + edit/delete/resize controls when selected
-        if (isSelected && !isBenchMode) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .border(2.dp, PreLabColors.Purple, RoundedCornerShape(8.dp))
-            )
-
-            // Top-left Edit handle
-            MiniCircleAction(
-                icon = Icons.Outlined.Edit,
-                contentDesc = "Edit element",
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .offset(x = (-14).dp, y = (-14).dp),
-                onClick = onEdit
-            )
-
-            // Top-right Delete handle
-            MiniCircleAction(
-                icon = Icons.Outlined.Close,
-                contentDesc = "Delete element",
-                tint = PreLabColors.Danger,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .offset(x = 14.dp, y = (-14).dp),
-                onClick = onDelete
-            )
-
-            // Bottom-right Resize handle
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .offset(x = 14.dp, y = 14.dp)
-                    .size(28.dp)
-                    .background(PreLabColors.Purple, CircleShape)
-                    .border(2.dp, PreLabColors.PaperWhite, CircleShape)
-                    .pointerInput(element.id, logicalToPx) {
-                        detectDragGestures(
-                            onDrag = { change, dragAmount ->
-                                change.consume()
-                                sizeW = (sizeW + dragAmount.x / logicalToPx).coerceIn(48f, 960f)
-                                sizeH = (sizeH + dragAmount.y / logicalToPx).coerceIn(36f, 960f)
-                            },
-                            onDragEnd = {
-                                val finalW = maybeSnap(sizeW).coerceIn(48f, 960f)
-                                val finalH = maybeSnap(sizeH).coerceIn(36f, 960f)
-                                sizeW = finalW
-                                sizeH = finalH
-                                latestOnResize(finalW, finalH)
-                            },
-                            onDragCancel = {
-                                sizeW = element.width
-                                sizeH = element.height
-                            }
-                        )
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.OpenInFull,
-                    contentDescription = "Resize element",
-                    tint = PreLabColors.PaperWhite,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun MiniCircleAction(
-    icon: androidx.compose.ui.graphics.vector.ImageVector,
-    contentDesc: String,
-    tint: Color = PreLabColors.Purple,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Surface(
-        modifier = modifier
-            .size(28.dp)
-            .clickable(onClick = onClick),
-        shape = CircleShape,
-        color = PreLabColors.PaperWhite,
-        border = BorderStroke(1.5.dp, tint.copy(alpha = 0.7f)),
-        shadowElevation = 3.dp
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDesc,
-                tint = tint,
-                modifier = Modifier.size(14.dp)
-            )
         }
     }
 }
@@ -424,49 +348,55 @@ private fun PreLabTextBoxContent(element: PreLabElement.TextBoxElement) {
         PreLabColors.SlateDark
     }
     Surface(
-        modifier = Modifier.fillMaxSize(),
-        shape = RoundedCornerShape(8.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = element.height.dp)
+            .wrapContentHeight(),
+        shape = RoundedCornerShape(10.dp),
         color = bgColor,
-        border = BorderStroke(1.2.dp, borderColor)
+        border = BorderStroke(1.25.dp, borderColor),
+        shadowElevation = 1.dp
     ) {
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
             contentAlignment = if (element.isBold && element.width >= 600f) Alignment.CenterStart else Alignment.TopStart
         ) {
             Text(
-                text = element.text,
-                color = textColor,
-                fontWeight = if (element.isBold) FontWeight.Bold else FontWeight.Normal,
-                fontSize = if (element.isBold && element.width >= 600f) 13.sp else 10.sp,
-                lineHeight = 13.sp,
-                overflow = TextOverflow.Ellipsis
+                text = element.text.ifBlank { " " },
+                style = LocalTextStyle.current.copy(
+                    color = textColor,
+                    fontWeight = if (element.isBold) FontWeight.Bold else FontWeight.Normal,
+                    fontSize = element.fontSizeSp.sp,
+                    lineHeight = (element.fontSizeSp * 1.42f).sp,
+                    textDirection = TextDirection.Content
+                ),
+                modifier = Modifier.fillMaxWidth()
             )
         }
     }
 }
 
 @Composable
-private fun PreLabStepCardContent(
-    element: PreLabElement.StepCardElement,
-    isBenchMode: Boolean,
-    onToggleCheck: () -> Unit
-) {
+private fun PreLabStepCardContent(element: PreLabElement.StepCardElement) {
     val borderCol = if (element.isChecked) PreLabColors.Emerald else PreLabColors.BorderLight
     val bgCol = if (element.isChecked) PreLabColors.EmeraldSoft else PreLabColors.PaperWhite
 
     Surface(
-        modifier = Modifier.fillMaxSize(),
-        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = element.height.dp)
+            .wrapContentHeight(),
+        shape = RoundedCornerShape(12.dp),
         color = bgCol,
         border = BorderStroke(1.5.dp, borderCol),
         shadowElevation = 2.dp
     ) {
         Column(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(8.dp)
+                .fillMaxWidth()
+                .padding(12.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -474,12 +404,11 @@ private fun PreLabStepCardContent(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(26.dp)
                         .background(
                             if (element.isChecked) PreLabColors.Emerald else PreLabColors.Purple,
                             CircleShape
-                        )
-                        .clickable(enabled = isBenchMode) { onToggleCheck() },
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     if (element.isChecked) {
@@ -487,52 +416,58 @@ private fun PreLabStepCardContent(
                             imageVector = Icons.Filled.Check,
                             contentDescription = "Completed",
                             tint = PreLabColors.PaperWhite,
-                            modifier = Modifier.size(12.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     } else {
                         Text(
                             text = element.stepNumber.toString(),
                             color = PreLabColors.PaperWhite,
-                            fontSize = 9.sp,
+                            fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                 }
-                Spacer(modifier = Modifier.width(6.dp))
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = element.title,
-                    fontSize = 10.5.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = PreLabColors.SlateDark,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    style = LocalTextStyle.current.copy(
+                        fontSize = 14.sp,
+                        lineHeight = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = PreLabColors.SlateDark,
+                        textDirection = TextDirection.Content
+                    ),
                     modifier = Modifier.weight(1f)
                 )
                 element.durationHint?.takeIf { it.isNotBlank() }?.let { hint ->
-                    Spacer(modifier = Modifier.width(4.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Surface(
                         color = PreLabColors.SurfaceSubtle,
-                        shape = RoundedCornerShape(6.dp)
+                        shape = RoundedCornerShape(6.dp),
+                        border = BorderStroke(0.75.dp, PreLabColors.BorderSubtle)
                     ) {
                         Text(
                             text = hint,
-                            fontSize = 8.sp,
+                            fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = PreLabColors.SlateMuted,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                             maxLines = 1
                         )
                     }
                 }
             }
             if (element.details.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
+                Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = element.details,
-                    fontSize = 8.5.sp,
-                    lineHeight = 11.sp,
-                    color = PreLabColors.SlateBody,
-                    overflow = TextOverflow.Ellipsis
+                    style = LocalTextStyle.current.copy(
+                        fontSize = 12.5.sp,
+                        lineHeight = 17.5.sp,
+                        color = PreLabColors.SlateBody,
+                        textDirection = TextDirection.Content
+                    ),
+                    modifier = Modifier.fillMaxWidth()
                 )
             }
         }
@@ -555,7 +490,7 @@ private fun PreLabImageContent(element: PreLabElement.ImageElement) {
 
     Surface(
         modifier = Modifier.fillMaxSize(),
-        shape = RoundedCornerShape(8.dp),
+        shape = RoundedCornerShape(10.dp),
         color = PreLabColors.SurfaceSubtle,
         border = BorderStroke(1.dp, PreLabColors.BorderSubtle)
     ) {
@@ -564,7 +499,7 @@ private fun PreLabImageContent(element: PreLabElement.ImageElement) {
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(3.dp),
+                    .padding(6.dp),
                 contentAlignment = Alignment.Center
             ) {
                 if (bitmap != null) {
@@ -582,11 +517,12 @@ private fun PreLabImageContent(element: PreLabElement.ImageElement) {
                             imageVector = Icons.Outlined.BrokenImage,
                             contentDescription = "Missing image",
                             tint = PreLabColors.SlateMuted,
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(24.dp)
                         )
+                        Spacer(modifier = Modifier.height(4.dp))
                         Text(
                             text = element.sourceType.name,
-                            fontSize = 8.sp,
+                            fontSize = 11.sp,
                             color = PreLabColors.SlateMuted
                         )
                     }
@@ -595,14 +531,15 @@ private fun PreLabImageContent(element: PreLabElement.ImageElement) {
             element.caption?.takeIf { it.isNotBlank() }?.let { caption ->
                 Text(
                     text = caption,
-                    fontSize = 8.sp,
-                    color = PreLabColors.SlateMuted,
-                    textAlign = TextAlign.Center,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                    style = LocalTextStyle.current.copy(
+                        fontSize = 11.sp,
+                        color = PreLabColors.SlateMuted,
+                        textAlign = TextAlign.Center,
+                        textDirection = TextDirection.Content
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
                 )
             }
         }
@@ -613,7 +550,7 @@ private fun PreLabImageContent(element: PreLabElement.ImageElement) {
 private fun PreLabReagentTableContent(element: PreLabElement.ReagentTableElement) {
     Surface(
         modifier = Modifier.fillMaxSize(),
-        shape = RoundedCornerShape(6.dp),
+        shape = RoundedCornerShape(8.dp),
         color = PreLabColors.PaperWhite,
         border = BorderStroke(1.dp, PreLabColors.SlateMuted)
     ) {
@@ -622,7 +559,7 @@ private fun PreLabReagentTableContent(element: PreLabElement.ReagentTableElement
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(PreLabColors.SlateDark)
-                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
             ) {
                 TableCell("Reagent", 0.42f, PreLabColors.PaperWhite, true)
                 TableCell("MW", 0.20f, PreLabColors.PaperWhite, true)
@@ -634,7 +571,7 @@ private fun PreLabReagentTableContent(element: PreLabElement.ReagentTableElement
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(if (idx % 2 == 0) PreLabColors.PaperWhite else PreLabColors.SurfaceSubtle)
-                        .padding(horizontal = 6.dp, vertical = 3.dp)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
                     TableCell(row.name, 0.42f, PreLabColors.SlateDark, false)
                     TableCell(row.mw, 0.20f, PreLabColors.SlateBody, false)
@@ -655,45 +592,283 @@ private fun androidx.compose.foundation.layout.RowScope.TableCell(
 ) {
     Text(
         text = text,
-        fontSize = if (bold) 8.sp else 7.8.sp,
-        fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
-        color = color,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
+        style = LocalTextStyle.current.copy(
+            fontSize = if (bold) 11.5.sp else 11.sp,
+            fontWeight = if (bold) FontWeight.Bold else FontWeight.Normal,
+            color = color,
+            textDirection = TextDirection.Content
+        ),
         modifier = Modifier.weight(weight)
     )
 }
 
+/**
+ * Unclipped Safety Precaution Card:
+ * colored top header strip with warning icon + full hazard title,
+ * white body underneath showing full unclipped editable precaution note.
+ */
 @Composable
-private fun PreLabSafetyBadgeContent(element: PreLabElement.SafetyBadgeElement) {
+private fun PreLabSafetyCardContent(element: PreLabElement.SafetyBadgeElement) {
+    val headerColor = Color(element.badgeType.colorHex)
+    val headerTextColor = Color(element.badgeType.textColorHex)
+    val noteText = element.resolvedNote
+
     Surface(
-        modifier = Modifier.fillMaxSize(),
-        shape = RoundedCornerShape(999.dp),
-        color = Color(element.badgeType.colorHex),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = if (noteText.isNotBlank()) element.height.coerceAtLeast(88f).dp else 44.dp)
+            .wrapContentHeight(),
+        shape = RoundedCornerShape(10.dp),
+        color = PreLabColors.PaperWhite,
+        border = BorderStroke(1.5.dp, headerColor.copy(alpha = 0.85f)),
         shadowElevation = 2.dp
     ) {
-        Row(
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(headerColor)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.WarningAmber,
+                    contentDescription = null,
+                    tint = headerTextColor,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = element.badgeType.displayLabel,
+                    fontSize = 12.5.sp,
+                    lineHeight = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = headerTextColor,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (noteText.isNotBlank()) {
+                Text(
+                    text = noteText,
+                    style = LocalTextStyle.current.copy(
+                        fontSize = 12.sp,
+                        lineHeight = 16.5.sp,
+                        color = PreLabColors.SlateBody,
+                        textDirection = TextDirection.Content
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 9.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Constant-size screen-space selection chrome, resize/endpoint/curve handles,
+ * and accessible 48.dp Edit / Delete buttons rendered above the unified gesture layer.
+ */
+@Composable
+fun PreLabSelectionOverlay(
+    selectedElement: PreLabElement?,
+    measuredWorldHeight: Float?,
+    effectiveScale: Float,
+    canvasPanX: Float,
+    canvasPanY: Float,
+    onEdit: (PreLabElement) -> Unit,
+    onDelete: (String) -> Unit
+) {
+    if (selectedElement == null) return
+    val density = LocalDensity.current
+
+    fun toScreenX(wx: Float): Float = canvasPanX + wx * effectiveScale
+    fun toScreenY(wy: Float): Float = canvasPanY + wy * effectiveScale
+
+    if (selectedElement is PreLabElement.ArrowConnectorElement) {
+        val sx = toScreenX(selectedElement.startX)
+        val sy = toScreenY(selectedElement.startY)
+        val ex = toScreenX(selectedElement.endX)
+        val ey = toScreenY(selectedElement.endY)
+        val handleHalfPx = with(density) { 12.dp.toPx() }
+        val actionBtnHalfPx = with(density) { 24.dp.toPx() }
+        val offsetPx = with(density) { 30.dp.toPx() }
+        val gapPx = with(density) { 38.dp.toPx() }
+
+        // Start handle (hollow ring)
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
+                .offset { IntOffset((sx - handleHalfPx).roundToInt(), (sy - handleHalfPx).roundToInt()) }
+                .size(24.dp)
+                .background(PreLabColors.PaperWhite, CircleShape)
+                .border(2.5.dp, PreLabColors.Purple, CircleShape)
+        )
+
+        // End handle (filled dot)
+        Box(
+            modifier = Modifier
+                .offset { IntOffset((ex - handleHalfPx).roundToInt(), (ey - handleHalfPx).roundToInt()) }
+                .size(24.dp)
+                .background(PreLabColors.Purple, CircleShape)
+                .border(2.5.dp, PreLabColors.PaperWhite, CircleShape)
+        )
+
+        // Optional Curve handle (only for CURVED arrows)
+        if (selectedElement.arrowStyle == ArrowStyle.CURVED) {
+            val (cx, cy) = selectedElement.resolvedControlPoint()
+            val ctrlScreenX = toScreenX(cx)
+            val ctrlScreenY = toScreenY(cy)
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (ctrlScreenX - handleHalfPx).roundToInt(),
+                            (ctrlScreenY - handleHalfPx).roundToInt()
+                        )
+                    }
+                    .size(24.dp)
+                    .background(PreLabColors.PurpleSoft, CircleShape)
+                    .border(2.dp, PreLabColors.PurpleAccent, CircleShape)
+            )
+        }
+
+        // Offset Edit / Delete buttons on the opposite side of the micro-label
+        val (mx, my) = selectedElement.shaftMidpoint()
+        val (nx, ny) = selectedElement.labelNormal()
+        val btnCenterX = toScreenX(mx) - nx * offsetPx
+        val btnCenterY = toScreenY(my) - ny * offsetPx
+
+        ScreenSpaceMiniAction(
+            icon = Icons.Outlined.Edit,
+            contentDesc = "Edit arrow",
+            tint = PreLabColors.Purple,
+            modifier = Modifier.offset {
+                IntOffset(
+                    (btnCenterX - gapPx / 2f - actionBtnHalfPx).roundToInt(),
+                    (btnCenterY - actionBtnHalfPx).roundToInt()
+                )
+            },
+            onClick = { onEdit(selectedElement) }
+        )
+        ScreenSpaceMiniAction(
+            icon = Icons.Outlined.Close,
+            contentDesc = "Delete arrow",
+            tint = PreLabColors.Danger,
+            modifier = Modifier.offset {
+                IntOffset(
+                    (btnCenterX + gapPx / 2f - actionBtnHalfPx).roundToInt(),
+                    (btnCenterY - actionBtnHalfPx).roundToInt()
+                )
+            },
+            onClick = { onDelete(selectedElement.id) }
+        )
+    } else {
+        val left = toScreenX(selectedElement.x)
+        val top = toScreenY(selectedElement.y)
+        val widthPx = selectedElement.width * effectiveScale
+        val effectiveHeight = maxOf(selectedElement.height, measuredWorldHeight ?: selectedElement.height)
+        val heightPx = effectiveHeight * effectiveScale
+        val padPx = with(density) { 4.dp.toPx() }
+        val actionBtnHalfPx = with(density) { 24.dp.toPx() }
+        val resizeHalfPx = with(density) { 14.dp.toPx() }
+
+        // Purple bounding box
+        Box(
+            modifier = Modifier
+                .offset { IntOffset((left - padPx).roundToInt(), (top - padPx).roundToInt()) }
+                .size(
+                    width = with(density) { ((widthPx + padPx * 2f).coerceAtLeast(1f)).toDp() },
+                    height = with(density) { ((heightPx + padPx * 2f).coerceAtLeast(1f)).toDp() }
+                )
+                .border(2.dp, PreLabColors.Purple, RoundedCornerShape(10.dp))
+        )
+
+        // Top-left Edit button (48.dp touch target wrapping 30.dp circle)
+        ScreenSpaceMiniAction(
+            icon = Icons.Outlined.Edit,
+            contentDesc = "Edit element",
+            tint = PreLabColors.Purple,
+            modifier = Modifier.offset {
+                IntOffset(
+                    (left - padPx - actionBtnHalfPx).roundToInt(),
+                    (top - padPx - actionBtnHalfPx).roundToInt()
+                )
+            },
+            onClick = { onEdit(selectedElement) }
+        )
+
+        // Top-right Delete button (48.dp touch target wrapping 30.dp circle)
+        ScreenSpaceMiniAction(
+            icon = Icons.Outlined.Close,
+            contentDesc = "Delete element",
+            tint = PreLabColors.Danger,
+            modifier = Modifier.offset {
+                IntOffset(
+                    (left + widthPx + padPx - actionBtnHalfPx).roundToInt(),
+                    (top - padPx - actionBtnHalfPx).roundToInt()
+                )
+            },
+            onClick = { onDelete(selectedElement.id) }
+        )
+
+        // Bottom-right Resize handle visual (drag handled by unmoving viewport gesture layer)
+        Box(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        (left + widthPx + padPx - resizeHalfPx).roundToInt(),
+                        (top + heightPx + padPx - resizeHalfPx).roundToInt()
+                    )
+                }
+                .size(28.dp)
+                .background(PreLabColors.Purple, CircleShape)
+                .border(2.dp, PreLabColors.PaperWhite, CircleShape),
+            contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = Icons.Outlined.WarningAmber,
-                contentDescription = null,
-                tint = Color(element.badgeType.textColorHex),
-                modifier = Modifier.size(12.dp)
+                imageVector = Icons.Outlined.OpenInFull,
+                contentDescription = "Resize handle",
+                tint = PreLabColors.PaperWhite,
+                modifier = Modifier.size(14.dp)
             )
-            Spacer(modifier = Modifier.width(3.dp))
-            Text(
-                text = element.badgeType.displayLabel,
-                fontSize = 8.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color(element.badgeType.textColorHex),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        }
+    }
+}
+
+@Composable
+private fun ScreenSpaceMiniAction(
+    icon: ImageVector,
+    contentDesc: String,
+    tint: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .semantics { contentDescription = contentDesc }
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            modifier = Modifier.size(30.dp),
+            shape = CircleShape,
+            color = PreLabColors.PaperWhite,
+            border = BorderStroke(1.5.dp, tint.copy(alpha = 0.85f)),
+            shadowElevation = 4.dp
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = tint,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
         }
     }
 }

@@ -67,6 +67,24 @@ object CoursePackImporter {
         9 to ("Exporting High-Quality Output" to "گرفتن خروجی")
     )
 
+    /** Curated English titles for `mahlul_sazi` (`solution_prep`) lessons 01..09. */
+    val MAHLUL_SAZI_LESSON_TITLES: Map<Int, String> = mapOf(
+        1 to "Preparing Solutions",
+        2 to "Solubility",
+        3 to "Molarity vs. Molality",
+        4 to "Percent Concentration",
+        5 to "Normality",
+        6 to "Dilution Factor Method",
+        7 to "Mixing Parts or Volumes",
+        8 to "Serial Dilution & Calculations",
+        9 to "Solution Stoichiometry"
+    )
+
+    private val RAW_MAHLUL_FALLBACK_REGEX = Regex(
+        """^mahlul[\s._-]+lesson[\s._-]*\d{1,3}$""",
+        RegexOption.IGNORE_CASE
+    )
+
     private fun coursesRootDir(context: Context): File =
         File(context.applicationContext.filesDir, "education/courses")
 
@@ -303,7 +321,8 @@ object CoursePackImporter {
             )
 
             val curatedTitlePair = resolveCuratedTitle(courseId, encFile.nameWithoutExtension, order)
-            val englishTitle = manifestItem?.title?.takeIf { it.isNotBlank() }
+            val englishTitle = manifestItem?.title
+                ?.takeIf { it.isNotBlank() && !(curatedTitlePair != null && isRawMahlulFallbackTitle(it)) }
                 ?: curatedTitlePair?.first
                 ?: humanizeFallbackTitle(encFile.nameWithoutExtension, order)
             val persianTitle = manifestItem?.persianTitle?.takeIf { it.isNotBlank() }
@@ -366,11 +385,24 @@ object CoursePackImporter {
         return null
     }
 
-    private fun resolveCuratedTitle(courseId: String, stem: String, order: Int): Pair<String, String>? {
+    internal fun resolveCuratedTitle(courseId: String, stem: String, order: Int): Pair<String, String?>? {
+        val lowerStem = stem.lowercase(Locale.ROOT)
         val isExcel = courseId.equals("excel_fundamentals", ignoreCase = true) ||
-            stem.lowercase(Locale.ROOT).startsWith("excel")
-        return if (isExcel) EXCEL_LESSON_TITLES[order] else null
+            lowerStem.startsWith("excel")
+        if (isExcel) {
+            return EXCEL_LESSON_TITLES[order]
+        }
+        val isMahlulSazi = courseId.equals("mahlul_sazi", ignoreCase = true) ||
+            courseId.equals("solution_prep", ignoreCase = true) ||
+            lowerStem.startsWith("mahlul")
+        if (isMahlulSazi) {
+            return MAHLUL_SAZI_LESSON_TITLES[order]?.let { it to null }
+        }
+        return null
     }
+
+    internal fun isRawMahlulFallbackTitle(title: String): Boolean =
+        RAW_MAHLUL_FALLBACK_REGEX.matches(title.trim())
 
     internal fun extractLessonNumber(stem: String): Int? {
         val cleaned = stem.trim()

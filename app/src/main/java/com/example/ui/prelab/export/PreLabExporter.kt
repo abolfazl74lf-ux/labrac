@@ -16,63 +16,69 @@ import android.graphics.pdf.PdfDocument
 import android.net.Uri
 import android.text.Layout
 import android.text.StaticLayout
+import android.text.TextDirectionHeuristics
 import android.text.TextPaint
 import androidx.core.content.FileProvider
 import com.example.ui.prelab.bridge.PreLabAssetBridge
 import com.example.ui.prelab.data.ArrowStyle
 import com.example.ui.prelab.data.PreLabCanvasDefaults
 import com.example.ui.prelab.data.PreLabElement
+import com.example.ui.prelab.data.PreLabRect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.atan2
 import kotlin.math.cos
+import kotlin.math.max
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 /**
- * High-resolution off-screen Canvas renderer and PNG / A4 PDF exporter for Pre-Lab sheets.
- * Uses `${context.packageName}.fileprovider` for Share intents and SAF URIs for Save As flows.
+ * High-resolution smart-bbox off-screen Canvas renderer and PNG / A4 PDF exporter for Pre-Lab sheets.
+ * Automatically frames all placed elements (+48 world units margin) regardless of canvas expansion,
+ * renders full unclipped Persian/English text with proper bidi direction, offset arrow micro-labels,
+ * and redesigned Safety Precaution Cards.
  */
 object PreLabExporter {
 
     private const val EXPORTS_CACHE_DIR = "exports"
-    const val DEFAULT_EXPORT_WIDTH_PX = 1654 // A4 @ 200 DPI (memory-safe, crisp print quality)
-    const val DEFAULT_EXPORT_HEIGHT_PX = 2339
+    private const val MAX_EXPORT_DIM_PX = 2400
+    private const val EXPORT_MARGIN = 48f
+    private const val FOOTER_SPACE = 36f
     const val A4_PDF_WIDTH_PT = 595
     const val A4_PDF_HEIGHT_PT = 842
 
     /**
-     * Renders [elements] onto a white A4 portrait [Bitmap] using logical coordinates
-     * from [PreLabCanvasDefaults.CANVAS_WIDTH] x [PreLabCanvasDefaults.CANVAS_HEIGHT].
+     * Renders [elements] tightly framed around their actual content bounding box (+ margin).
      */
     fun renderToBitmap(
         context: Context,
         sheetTitle: String,
         elements: List<PreLabElement>,
-        showGrid: Boolean = false,
-        targetWidthPx: Int = DEFAULT_EXPORT_WIDTH_PX,
-        targetHeightPx: Int = DEFAULT_EXPORT_HEIGHT_PX
+        showGrid: Boolean = false
     ): Bitmap {
-        val safeW = targetWidthPx.coerceIn(400, 3000)
-        val safeH = targetHeightPx.coerceIn(560, 4200)
-        val bitmap = Bitmap.createBitmap(safeW, safeH, Bitmap.Config.ARGB_8888)
+        val rawBounds = computeExpandedExportBounds(elements)
+        val totalWorldW = rawBounds.width.coerceAtLeast(360f)
+        val totalWorldH = (rawBounds.height + FOOTER_SPACE).coerceAtLeast(360f)
+
+        val scale = minOf(
+            MAX_EXPORT_DIM_PX.toFloat() / totalWorldW,
+            MAX_EXPORT_DIM_PX.toFloat() / totalWorldH,
+            2.4f
+        ).coerceAtLeast(0.5f)
+
+        val bitmapW = (totalWorldW * scale).toInt().coerceIn(480, MAX_EXPORT_DIM_PX)
+        val bitmapH = (totalWorldH * scale).toInt().coerceIn(480, MAX_EXPORT_DIM_PX)
+        val bitmap = Bitmap.createBitmap(bitmapW, bitmapH, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
         canvas.drawColor(Color.WHITE)
 
-        val scaleX = safeW / PreLabCanvasDefaults.CANVAS_WIDTH
-        val scaleY = safeH / PreLabCanvasDefaults.CANVAS_HEIGHT
-        val scale = minOf(scaleX, scaleY)
-        val offsetX = (safeW - PreLabCanvasDefaults.CANVAS_WIDTH * scale) / 2f
-        val offsetY = (safeH - PreLabCanvasDefaults.CANVAS_HEIGHT * scale) / 2f
-
         canvas.save()
-        canvas.translate(offsetX, offsetY)
         canvas.scale(scale, scale)
+        canvas.translate(-rawBounds.left, -rawBounds.top)
 
         if (showGrid) {
-            drawGrid(canvas)
+            drawGrid(canvas, rawBounds.left, rawBounds.top, rawBounds.right, rawBounds.bottom + FOOTER_SPACE)
         }
 
         val sorted = elements.sortedBy { it.zIndex }
@@ -91,19 +97,37 @@ object PreLabExporter {
                 is PreLabElement.ArrowConnectorElement -> drawArrowConnector(canvas, element)
                 is PreLabElement.ImageElement -> drawImageElement(context, canvas, element)
                 is PreLabElement.ReagentTableElement -> drawReagentTable(canvas, element)
-                is PreLabElement.SafetyBadgeElement -> drawSafetyBadge(canvas, element)
+                is PreLabElement.SafetyBadgeElement -> drawSafetyCard(canvas, element)
             }
             canvas.restore()
         }
 
-        drawFooter(canvas, sheetTitle)
+        drawFooter(canvas, sheetTitle, rawBounds.left + 16f, rawBounds.bottom + FOOTER_SPACE - 10f)
         canvas.restore()
         return bitmap
     }
 
-    /**
-     * Writes the rendered PNG directly to a Storage Access Framework [Uri].
-     */
+    private fun computeExpandedExportBounds(elements: List<PreLabElement>): PreLabRect {
+        val base = PreLabCanvasDefaults.computeContentBounds(elements, margin = EXPORT_MARGIN)
+        if (elements.isEmpty()) return base
+        var bottom = base.bottom
+        for (el in elements) {
+            when (el) {
+                is PreLabElement.TextBoxElement -> {
+                    val estH = measureTextBoxLayout(el).height + 28f
+                    bottom = max(bottom, el.y + max(el.height, estH) + EXPORT_MARGIN)
+                }
+                is PreLabElement.SafetyBadgeElement -> {
+                    val note = el.resolvedNote
+                    val extraH = if (note.isBlank()) 44f else (measureSafetyNoteLayout(el, note).height + 64f)
+                    bottom = max(bottom, el.y + max(el.height, extraH) + EXPORT_MARGIN)
+                }
+                else -> Unit
+            }
+        }
+        return base.copy(bottom = bottom)
+    }
+
     suspend fun exportPngToUri(
         context: Context,
         uri: Uri,
@@ -128,9 +152,6 @@ object PreLabExporter {
         }
     }
 
-    /**
-     * Writes a single-page A4 PDF directly to a Storage Access Framework [Uri].
-     */
     suspend fun exportPdfToUri(
         context: Context,
         uri: Uri,
@@ -140,18 +161,8 @@ object PreLabExporter {
     ): Result<Unit> = withContext(Dispatchers.IO) {
         runCatching {
             val bitmap = renderToBitmap(context, sheetTitle, elements, showGrid)
-            val pdf = PdfDocument()
+            val pdf = createFittedA4Pdf(bitmap)
             try {
-                val pageInfo = PdfDocument.PageInfo.Builder(
-                    A4_PDF_WIDTH_PT,
-                    A4_PDF_HEIGHT_PT,
-                    1
-                ).create()
-                val page = pdf.startPage(pageInfo)
-                val destRect = Rect(0, 0, A4_PDF_WIDTH_PT, A4_PDF_HEIGHT_PT)
-                page.canvas.drawBitmap(bitmap, null, destRect, Paint(Paint.FILTER_BITMAP_FLAG))
-                pdf.finishPage(page)
-
                 val out = context.contentResolver.openOutputStream(uri)
                     ?: throw IllegalStateException("Unable to open PDF destination.")
                 out.use { stream ->
@@ -165,9 +176,6 @@ object PreLabExporter {
         }
     }
 
-    /**
-     * Exports a PNG to `cacheDir/exports/` and returns a ready-to-launch Share [Intent].
-     */
     suspend fun createSharePngIntent(
         context: Context,
         sheetTitle: String,
@@ -191,9 +199,6 @@ object PreLabExporter {
         }
     }
 
-    /**
-     * Exports an A4 PDF to `cacheDir/exports/` and returns a ready-to-launch Share [Intent].
-     */
     suspend fun createSharePdfIntent(
         context: Context,
         sheetTitle: String,
@@ -203,21 +208,8 @@ object PreLabExporter {
         runCatching {
             val file = File(exportsCacheDir(context), "${safeFileName(sheetTitle)}.pdf")
             val bitmap = renderToBitmap(context, sheetTitle, elements, showGrid)
-            val pdf = PdfDocument()
+            val pdf = createFittedA4Pdf(bitmap)
             try {
-                val pageInfo = PdfDocument.PageInfo.Builder(
-                    A4_PDF_WIDTH_PT,
-                    A4_PDF_HEIGHT_PT,
-                    1
-                ).create()
-                val page = pdf.startPage(pageInfo)
-                page.canvas.drawBitmap(
-                    bitmap,
-                    null,
-                    Rect(0, 0, A4_PDF_WIDTH_PT, A4_PDF_HEIGHT_PT),
-                    Paint(Paint.FILTER_BITMAP_FLAG)
-                )
-                pdf.finishPage(page)
                 FileOutputStream(file).use { out ->
                     pdf.writeTo(out)
                     out.flush()
@@ -228,6 +220,28 @@ object PreLabExporter {
             }
             buildShareIntent(context, file, "application/pdf", sheetTitle)
         }
+    }
+
+    /** Auto-picks A4 portrait vs landscape and preserves exact bitmap aspect ratio. */
+    private fun createFittedA4Pdf(bitmap: Bitmap): PdfDocument {
+        val isLandscape = bitmap.width > bitmap.height
+        val pageW = if (isLandscape) A4_PDF_HEIGHT_PT else A4_PDF_WIDTH_PT
+        val pageH = if (isLandscape) A4_PDF_WIDTH_PT else A4_PDF_HEIGHT_PT
+        val pdf = PdfDocument()
+        val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, 1).create()
+        val page = pdf.startPage(pageInfo)
+        page.canvas.drawColor(Color.WHITE)
+
+        val pad = 18f
+        val fit = computeAspectFitRect(
+            srcW = bitmap.width,
+            srcH = bitmap.height,
+            target = RectF(pad, pad, pageW - pad, pageH - pad),
+            padding = 0f
+        )
+        page.canvas.drawBitmap(bitmap, null, fit, Paint(Paint.FILTER_BITMAP_FLAG))
+        pdf.finishPage(page)
+        return pdf
     }
 
     fun suggestedFileName(sheetTitle: String, extension: String): String =
@@ -263,30 +277,53 @@ object PreLabExporter {
             .ifBlank { "prelab_sheet" }
     }
 
-    private fun drawGrid(canvas: Canvas) {
+    private fun drawGrid(canvas: Canvas, left: Float, top: Float, right: Float, bottom: Float) {
         val paint = Paint().apply {
             color = 0xFFE2E8F0.toInt()
             strokeWidth = 1f
             style = Paint.Style.STROKE
         }
         val step = PreLabCanvasDefaults.GRID_SIZE
-        var x = step
-        while (x < PreLabCanvasDefaults.CANVAS_WIDTH) {
-            canvas.drawLine(x, 0f, x, PreLabCanvasDefaults.CANVAS_HEIGHT, paint)
+        var x = kotlin.math.floor(left / step) * step
+        while (x <= right) {
+            canvas.drawLine(x, top, x, bottom, paint)
             x += step
         }
-        var y = step
-        while (y < PreLabCanvasDefaults.CANVAS_HEIGHT) {
-            canvas.drawLine(0f, y, PreLabCanvasDefaults.CANVAS_WIDTH, y, paint)
+        var y = kotlin.math.floor(top / step) * step
+        while (y <= bottom) {
+            canvas.drawLine(left, y, right, y, paint)
             y += step
         }
     }
 
-    private fun drawTextBox(canvas: Canvas, element: PreLabElement.TextBoxElement) {
-        val rect = RectF(element.x, element.y, element.x + element.width, element.y + element.height)
+    private fun measureTextBoxLayout(element: PreLabElement.TextBoxElement): StaticLayout {
         val bgColor = element.backgroundColor.toInt()
+        val luminance = (Color.red(bgColor) * 0.299 + Color.green(bgColor) * 0.587 + Color.blue(bgColor) * 0.114)
+        val textColor = if (Color.alpha(bgColor) > 128 && luminance < 110) Color.WHITE else 0xFF0F172A.toInt()
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = textColor
+            textSize = (element.fontSizeSp * 1.25f).coerceIn(14f, 38f)
+            typeface = if (element.isBold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        val innerWidth = (element.width - 28f).toInt().coerceAtLeast(32)
+        return StaticLayout.Builder.obtain(
+            element.text,
+            0,
+            element.text.length,
+            textPaint,
+            innerWidth
+        )
+            .setAlignment(Layout.Alignment.ALIGN_NORMAL)
+            .setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR)
+            .build()
+    }
+
+    private fun drawTextBox(canvas: Canvas, element: PreLabElement.TextBoxElement) {
+        val layout = measureTextBoxLayout(element)
+        val actualHeight = max(element.height, layout.height + 28f)
+        val rect = RectF(element.x, element.y, element.x + element.width, element.y + actualHeight)
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = bgColor
+            color = element.backgroundColor.toInt()
             style = Paint.Style.FILL
         }
         val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -297,25 +334,8 @@ object PreLabExporter {
         canvas.drawRoundRect(rect, 12f, 12f, fillPaint)
         canvas.drawRoundRect(rect, 12f, 12f, borderPaint)
 
-        val luminance = (Color.red(bgColor) * 0.299 + Color.green(bgColor) * 0.587 + Color.blue(bgColor) * 0.114)
-        val textColor = if (Color.alpha(bgColor) > 128 && luminance < 110) Color.WHITE else 0xFF0F172A.toInt()
-        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = textColor
-            textSize = if (element.isBold && element.width >= 600f) 28f else 20f
-            typeface = if (element.isBold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
-        }
-        val innerWidth = (element.width - 28f).toInt().coerceAtLeast(24)
-        val layout = StaticLayout.Builder.obtain(
-            element.text,
-            0,
-            element.text.length,
-            textPaint,
-            innerWidth
-        ).setAlignment(Layout.Alignment.ALIGN_NORMAL).build()
-
         canvas.save()
         canvas.translate(element.x + 14f, element.y + 14f)
-        canvas.clipRect(0f, 0f, innerWidth.toFloat(), (element.height - 20f).coerceAtLeast(16f))
         layout.draw(canvas)
         canvas.restore()
     }
@@ -334,7 +354,6 @@ object PreLabExporter {
         canvas.drawRoundRect(rect, 16f, 16f, bgPaint)
         canvas.drawRoundRect(rect, 16f, 16f, borderPaint)
 
-        // Step badge circle
         val cx = element.x + 28f
         val cy = element.y + 28f
         val badgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -347,23 +366,26 @@ object PreLabExporter {
             typeface = Typeface.DEFAULT_BOLD
             textAlign = Paint.Align.CENTER
         }
-        val badgeLabel = if (element.isChecked) "✓" else element.stepNumber.toString()
-        canvas.drawText(badgeLabel, cx, cy + 5.5f, badgeTextPaint)
+        canvas.drawText(if (element.isChecked) "✓" else element.stepNumber.toString(), cx, cy + 5.5f, badgeTextPaint)
 
-        // Title
         val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF0F172A.toInt()
             textSize = 19f
             typeface = Typeface.DEFAULT_BOLD
         }
-        canvas.drawText(
-            element.title.take(40),
-            element.x + 54f,
-            element.y + 34f,
-            titlePaint
-        )
+        val titleWidth = (element.width - 130f).toInt().coerceAtLeast(48)
+        val titleLayout = StaticLayout.Builder.obtain(
+            element.title,
+            0,
+            element.title.length,
+            titlePaint,
+            titleWidth
+        ).setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR).build()
+        canvas.save()
+        canvas.translate(element.x + 54f, element.y + 15f)
+        titleLayout.draw(canvas)
+        canvas.restore()
 
-        // Duration pill
         val hint = element.durationHint?.trim()
         if (!hint.isNullOrEmpty()) {
             val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF1F5F9.toInt() }
@@ -383,7 +405,6 @@ object PreLabExporter {
             canvas.drawText(hint, pillRect.left + 9f, pillRect.bottom - 7f, hintPaint)
         }
 
-        // Details
         if (element.details.isNotBlank()) {
             val detailPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFF334155.toInt()
@@ -396,10 +417,9 @@ object PreLabExporter {
                 element.details.length,
                 detailPaint,
                 innerW
-            ).build()
+            ).setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR).build()
             canvas.save()
             canvas.translate(element.x + 16f, element.y + 52f)
-            canvas.clipRect(0f, 0f, innerW.toFloat(), (element.height - 62f).coerceAtLeast(16f))
             layout.draw(canvas)
             canvas.restore()
         }
@@ -419,36 +439,20 @@ object PreLabExporter {
         }
 
         val endAngle: Double
-        val labelX: Float
-        val labelY: Float
-
         if (element.arrowStyle == ArrowStyle.CURVED) {
-            val mx = (sx + ex) / 2f
-            val my = (sy + ey) / 2f
-            val dx = ex - sx
-            val dy = ey - sy
-            val len = sqrt(dx * dx + dy * dy).coerceAtLeast(1f)
-            val nx = -dy / len
-            val ny = dx / len
-            val ctrlX = mx + nx * 42f
-            val ctrlY = my + ny * 42f
+            val (ctrlX, ctrlY) = element.resolvedControlPoint()
             val path = Path().apply {
                 moveTo(sx, sy)
                 quadTo(ctrlX, ctrlY, ex, ey)
             }
             canvas.drawPath(path, strokePaint)
             endAngle = atan2((ey - ctrlY).toDouble(), (ex - ctrlX).toDouble())
-            labelX = 0.25f * sx + 0.5f * ctrlX + 0.25f * ex
-            labelY = 0.25f * sy + 0.5f * ctrlY + 0.25f * ey
         } else {
             canvas.drawLine(sx, sy, ex, ey, strokePaint)
             endAngle = atan2((ey - sy).toDouble(), (ex - sx).toDouble())
-            labelX = (sx + ex) / 2f
-            labelY = (sy + ey) / 2f
         }
 
-        // Arrowhead
-        val headLen = 14f
+        val headLen = 15f
         val headAngle = Math.PI / 6.0
         val arrowPath = Path().apply {
             moveTo(ex, ey)
@@ -468,24 +472,34 @@ object PreLabExporter {
         }
         canvas.drawPath(arrowPath, fillPaint)
 
-        // Optional pill label
+        // Subtle offset micro-label ONLY when user explicitly typed one
         if (element.label.isNotBlank()) {
+            val (midX, midY) = element.shaftMidpoint()
+            val (nx, ny) = element.labelNormal()
+            val labelX = midX + nx * 22f
+            val labelY = midY + ny * 22f
+
             val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFF0F172A.toInt()
-                textSize = 14f
+                textSize = 13f
                 typeface = Typeface.DEFAULT_BOLD
                 textAlign = Paint.Align.CENTER
             }
             val tw = textPaint.measureText(element.label)
-            val pillRect = RectF(labelX - tw / 2f - 10f, labelY - 14f, labelX + tw / 2f + 10f, labelY + 12f)
-            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+            val pillRect = RectF(
+                labelX - tw / 2f - 8f,
+                labelY - 11f,
+                labelX + tw / 2f + 8f,
+                labelY + 10f
+            )
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xE6FFFFFF.toInt() }
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFFCBD5E1.toInt()
-                strokeWidth = 1.5f
+                strokeWidth = 1f
                 style = Paint.Style.STROKE
             }
-            canvas.drawRoundRect(pillRect, 10f, 10f, bgPaint)
-            canvas.drawRoundRect(pillRect, 10f, 10f, borderPaint)
+            canvas.drawRoundRect(pillRect, 8f, 8f, bgPaint)
+            canvas.drawRoundRect(pillRect, 8f, 8f, borderPaint)
             canvas.drawText(element.label, labelX, labelY + 4f, textPaint)
         }
     }
@@ -542,7 +556,7 @@ object PreLabExporter {
                 textSize = 14f
                 textAlign = Paint.Align.CENTER
             }
-            canvas.drawText(caption.take(60), frameRect.centerX(), element.y + element.height - 6f, captionPaint)
+            canvas.drawText(caption, frameRect.centerX(), element.y + element.height - 6f, captionPaint)
         }
     }
 
@@ -570,7 +584,6 @@ object PreLabExporter {
             textSize = 14.5f
         }
 
-        // Header row
         canvas.drawRect(element.x, element.y, element.x + element.width, element.y + rowH, headerBg)
         var colX = element.x
         for (i in headers.indices) {
@@ -579,7 +592,6 @@ object PreLabExporter {
             colX += colW
         }
 
-        // Data rows
         element.rows.forEachIndexed { idx, row ->
             val top = element.y + rowH * (idx + 1)
             canvas.drawRect(
@@ -593,13 +605,12 @@ object PreLabExporter {
             var x = element.x
             for (i in values.indices) {
                 val colW = element.width * weights[i]
-                canvas.drawText(values[i].take(30), x + 10f, top + rowH * 0.65f, cellText)
+                canvas.drawText(values[i], x + 10f, top + rowH * 0.65f, cellText)
                 x += colW
             }
             canvas.drawLine(element.x, top + rowH, element.x + element.width, top + rowH, linePaint)
         }
 
-        // Column dividers + outer border
         var divX = element.x
         for (i in 0 until weights.size - 1) {
             divX += element.width * weights[i]
@@ -613,34 +624,88 @@ object PreLabExporter {
         canvas.drawRect(element.x, element.y, element.x + element.width, tableBottom, borderPaint)
     }
 
-    private fun drawSafetyBadge(canvas: Canvas, element: PreLabElement.SafetyBadgeElement) {
-        val rect = RectF(element.x, element.y, element.x + element.width, element.y + element.height)
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = element.badgeType.colorHex.toInt()
+    private fun measureSafetyNoteLayout(
+        element: PreLabElement.SafetyBadgeElement,
+        note: String
+    ): StaticLayout {
+        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF1E293B.toInt()
+            textSize = 14.5f
+        }
+        val innerW = (element.width - 24f).toInt().coerceAtLeast(48)
+        return StaticLayout.Builder.obtain(
+            note,
+            0,
+            note.length,
+            textPaint,
+            innerW
+        ).setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR).build()
+    }
+
+    private fun drawSafetyCard(canvas: Canvas, element: PreLabElement.SafetyBadgeElement) {
+        val note = element.resolvedNote
+        val headerH = 42f
+        val noteLayout = if (note.isNotBlank()) measureSafetyNoteLayout(element, note) else null
+        val cardH = if (noteLayout != null) {
+            max(element.height, headerH + noteLayout.height + 24f)
+        } else {
+            max(headerH, 46f)
+        }
+
+        val cardRect = RectF(element.x, element.y, element.x + element.width, element.y + cardH)
+        val hazardColor = element.badgeType.colorHex.toInt()
+
+        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
             style = Paint.Style.FILL
         }
-        canvas.drawRoundRect(rect, 24f, 24f, fillPaint)
-        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        canvas.drawRoundRect(cardRect, 14f, 14f, bodyPaint)
+
+        // Colored top header strip clipped cleanly to rounded top corners
+        canvas.save()
+        val clipPath = Path().apply {
+            addRoundRect(cardRect, 14f, 14f, Path.Direction.CW)
+        }
+        canvas.clipPath(clipPath)
+        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = hazardColor }
+        canvas.drawRect(element.x, element.y, element.x + element.width, element.y + headerH, headerPaint)
+        canvas.restore()
+
+        // Outer border matching hazard accent
+        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = hazardColor
+            strokeWidth = 2f
+            style = Paint.Style.STROKE
+        }
+        canvas.drawRoundRect(cardRect, 14f, 14f, borderPaint)
+
+        val headerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = element.badgeType.textColorHex.toInt()
-            textSize = 15f
+            textSize = 16f
             typeface = Typeface.DEFAULT_BOLD
-            textAlign = Paint.Align.CENTER
         }
         canvas.drawText(
             "⚠ ${element.badgeType.displayLabel}",
-            rect.centerX(),
-            rect.centerY() + 5.5f,
-            textPaint
+            element.x + 12f,
+            element.y + 27f,
+            headerTextPaint
         )
+
+        if (noteLayout != null) {
+            canvas.save()
+            canvas.translate(element.x + 12f, element.y + headerH + 10f)
+            noteLayout.draw(canvas)
+            canvas.restore()
+        }
     }
 
-    private fun drawFooter(canvas: Canvas, sheetTitle: String) {
+    private fun drawFooter(canvas: Canvas, sheetTitle: String, x: Float, y: Float) {
         val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF94A3B8.toInt()
             textSize = 13f
         }
         val label = "LabRAC Pre-Lab Sheet • ${sheetTitle.ifBlank { "Untitled" }}"
-        canvas.drawText(label, 48f, PreLabCanvasDefaults.CANVAS_HEIGHT - 24f, paint)
+        canvas.drawText(label, x, y, paint)
     }
 
     private fun decodeSampledBitmap(path: String, reqW: Int, reqH: Int): Bitmap? {

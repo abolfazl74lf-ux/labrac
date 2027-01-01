@@ -51,13 +51,16 @@ import androidx.compose.ui.unit.dp
 import com.example.ui.wellness.timetracker.analytics.DailyProductivityBucket
 import com.example.ui.wellness.timetracker.analytics.FocusEfficiencySummary
 import com.example.ui.wellness.timetracker.analytics.ForecastStatus
+import com.example.ui.wellness.timetracker.analytics.ProjectDistributionItem
 import com.example.ui.wellness.timetracker.analytics.ProjectForecast
+import com.example.ui.wellness.timetracker.analytics.TimeTrackerAnalytics
 import com.example.ui.wellness.timetracker.analytics.WastedReasonBreakdown
 import java.util.Locale
 
 private enum class ChartRange(val label: String) {
-    DAILY_7("7 Days"),
-    WEEKLY_14("14 Days")
+    DAILY_7("7d"),
+    WEEKLY_14("14d"),
+    MONTHLY_30("30d")
 }
 
 @Composable
@@ -65,15 +68,35 @@ internal fun TimeTrackerAnalyticsTab(
     uiState: TimeTrackerUiState
 ) {
     var chartRange by remember { mutableStateOf(ChartRange.DAILY_7) }
-    val buckets = if (chartRange == ChartRange.DAILY_7) {
-        uiState.dailyBuckets7Days
-    } else {
-        uiState.dailyBuckets14Days
+    val buckets = when (chartRange) {
+        ChartRange.DAILY_7 -> uiState.dailyBuckets7Days
+        ChartRange.WEEKLY_14 -> uiState.dailyBuckets14Days
+        ChartRange.MONTHLY_30 -> uiState.dailyBuckets30Days
     }
-    val efficiency = if (chartRange == ChartRange.DAILY_7) {
-        uiState.weeklyEfficiency
-    } else {
-        uiState.overallEfficiency
+    val efficiency = when (chartRange) {
+        ChartRange.DAILY_7 -> uiState.weeklyEfficiency
+        ChartRange.WEEKLY_14 -> uiState.efficiency14Days
+        ChartRange.MONTHLY_30 -> uiState.efficiency30Days
+    }
+    val projectDist = when (chartRange) {
+        ChartRange.DAILY_7 -> uiState.projectDistribution7Days
+        ChartRange.WEEKLY_14 -> uiState.projectDistribution14Days
+        ChartRange.MONTHLY_30 -> uiState.projectDistribution30Days
+    }
+    val wastedReasons = when (chartRange) {
+        ChartRange.DAILY_7 -> uiState.wastedReasonBreakdown7Days
+        ChartRange.WEEKLY_14 -> uiState.wastedReasonBreakdown14Days
+        ChartRange.MONTHLY_30 -> uiState.wastedReasonBreakdown30Days
+    }
+    val rangeTitle = when (chartRange) {
+        ChartRange.DAILY_7 -> "7-Day Focus Efficiency"
+        ChartRange.WEEKLY_14 -> "14-Day Focus Efficiency"
+        ChartRange.MONTHLY_30 -> "30-Day Focus Efficiency"
+    }
+    val rangeLabelLong = when (chartRange) {
+        ChartRange.DAILY_7 -> "7 Days"
+        ChartRange.WEEKLY_14 -> "14 Days"
+        ChartRange.MONTHLY_30 -> "30 Days"
     }
 
     LazyColumn(
@@ -87,13 +110,13 @@ internal fun TimeTrackerAnalyticsTab(
         item {
             FocusEfficiencyCard(
                 efficiency = efficiency,
-                rangeTitle = if (chartRange == ChartRange.DAILY_7) "7-Day Focus Efficiency" else "Overall Focus Efficiency",
+                rangeTitle = rangeTitle,
                 velocityHoursPerDay = uiState.overallVelocityHoursPerDay,
-                wastedReasons = uiState.wastedReasonBreakdown
+                wastedReasons = wastedReasons
             )
         }
 
-        // 2. Daily & Weekly Productive Hours Bar Chart (Native Compose Canvas)
+        // 2. Daily & Weekly Productive Hours Bar Chart (7 / 14 / 30 Days)
         item {
             ProductiveHoursBarChartCard(
                 buckets = buckets,
@@ -102,7 +125,23 @@ internal fun TimeTrackerAnalyticsTab(
             )
         }
 
-        // 3. Project Completion Forecast Cards
+        // 3. Time by Project / Category Card
+        item {
+            TimeByProjectCard(
+                items = projectDist,
+                rangeLabel = rangeLabelLong
+            )
+        }
+
+        // 4. Where Did Time Go? (Distraction Root-Cause Analysis)
+        item {
+            DistractionBreakdownCard(
+                reasons = wastedReasons,
+                rangeLabel = rangeLabelLong
+            )
+        }
+
+        // 5. Project Completion Forecast Cards
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -419,7 +458,7 @@ private fun ProductiveHoursBarChartCard(
 
                     val count = buckets.size
                     val slotWidth = size.width / count.toFloat()
-                    val barWidth = (slotWidth * 0.56f).coerceIn(8.dp.toPx(), 28.dp.toPx())
+                    val barWidth = (slotWidth * 0.56f).coerceIn(4.dp.toPx(), 28.dp.toPx())
 
                     buckets.forEachIndexed { index, bucket ->
                         val left = index * slotWidth + (slotWidth - barWidth) / 2f
@@ -458,7 +497,11 @@ private fun ProductiveHoursBarChartCard(
                 // Day labels row
                 Row(modifier = Modifier.fillMaxWidth()) {
                     buckets.forEachIndexed { index, bucket ->
-                        val showLabel = buckets.size <= 7 || index % 2 == 1 || index == buckets.lastIndex
+                        val showLabel = when {
+                            buckets.size <= 7 -> true
+                            buckets.size <= 14 -> index % 2 == 1 || index == buckets.lastIndex
+                            else -> index % 6 == 0 || index == buckets.lastIndex
+                        }
                         Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.Center) {
                             if (showLabel) {
                                 Text(
@@ -511,7 +554,7 @@ private fun ProjectForecastCard(forecast: ProjectForecast) {
         ForecastStatus.ON_TRACK -> Triple("On Track", TimeTrackerPalette.Emerald.copy(alpha = 0.14f), TimeTrackerPalette.EmeraldDeep)
         ForecastStatus.BEHIND -> Triple("Behind", TimeTrackerPalette.Rose.copy(alpha = 0.14f), TimeTrackerPalette.Rose)
         ForecastStatus.NO_DEADLINE -> Triple("No Deadline", TimeTrackerPalette.PurpleSoftBg, TimeTrackerPalette.PurplePrimary)
-        ForecastStatus.INSUFFICIENT_DATA -> Triple("Log More", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
+        ForecastStatus.INSUFFICIENT_DATA -> Triple("Collecting data", MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant)
     }
 
     Card(
@@ -587,12 +630,33 @@ private fun ProjectForecastCard(forecast: ProjectForecast) {
                 )
             }
 
-            forecast.estimatedCompletionDateMillis?.let { etaMillis ->
+            if (forecast.requiredHoursPerDay > 0.0 && !forecast.isCompleted) {
                 Text(
-                    text = "Predicted finish: ${formatShortDate(etaMillis)}",
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface
+                    text = "Target pace: ${TimeTrackerAnalytics.formatPace(forecast.requiredHoursPerDay)}/day" +
+                        (forecast.deadlineMillis?.let { " • Due ${formatShortDate(it)}" } ?: ""),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = TimeTrackerPalette.PurplePrimary
                 )
+            }
+
+            when {
+                forecast.isBeyondFiveYears -> {
+                    Text(
+                        text = "Predicted finish: > 5 years at current pace",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                forecast.estimatedCompletionDateMillis != null && forecast.status != ForecastStatus.INSUFFICIENT_DATA -> {
+                    Text(
+                        text = "Predicted finish: ${formatShortDate(forecast.estimatedCompletionDateMillis)}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             }
 
             Text(
@@ -600,6 +664,192 @@ private fun ProjectForecastCard(forecast: ProjectForecast) {
                 style = MaterialTheme.typography.labelSmall,
                 color = if (forecast.status == ForecastStatus.BEHIND) TimeTrackerPalette.Rose else MaterialTheme.colorScheme.onSurfaceVariant
             )
+        }
+    }
+}
+
+@Composable
+private fun TimeByProjectCard(
+    items: List<ProjectDistributionItem>,
+    rangeLabel: String
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("time_by_project_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Time by Project / Category",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = rangeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TimeTrackerPalette.PurplePrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (items.isEmpty()) {
+                Text(
+                    text = "No focused hours logged in the last $rangeLabel.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                items.forEach { item ->
+                    val accent = parseProjectColor(item.colorHex)
+                    val fraction = (item.sharePercent / 100f).coerceIn(0f, 1f)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(accent)
+                                )
+                                Text(
+                                    text = item.projectTitle,
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                Text(
+                                    text = "• ${item.category}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${String.format(Locale.US, "%.1f", item.productiveHours)}h (${item.sharePercent.toInt()}%)",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            color = accent,
+                            trackColor = accent.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DistractionBreakdownCard(
+    reasons: List<WastedReasonBreakdown>,
+    rangeLabel: String
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("distraction_breakdown_card"),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Where Did Time Go?",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = rangeLabel,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TimeTrackerPalette.Rose,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
+
+            if (reasons.isEmpty()) {
+                Text(
+                    text = "No distractions or idle blocks logged in the last $rangeLabel.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                reasons.forEach { reason ->
+                    val fraction = (reason.sharePercent / 100f).coerceIn(0f, 1f)
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${reason.reason} (${reason.occurrenceCount})",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "${formatCompactDuration(reason.wastedSeconds)} (${reason.sharePercent.toInt()}%)",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = TimeTrackerPalette.Rose
+                            )
+                        }
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            color = TimeTrackerPalette.Rose,
+                            trackColor = TimeTrackerPalette.Rose.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(8.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                    }
+                }
+            }
         }
     }
 }

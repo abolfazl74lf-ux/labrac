@@ -23,12 +23,12 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.HelpOutline
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.Bolt
 import androidx.compose.material.icons.outlined.ErrorOutline
 import androidx.compose.material.icons.outlined.FileDownload
-import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -66,12 +67,17 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.components.AudioGuidePlaceholderSheet
 import com.example.ui.components.ToolScienceSheet
 import com.example.ui.wellness.timetracker.data.ResearchProjectEntity
+import com.example.ui.wellness.timetracker.data.TimeSessionEntity
 import com.example.ui.wellness.timetracker.export.TimeTrackerCsvExporter
 import com.example.ui.wellness.timetracker.quickaccess.QuickLogActivity
+import com.example.ui.wellness.timetracker.service.TimeTrackerStateHolder
 import kotlinx.coroutines.launch
 
 /**
@@ -103,7 +109,26 @@ fun TimeTrackerScreen(
     var showAddSheet by remember { mutableStateOf(false) }
     var addSheetInitialMode by remember { mutableStateOf(AddSheetMode.TASK) }
     var showDistractionSheet by remember { mutableStateOf(false) }
+    var showProjectSwitcherSheet by remember { mutableStateOf(false) }
+    var showManualLogSheet by remember { mutableStateOf(false) }
+    var showDailyGoalDialog by remember { mutableStateOf(false) }
+    var showCustomPomodoroDialog by remember { mutableStateOf(false) }
+    var showCustomCountdownDialog by remember { mutableStateOf(false) }
+    var editingSession by remember { mutableStateOf<TimeSessionEntity?>(null) }
+    var editingProject by remember { mutableStateOf<ResearchProjectEntity?>(null) }
     var pendingDeleteProject by remember { mutableStateOf<ResearchProjectEntity?>(null) }
+
+    // Recompute exact wall-clock elapsed time whenever returning from background or screen unlock
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.syncTimerFromWallClock()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // Runtime notification permission on Android 13+ for foreground timer notification
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -145,6 +170,12 @@ fun TimeTrackerScreen(
         }
     }
 
+    LaunchedEffect(Unit) {
+        TimeTrackerStateHolder.events.collect { msg ->
+            snackbarHostState.showSnackbar(msg)
+        }
+    }
+
     val launchShareCsv: () -> Unit = {
         scope.launch {
             val intent = viewModel.createShareCsvIntent()
@@ -172,13 +203,13 @@ fun TimeTrackerScreen(
                             .padding(end = 4.dp)
                     ) {
                         Text(
-                            text = "Research & Study Tracker",
+                            text = "Study & Time Tracker",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Time tracking, velocity & forecasts",
+                            text = "Focus timer, projects & analytics",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -204,7 +235,7 @@ fun TimeTrackerScreen(
                             modifier = Modifier.testTag("time_tracker_audio_guide_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Outlined.HelpOutline,
+                                imageVector = Icons.AutoMirrored.Outlined.HelpOutline,
                                 contentDescription = "Audio Guide"
                             )
                         }
@@ -249,6 +280,16 @@ fun TimeTrackerScreen(
                                         showAddSheet = true
                                     }
                                 )
+                                DropdownMenuItem(
+                                    text = { Text("Log Manual Time") },
+                                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                                    enabled = uiState.projects.isNotEmpty(),
+                                    onClick = {
+                                        showMoreMenu = false
+                                        editingSession = null
+                                        showManualLogSheet = true
+                                    }
+                                )
                                 HorizontalDivider()
                                 DropdownMenuItem(
                                     text = { Text("Save Excel CSV") },
@@ -277,28 +318,30 @@ fun TimeTrackerScreen(
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = {
-                    addSheetInitialMode = if (selectedTab == TimeTrackerTab.PROJECTS) {
-                        AddSheetMode.PROJECT
-                    } else {
-                        AddSheetMode.TASK
-                    }
-                    showAddSheet = true
-                },
-                icon = { Icon(Icons.Default.Add, contentDescription = null) },
-                text = {
-                    Text(
-                        if (selectedTab == TimeTrackerTab.PROJECTS) "Add Project" else "Add Task",
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                containerColor = TimeTrackerPalette.PurpleAccent,
-                contentColor = Color.White,
-                modifier = Modifier
-                    .navigationBarsPadding()
-                    .testTag("time_tracker_add_fab")
-            )
+            if (selectedTab != TimeTrackerTab.ANALYTICS) {
+                ExtendedFloatingActionButton(
+                    onClick = {
+                        addSheetInitialMode = if (selectedTab == TimeTrackerTab.PROJECTS) {
+                            AddSheetMode.PROJECT
+                        } else {
+                            AddSheetMode.TASK
+                        }
+                        showAddSheet = true
+                    },
+                    icon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    text = {
+                        Text(
+                            if (selectedTab == TimeTrackerTab.PROJECTS) "Add Project" else "Add Task",
+                            fontWeight = FontWeight.Bold
+                        )
+                    },
+                    containerColor = TimeTrackerPalette.PurpleAccent,
+                    contentColor = Color.White,
+                    modifier = Modifier
+                        .navigationBarsPadding()
+                        .testTag("time_tracker_add_fab")
+                )
+            }
         }
     ) { padding ->
         Box(
@@ -328,7 +371,25 @@ fun TimeTrackerScreen(
                         onPause = { viewModel.pauseTimer() },
                         onResume = { viewModel.resumeTimer() },
                         onStop = { viewModel.stopTimer() },
+                        onStartPomodoroBreak = { viewModel.startPomodoroBreak() },
+                        onStartNextPomodoroFocus = { viewModel.startNextPomodoroFocus() },
+                        onSelectMode = { viewModel.selectTimerMode(it) },
+                        onSelectPomodoroPreset = { f, b -> viewModel.setPomodoroPreset(f, b) },
+                        onOpenCustomPomodoro = { showCustomPomodoroDialog = true },
+                        onSelectCountdownMinutes = { viewModel.setCountdownTargetMinutes(it) },
+                        onOpenCustomCountdown = { showCustomCountdownDialog = true },
+                        onToggleMute = { viewModel.toggleMuted() },
+                        onOpenDailyGoalDialog = { showDailyGoalDialog = true },
                         onOpenDistractionPicker = { showDistractionSheet = true },
+                        onOpenProjectSwitcher = { showProjectSwitcherSheet = true },
+                        onOpenManualLog = {
+                            editingSession = null
+                            showManualLogSheet = true
+                        },
+                        onEditSession = { session ->
+                            editingSession = session
+                            showManualLogSheet = true
+                        },
                         onTogglePinTask = { task ->
                             viewModel.setTaskPinned(task.id, !task.isPinnedForQuickAccess)
                         },
@@ -353,6 +414,15 @@ fun TimeTrackerScreen(
                         onStartProject = { project ->
                             viewModel.startTimer(project, null)
                             selectedTab = TimeTrackerTab.TIMER
+                        },
+                        onEditProject = { editingProject = it },
+                        onToggleCompleteProject = { proj ->
+                            viewModel.toggleProjectCompleted(proj)
+                            scope.launch {
+                                snackbarHostState.showSnackbar(
+                                    if (proj.isCompleted) "Project reopened" else "Project marked completed"
+                                )
+                            }
                         },
                         onDeleteProject = { pendingDeleteProject = it }
                     )
@@ -387,6 +457,90 @@ fun TimeTrackerScreen(
                 viewModel.logDistraction(reason)
                 showDistractionSheet = false
                 scope.launch { snackbarHostState.showSnackbar("Tracking wasted time: $reason") }
+            }
+        )
+    }
+
+    if (showProjectSwitcherSheet) {
+        ProjectSwitcherBottomSheet(
+            projects = uiState.projects,
+            tasks = uiState.savedTasks,
+            activeProjectId = uiState.activeTimer.projectId,
+            activeTaskId = uiState.activeTimer.taskId,
+            onDismiss = { showProjectSwitcherSheet = false },
+            onSelect = { proj, task ->
+                viewModel.startTimer(proj, task)
+                showProjectSwitcherSheet = false
+            }
+        )
+    }
+
+    editingProject?.let { proj ->
+        EditProjectBottomSheet(
+            project = proj,
+            onDismiss = { editingProject = null },
+            onSave = { updated ->
+                viewModel.updateProject(updated)
+                editingProject = null
+                scope.launch { snackbarHostState.showSnackbar("Updated \"${updated.title}\"") }
+            }
+        )
+    }
+
+    if (showManualLogSheet && uiState.projects.isNotEmpty()) {
+        ManualOrEditSessionBottomSheet(
+            projects = uiState.projects,
+            tasks = uiState.savedTasks,
+            editingSession = editingSession,
+            onDismiss = {
+                showManualLogSheet = false
+                editingSession = null
+            },
+            onSaveNew = { projectId, taskId, startMillis, endMillis, isWasted, reason, note ->
+                viewModel.addManualSession(projectId, taskId, startMillis, endMillis, isWasted, reason, note)
+                showManualLogSheet = false
+                scope.launch { snackbarHostState.showSnackbar("Manual session saved") }
+            },
+            onUpdateExisting = { original, projectId, taskId, startMillis, durSec, isWasted, reason, note ->
+                viewModel.updateSession(original, projectId, taskId, startMillis, durSec, isWasted, reason, note)
+                showManualLogSheet = false
+                editingSession = null
+                scope.launch { snackbarHostState.showSnackbar("Session updated") }
+            }
+        )
+    }
+
+    if (showDailyGoalDialog) {
+        DailyGoalDialog(
+            currentGoalMinutes = uiState.timerConfig.dailyGoalMinutes,
+            onDismiss = { showDailyGoalDialog = false },
+            onSaveGoalMinutes = { mins ->
+                viewModel.setDailyGoalMinutes(mins)
+                showDailyGoalDialog = false
+                scope.launch { snackbarHostState.showSnackbar("Daily goal set to ${mins / 60}h") }
+            }
+        )
+    }
+
+    if (showCustomPomodoroDialog) {
+        CustomPomodoroDialog(
+            initialFocusMinutes = uiState.timerConfig.pomodoroFocusMinutes,
+            initialBreakMinutes = uiState.timerConfig.pomodoroBreakMinutes,
+            onDismiss = { showCustomPomodoroDialog = false },
+            onSave = { focusMin, breakMin ->
+                viewModel.setPomodoroPreset(focusMin, breakMin)
+                showCustomPomodoroDialog = false
+            }
+        )
+    }
+
+    if (showCustomCountdownDialog) {
+        CustomCountdownDialog(
+            initialMinutes = uiState.timerConfig.countdownTargetMinutes,
+            onDismiss = { showCustomCountdownDialog = false },
+            onSave = { mins ->
+                viewModel.setCountdownTargetMinutes(mins)
+                showCustomCountdownDialog = false
             }
         )
     }

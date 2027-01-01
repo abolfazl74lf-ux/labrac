@@ -64,7 +64,7 @@ class TimeTrackerRepository(private val dao: TimeTrackerDao) {
     suspend fun getAllSessionsOnce(): List<TimeSessionEntity> = dao.getAllSessionsOnce()
 
     /**
-     * Persists a completed productive or wasted segment if its duration is at least 1 second.
+     * Persists a completed productive or wasted segment if its duration is at least [minSeconds].
      */
     suspend fun recordSegment(
         projectId: Long,
@@ -73,9 +73,12 @@ class TimeTrackerRepository(private val dao: TimeTrackerDao) {
         endTimeMillis: Long,
         durationSeconds: Long,
         isWastedTime: Boolean,
-        pauseReason: String? = null
+        pauseReason: String? = null,
+        note: String? = null,
+        timerMode: String = TimeTrackerConstants.MODE_STOPWATCH,
+        minSeconds: Long = 1L
     ): Long? {
-        if (projectId <= 0L || durationSeconds < 1L) return null
+        if (projectId <= 0L || durationSeconds < minSeconds) return null
         val safeEnd = endTimeMillis.coerceAtLeast(startTimeMillis)
         val session = TimeSessionEntity(
             projectId = projectId,
@@ -84,7 +87,9 @@ class TimeTrackerRepository(private val dao: TimeTrackerDao) {
             endTimeMillis = safeEnd,
             durationSeconds = durationSeconds,
             isWastedTime = isWastedTime,
-            pauseReason = pauseReason?.takeIf { it.isNotBlank() }
+            pauseReason = pauseReason?.takeIf { it.isNotBlank() },
+            note = note?.trim()?.takeIf { it.isNotEmpty() },
+            timerMode = timerMode.ifBlank { TimeTrackerConstants.MODE_STOPWATCH }
         )
         return dao.insertSession(session)
     }

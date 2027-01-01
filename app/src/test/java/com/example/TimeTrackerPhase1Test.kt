@@ -7,9 +7,14 @@ import com.example.ui.wellness.timetracker.data.SavedTaskEntity
 import com.example.ui.wellness.timetracker.data.TimeSessionEntity
 import com.example.ui.wellness.timetracker.data.TimeTrackerConstants
 import com.example.ui.wellness.timetracker.export.TimeTrackerCsvExporter
+import com.example.ui.wellness.timetracker.service.ActiveTimerState
 import com.example.ui.wellness.timetracker.service.TimeTrackerStateHolder
+import com.example.ui.wellness.timetracker.service.TimerMode
+import com.example.ui.wellness.timetracker.service.TimerPhase
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -70,6 +75,7 @@ class TimeTrackerPhase1Test {
         assertEquals("On Track", onTrack.statusMessage)
         assertNotNull(onTrack.estimatedCompletionDateMillis)
         assertEquals(2.0, onTrack.velocityHoursPerDay, 1e-4)
+        assertEquals(0.6, onTrack.requiredHoursPerDay, 1e-4)
 
         val behind = forecasts.first { it.projectId == 2L }
         assertEquals(ForecastStatus.BEHIND, behind.status)
@@ -77,6 +83,86 @@ class TimeTrackerPhase1Test {
         assertTrue(behind.extraMinutesPerDayNeeded > 0)
         assertTrue(behind.statusMessage.contains("Behind by"))
         assertTrue(behind.statusMessage.contains("/day"))
+    }
+
+    @Test
+    fun forecasting_guardsUnder15MinutesAndShowsRequiredPace() {
+        val now = 1_760_000_000_000L
+        val project = ResearchProjectEntity(
+            id = 10,
+            title = "resaleh",
+            category = "Thesis",
+            targetHours = 20f,
+            deadlineMillis = now + (10 * msPerDay)
+        )
+        // Only 6 seconds logged (previously produced year 2224 / 6166 bug!)
+        val tinySession = listOf(
+            TimeSessionEntity(id = 1, projectId = 10, startTimeMillis = now - 6_000L, endTimeMillis = now, durationSeconds = 6L, isWastedTime = false)
+        )
+        val forecast = TimeTrackerAnalytics.computeProjectForecasts(
+            projects = listOf(project),
+            allSessions = tinySession,
+            last7DaysSessions = tinySession,
+            nowMillis = now
+        ).single()
+
+        assertEquals(ForecastStatus.INSUFFICIENT_DATA, forecast.status)
+        assertEquals("Log ≥ 15m to estimate finish date", forecast.statusMessage)
+        assertNull("Must NOT compute projected finish date with < 15m logged", forecast.estimatedCompletionDateMillis)
+        assertEquals(0, forecast.daysBehind)
+        assertFalse(forecast.isBeyondFiveYears)
+        assertEquals(2.0, forecast.requiredHoursPerDay, 0.01)
+    }
+
+    @Test
+    fun forecasting_clampsBeyondFiveYearsAndHandlesOverdueWithoutMillionDays() {
+        val now = 1_760_000_000_000L
+        val hugeProject = ResearchProjectEntity(
+            id = 11,
+            title = "Long Monograph",
+            category = "Thesis",
+            targetHours = 500f,
+            deadlineMillis = now - (3 * msPerDay)
+        )
+        // 30 min logged in last 7 days => velocity = 0.5 / 7 = 0.0714 h/day (>= 0.05)
+        // Remaining ~499.5h / 0.0714 ≈ 6993 days (> 5 years = 1825 days)
+        val session = listOf(
+            TimeSessionEntity(id = 1, projectId = 11, startTimeMillis = now - 1800_000L, endTimeMillis = now, durationSeconds = 1800L, isWastedTime = false)
+        )
+        val forecast = TimeTrackerAnalytics.computeProjectForecasts(
+            projects = listOf(hugeProject),
+            allSessions = session,
+            last7DaysSessions = session,
+            nowMillis = now
+        ).single()
+
+        assertTrue(forecast.isBeyondFiveYears)
+        assertNull("Must NOT return year 2224/6166 date when > 5 years out", forecast.estimatedCompletionDateMillis)
+        assertTrue(forecast.statusMessage.contains("> 5 years at current pace"))
+        assertEquals(3, forecast.daysBehind)
+        assertTrue("Required pace must be computed even when overdue", forecast.requiredHoursPerDay > 400.0)
+    }
+
+    @Test
+    fun forecasting_respectsManualIsCompletedFlag() {
+        val now = 1_760_000_000_000L
+        val doneProject = ResearchProjectEntity(
+            id = 12,
+            title = "Finished Paper",
+            category = "Writing",
+            targetHours = 40f,
+            deadlineMillis = now + (5 * msPerDay),
+            isCompleted = true
+        )
+        val forecast = TimeTrackerAnalytics.computeProjectForecasts(
+            projects = listOf(doneProject),
+            allSessions = emptyList(),
+            last7DaysSessions = emptyList(),
+            nowMillis = now
+        ).single()
+
+        assertEquals(ForecastStatus.COMPLETED, forecast.status)
+        assertTrue(forecast.isCompleted)
     }
 
     @Test
@@ -97,7 +183,7 @@ class TimeTrackerPhase1Test {
             isPinnedForQuickAccess = true
         )
         val sessions = listOf(
-            TimeSessionEntity(id = 1, projectId = 1, taskId = 10, startTimeMillis = now - 3_600_000L, endTimeMillis = now, durationSeconds = 3600L, isWastedTime = false),
+            TimeSessionEntity(id = 1, projectId = 1, taskId = 10, startTimeMillis = now - 3_600_000L, endTimeMillis = now, durationSeconds = 3600L, isWastedTime = false, note = "XRD data fitting"),
             TimeSessionEntity(id = 2, projectId = 1, taskId = 10, startTimeMillis = now - 900_000L, endTimeMillis = now, durationSeconds = 900L, isWastedTime = true, pauseReason = TimeTrackerConstants.REASON_LAB_INTERRUPTION)
         )
         val forecasts = TimeTrackerAnalytics.computeProjectForecasts(listOf(project), sessions, sessions, now)
@@ -115,6 +201,7 @@ class TimeTrackerPhase1Test {
         assertTrue(csv.contains("TASK BREAKDOWN"))
         assertTrue(csv.contains("WASTED TIME SUMMARY"))
         assertTrue(csv.contains("ALL SESSIONS"))
+        assertTrue(csv.contains("XRD data fitting"))
         assertTrue(csv.contains(TimeTrackerConstants.REASON_LAB_INTERRUPTION))
         assertTrue("Formula-injection prefix must be neutralized", csv.contains("'=SUM(A1:A2)"))
         assertTrue("Embedded quotes must be RFC4180 escaped", csv.contains("\"\"A\"\""))
@@ -125,5 +212,139 @@ class TimeTrackerPhase1Test {
         assertEquals("00:00", TimeTrackerStateHolder.formatElapsed(0))
         assertEquals("05:09", TimeTrackerStateHolder.formatElapsed(309))
         assertEquals("1:02:03", TimeTrackerStateHolder.formatElapsed(3723))
+    }
+
+    @Test
+    fun formatPace_formatsCleanly() {
+        assertEquals("2h", TimeTrackerAnalytics.formatPace(2.0))
+        assertEquals("1h 26m", TimeTrackerAnalytics.formatPace(1.433))
+        assertEquals("45m", TimeTrackerAnalytics.formatPace(0.75))
+    }
+
+    @Test
+    fun studyStreak_countsConsecutiveDaysAppliesGraceAndComputesGoalProgress() {
+        val cal = java.util.Calendar.getInstance().apply {
+            set(2026, java.util.Calendar.OCTOBER, 15, 12, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val todayNoon = cal.timeInMillis
+        fun daysAgo(days: Int): Long = (cal.clone() as java.util.Calendar).apply {
+            add(java.util.Calendar.DAY_OF_YEAR, -days)
+        }.timeInMillis
+
+        // 3 consecutive days (today 2h, yesterday 30m, 2 days ago 15m), gap on day -3, extra on day -4
+        val activeSessions = listOf(
+            TimeSessionEntity(id = 1, projectId = 1, startTimeMillis = todayNoon, endTimeMillis = todayNoon + 7200_000L, durationSeconds = 7200L, isWastedTime = false),
+            TimeSessionEntity(id = 2, projectId = 1, startTimeMillis = daysAgo(1), endTimeMillis = daysAgo(1) + 1800_000L, durationSeconds = 1800L, isWastedTime = false),
+            TimeSessionEntity(id = 3, projectId = 1, startTimeMillis = daysAgo(2), endTimeMillis = daysAgo(2) + 900_000L, durationSeconds = 900L, isWastedTime = false),
+            TimeSessionEntity(id = 4, projectId = 1, startTimeMillis = daysAgo(4), endTimeMillis = daysAgo(4) + 3600_000L, durationSeconds = 3600L, isWastedTime = false),
+            // Wasted time today should NOT count toward streak or goal
+            TimeSessionEntity(id = 5, projectId = 1, startTimeMillis = todayNoon, endTimeMillis = todayNoon + 1800_000L, durationSeconds = 1800L, isWastedTime = true)
+        )
+        val summary = TimeTrackerAnalytics.computeStudyStreak(activeSessions, dailyGoalMinutes = 120, nowMillis = todayNoon)
+        assertEquals(3, summary.currentStreakDays)
+        assertEquals(7200L, summary.todayProductiveSeconds)
+        assertTrue(summary.isTodayGoalMet)
+        assertEquals(1.0f, summary.goalProgress, 1e-4f)
+
+        // Grace case: today < 15m (10m logged), yesterday & 2 days ago >= 15m -> streak stays 2
+        val graceSessions = listOf(
+            TimeSessionEntity(id = 1, projectId = 1, startTimeMillis = todayNoon, endTimeMillis = todayNoon + 600_000L, durationSeconds = 600L, isWastedTime = false),
+            TimeSessionEntity(id = 2, projectId = 1, startTimeMillis = daysAgo(1), endTimeMillis = daysAgo(1) + 1200_000L, durationSeconds = 1200L, isWastedTime = false),
+            TimeSessionEntity(id = 3, projectId = 1, startTimeMillis = daysAgo(2), endTimeMillis = daysAgo(2) + 900_000L, durationSeconds = 900L, isWastedTime = false)
+        )
+        val grace = TimeTrackerAnalytics.computeStudyStreak(graceSessions, dailyGoalMinutes = 120, nowMillis = todayNoon)
+        assertEquals(2, grace.currentStreakDays)
+        assertFalse(grace.isTodayGoalMet)
+        assertEquals(600f / 7200f, grace.goalProgress, 1e-4f)
+
+        // Broken streak: today 0m and yesterday 10m -> streak 0
+        val brokenSessions = listOf(
+            TimeSessionEntity(id = 1, projectId = 1, startTimeMillis = daysAgo(1), endTimeMillis = daysAgo(1) + 600_000L, durationSeconds = 600L, isWastedTime = false),
+            TimeSessionEntity(id = 2, projectId = 1, startTimeMillis = daysAgo(2), endTimeMillis = daysAgo(2) + 3600_000L, durationSeconds = 3600L, isWastedTime = false)
+        )
+        val broken = TimeTrackerAnalytics.computeStudyStreak(brokenSessions, dailyGoalMinutes = 120, nowMillis = todayNoon)
+        assertEquals(0, broken.currentStreakDays)
+        assertEquals(0f, broken.goalProgress, 1e-4f)
+    }
+
+    @Test
+    fun activeTimerState_computesCountdownAndDisplaySecondsPerMode() {
+        val stopwatch = ActiveTimerState(
+            phase = TimerPhase.RUNNING,
+            mode = TimerMode.STOPWATCH,
+            totalProductiveSeconds = 120L,
+            segmentElapsedSeconds = 45L
+        )
+        assertFalse(stopwatch.isCountDownDisplay)
+        assertEquals(165L, stopwatch.displayElapsedSeconds)
+        assertEquals(0L, stopwatch.remainingSeconds)
+
+        val pomodoroFocus = ActiveTimerState(
+            phase = TimerPhase.RUNNING,
+            mode = TimerMode.POMODORO,
+            targetDurationSeconds = 1500L,
+            totalProductiveSeconds = 300L,
+            segmentElapsedSeconds = 100L,
+            isPomodoroBreak = false
+        )
+        assertTrue(pomodoroFocus.isCountDownDisplay)
+        assertEquals(1100L, pomodoroFocus.remainingSeconds)
+        assertEquals(1100L, pomodoroFocus.displayElapsedSeconds)
+
+        val pomodoroBreak = ActiveTimerState(
+            phase = TimerPhase.RUNNING,
+            mode = TimerMode.POMODORO,
+            targetDurationSeconds = 300L,
+            totalProductiveSeconds = 0L,
+            segmentElapsedSeconds = 90L,
+            isPomodoroBreak = true
+        )
+        assertTrue(pomodoroBreak.isCountDownDisplay)
+        assertEquals(210L, pomodoroBreak.remainingSeconds)
+        assertEquals(210L, pomodoroBreak.displayElapsedSeconds)
+
+        val countdownDistracted = ActiveTimerState(
+            phase = TimerPhase.DISTRACTION,
+            mode = TimerMode.COUNTDOWN,
+            targetDurationSeconds = 1800L,
+            totalProductiveSeconds = 600L,
+            segmentElapsedSeconds = 30L
+        )
+        assertFalse(countdownDistracted.isCountDownDisplay)
+        assertEquals(1200L, countdownDistracted.remainingSeconds)
+        assertEquals(30L, countdownDistracted.displayElapsedSeconds)
+
+        val countdownClamped = ActiveTimerState(
+            phase = TimerPhase.RUNNING,
+            mode = TimerMode.COUNTDOWN,
+            targetDurationSeconds = 60L,
+            totalProductiveSeconds = 0L,
+            segmentElapsedSeconds = 95L
+        )
+        assertEquals(0L, countdownClamped.remainingSeconds)
+        assertEquals(0L, countdownClamped.displayElapsedSeconds)
+    }
+
+    @Test
+    fun csvExport_includesTimerModeColumnAndValues() {
+        val now = 1_760_000_000_000L
+        val project = ResearchProjectEntity(id = 1, title = "NMR Lab", category = "Lab", targetHours = 10f)
+        val sessions = listOf(
+            TimeSessionEntity(id = 1, projectId = 1, startTimeMillis = now - 1500_000L, endTimeMillis = now, durationSeconds = 1500L, timerMode = TimeTrackerConstants.MODE_POMODORO),
+            TimeSessionEntity(id = 2, projectId = 1, startTimeMillis = now - 3600_000L, endTimeMillis = now, durationSeconds = 3600L, timerMode = TimeTrackerConstants.MODE_MANUAL),
+            TimeSessionEntity(id = 3, projectId = 1, startTimeMillis = now - 600_000L, endTimeMillis = now, durationSeconds = 600L, timerMode = TimeTrackerConstants.MODE_STOPWATCH)
+        )
+        val csv = TimeTrackerCsvExporter.buildCsv(
+            projects = listOf(project),
+            tasks = emptyList(),
+            sessions = sessions,
+            forecasts = emptyList(),
+            nowMillis = now
+        )
+        assertTrue(csv.contains("Timer Mode"))
+        assertTrue(csv.contains(TimeTrackerConstants.MODE_POMODORO))
+        assertTrue(csv.contains(TimeTrackerConstants.MODE_MANUAL))
+        assertTrue(csv.contains(TimeTrackerConstants.MODE_STOPWATCH))
     }
 }
