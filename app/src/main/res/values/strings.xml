@@ -14,11 +14,23 @@
     <string name="time_tracker_action_resume">Resume</string>
     <string name="time_tracker_action_stop">Stop</string>
     <string name="time_tracker_action_distraction">Log Distraction</string>
+    <string name="time_tracker_action_distraction_short">Distraction</string>
+    <string name="time_tracker_action_back_to_focus">Back to Focus</string>
     <string name="tile_quick_log_label">Quick-Log</string>
     <string name="tile_quick_log_subtitle_idle">Start focus timer</string>
     <string name="widget_time_tracker_label">Research Timer</string>
     <string name="widget_time_tracker_desc">1-tap start, pause, or quick-log research and study sessions</string>
-    <string name="widget_time_tracker_idle">Tap to quick-log or start pinned task</string>
+    <string name="widget_time_tracker_idle">Tap task to start</string>
+    <string name="widget_title_focus">LabRAC Focus</string>
     <string name="widget_action_start">Start</string>
+    <string name="widget_action_pomodoro_25m">Pomodoro 25m</string>
+    <string name="widget_action_pomo_short">25m</string>
+    <string name="widget_action_distract_short">Distract</string>
     <string name="widget_action_quick_log">Log</string>
+    <string name="widget_action_menu_glyph">≡</string>
+    <string name="widget_play_glyph">▶</string>
+    <string name="widget_badge_paused">Paused</string>
+    <string name="widget_today_placeholder">Today: 0m / 4h</string>
+    <string name="widget_pinned_header">PINNED TASKS</string>
+    <string name="widget_slots_empty_hint">Tap Quick-Log to add a task or project</string>
 </resources>

@@ -22,6 +22,7 @@ import com.example.ui.wellness.timetracker.data.TimeTrackerConstants
 import com.example.ui.wellness.timetracker.data.TimeTrackerRepository
 import com.example.ui.wellness.timetracker.export.TimeTrackerCsvExporter
 import com.example.ui.wellness.timetracker.service.ActiveTimerState
+import com.example.ui.wellness.timetracker.service.TimeTrackerController
 import com.example.ui.wellness.timetracker.service.TimeTrackerPrefs
 import com.example.ui.wellness.timetracker.service.TimeTrackerService
 import com.example.ui.wellness.timetracker.service.TimeTrackerStateHolder
@@ -120,8 +121,8 @@ class TimeTrackerViewModel(application: Application) : AndroidViewModel(applicat
     val exportState: StateFlow<TimeTrackerExportState> = _exportState.asStateFlow()
 
     init {
-        // Restore any active timer snapshot and recompute exact wall-clock elapsed time on startup.
-        TimeTrackerStateHolder.syncFromWallClock(application)
+        // Hydrate active timer snapshot from single persisted source of truth on startup.
+        TimeTrackerController.hydrate(application)
     }
 
     private data class CoreDbSnapshot(
@@ -268,14 +269,14 @@ class TimeTrackerViewModel(application: Application) : AndroidViewModel(applicat
         val next = !_timerConfig.value.isMuted
         TimeTrackerPrefs.setMuted(getApplication(), next)
         _timerConfig.value = _timerConfig.value.copy(isMuted = next)
-        val cur = TimeTrackerStateHolder.state.value
+        val cur = TimeTrackerController.hydrate(getApplication())
         if (cur.isActive) {
-            TimeTrackerStateHolder.update(cur.copy(isMuted = next))
+            TimeTrackerController.commitStateDirectly(getApplication(), cur.copy(isMuted = next))
         }
     }
 
     fun syncTimerFromWallClock() {
-        TimeTrackerStateHolder.syncFromWallClock(getApplication())
+        TimeTrackerController.hydrate(getApplication())
     }
 
     // --- Projects CRUD ---
@@ -475,6 +476,10 @@ class TimeTrackerViewModel(application: Application) : AndroidViewModel(applicat
 
     fun logDistraction(reason: String = TimeTrackerConstants.REASON_DISTRACTION) {
         TimeTrackerService.logDistraction(getApplication(), reason)
+    }
+
+    fun backToFocus() {
+        TimeTrackerService.backToFocus(getApplication())
     }
 
     fun stopTimer() {

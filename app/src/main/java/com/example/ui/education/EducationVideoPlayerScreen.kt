@@ -120,6 +120,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.FileDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 
@@ -202,9 +203,6 @@ fun EducationVideoPlayerScreen(
     var subtitleAppearance by remember(context) { mutableStateOf(SubtitleAppearanceStore.load(context)) }
     var activeSubtitleCues by remember(activeLesson.id) { mutableStateOf<List<String>>(emptyList()) }
     val subtitlesEnabled = activeSubtitleLang != EducationProgressState.SUBTITLE_LANG_OFF
-    val useDockedSubtitles = !isEffectivelyFullscreen &&
-        subtitleAppearance.position == SubtitlePosition.BELOW_VIDEO &&
-        subtitlesEnabled
 
     // Tell parent screen to hide underlying UI completely while fullscreen is active.
     LaunchedEffect(isEffectivelyFullscreen) {
@@ -579,17 +577,13 @@ fun EducationVideoPlayerScreen(
                                         controllerShowTimeoutMs = 3000
                                         setShutterBackgroundColor(AndroidColor.BLACK)
                                         setShowSubtitleButton(false)
+                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                         setControllerVisibilityListener(
                                             PlayerView.ControllerVisibilityListener { visibility ->
                                                 controlsVisible = visibility == android.view.View.VISIBLE
                                             }
                                         )
-                                        applySubtitleAppearance(
-                                            subtitleView = subtitleView,
-                                            appearance = subtitleAppearance,
-                                            hidden = useDockedSubtitles || !subtitlesEnabled,
-                                            applySafeBottomInset = isEffectivelyFullscreen
-                                        )
+                                        hideBuiltInSubtitleView(subtitleView)
                                         player = videoPlayer
                                     }
                                 },
@@ -597,15 +591,36 @@ fun EducationVideoPlayerScreen(
                                     if (view.player !== videoPlayer) {
                                         view.player = videoPlayer
                                     }
-                                    applySubtitleAppearance(
-                                        subtitleView = view.subtitleView,
-                                        appearance = subtitleAppearance,
-                                        hidden = useDockedSubtitles || !subtitlesEnabled,
-                                        applySafeBottomInset = isEffectivelyFullscreen
-                                    )
+                                    if (view.resizeMode != AspectRatioFrameLayout.RESIZE_MODE_FIT) {
+                                        view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    }
+                                    hideBuiltInSubtitleView(view.subtitleView)
                                 },
                                 modifier = Modifier.fillMaxSize()
                             )
+                        }
+
+                        // Draggable Compose subtitle overlay (portrait & fullscreen, zero video shrinking)
+                        if (playbackError == null && subtitlesEnabled) {
+                            val currentSubtitleText = remember(activeSubtitleCues) {
+                                activeSubtitleCues.joinToString("\n")
+                            }
+                            if (currentSubtitleText.isNotBlank()) {
+                                DraggableSubtitleOverlay(
+                                    cueText = currentSubtitleText,
+                                    isRtl = activeSubtitleLang == EducationProgressState.SUBTITLE_LANG_FA,
+                                    appearance = subtitleAppearance,
+                                    onYFractionChange = { nextFraction ->
+                                        subtitleAppearance = subtitleAppearance.copy(subtitleYFraction = nextFraction)
+                                    },
+                                    onYFractionCommit = { finalFraction ->
+                                        val updated = subtitleAppearance.copy(subtitleYFraction = finalFraction)
+                                        subtitleAppearance = updated
+                                        SubtitleAppearanceStore.save(context, updated)
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         }
 
                         // Auto-hiding top overlay bar in Landscape Fullscreen
@@ -633,18 +648,6 @@ fun EducationVideoPlayerScreen(
                                 )
                             }
                         }
-                    }
-
-                    // Docked Subtitle Bar immediately below 16:9 video in portrait (hidden when Off or Overlay mode)
-                    if (useDockedSubtitles) {
-                        val dockedCueText = remember(activeSubtitleCues) {
-                            activeSubtitleCues.joinToString("\n")
-                        }
-                        DockedSubtitleBar(
-                            cueText = dockedCueText,
-                            isRtl = activeSubtitleLang == EducationProgressState.SUBTITLE_LANG_FA,
-                            appearance = subtitleAppearance
-                        )
                     }
 
                     // Clean distraction-free Portrait area below video: lesson context + Study Music Player + Prev/Next
@@ -914,10 +917,17 @@ fun EducationVideoPlayerScreen(
 
                 HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 
-                // 3. Subtitle Appearance (live color, opacity, edge style + reset)
+                // 3. Subtitle Appearance (live color, opacity, font size, edge style + reset position)
                 SubtitleAppearanceSection(
                     appearance = subtitleAppearance,
                     onAppearanceChange = { updated ->
+                        subtitleAppearance = updated
+                        SubtitleAppearanceStore.save(context, updated)
+                    },
+                    onResetPosition = {
+                        val updated = subtitleAppearance.copy(
+                            subtitleYFraction = SubtitleAppearance.DEFAULT_Y_FRACTION
+                        )
                         subtitleAppearance = updated
                         SubtitleAppearanceStore.save(context, updated)
                     },

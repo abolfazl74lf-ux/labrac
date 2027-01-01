@@ -87,10 +87,12 @@
             android:name=".ui.wellness.timetracker.quickaccess.QuickLogActivity"
             android:excludeFromRecents="true"
             android:exported="false"
-            android:launchMode="singleTop"
+            android:launchMode="singleInstance"
             android:showOnLockScreen="true"
+            android:taskAffinity=""
             android:theme="@style/Theme.LabRAC.TranslucentQuickLog"
-            android:turnScreenOn="true" />
+            android:turnScreenOn="true"
+            android:windowSoftInputMode="adjustResize" />
 
         <service
             android:name=".ui.wellness.timetracker.service.TimeTrackerService"
@@ -111,6 +113,10 @@
                 <action android:name="android.service.quicksettings.action.QS_TILE" />
             </intent-filter>
         </service>
+
+        <receiver
+            android:name=".ui.wellness.timetracker.service.TimeTrackerActionReceiver"
+            android:exported="false" />
 
         <receiver
             android:name=".ui.wellness.timetracker.quickaccess.TimeTrackerWidgetProvider"

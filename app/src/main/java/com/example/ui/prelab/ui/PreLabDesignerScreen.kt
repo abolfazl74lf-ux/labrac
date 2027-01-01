@@ -1,6 +1,8 @@
 package com.example.ui.prelab.ui
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -51,6 +53,7 @@ import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.TextFields
 import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -65,6 +68,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -73,13 +77,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -88,9 +97,11 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.ui.prelab.PreLabCanvasReducer
 import com.example.ui.prelab.PreLabExportState
 import com.example.ui.prelab.PreLabViewModel
 import com.example.ui.prelab.bridge.PreLabAssetBridge
@@ -98,13 +109,36 @@ import com.example.ui.prelab.bridge.PreLabInsertBridge
 import com.example.ui.prelab.data.ArrowStyle
 import com.example.ui.prelab.data.PreLabCanvasDefaults
 import com.example.ui.prelab.data.PreLabElement
-import com.example.ui.prelab.data.ReagentRow
+import com.example.ui.prelab.data.PreLabTableTemplates
 import com.example.ui.prelab.export.PreLabExporter
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 private const val MIN_CANVAS_ZOOM = 0.20f
 private const val MAX_CANVAS_ZOOM = 3.00f
+
+private const val EXPORT_MARGIN_WORLD = 48f
+private const val EXPORT_FOOTER_HEIGHT_WORLD = 36f
+private const val EXPORT_TARGET_SCALE = 2.8f
+private const val EXPORT_MAX_DIMENSION_PX = 4096f
+
+private data class PendingExportCapture(
+    val format: String,
+    val share: Boolean,
+    val targetUri: Uri?,
+    val includeGrid: Boolean,
+    val includeFooter: Boolean,
+    val elements: List<PreLabElement>,
+    val title: String,
+    val originX: Float,
+    val originY: Float,
+    val worldW: Float,
+    val worldH: Float,
+    val footerWorldH: Float,
+    val captureScale: Float
+)
 
 private sealed class PreLabDragTarget {
     data object PanBackground : PreLabDragTarget()
@@ -142,8 +176,8 @@ fun PreLabDesignerScreen(
     var hasAutoFramedSheetId by remember { mutableStateOf<String?>(null) }
     var snapToGrid by remember { mutableStateOf(true) }
 
-    // Cached rendered heights (in world units) for auto-growing cards (TextBox / Safety / Step)
-    val measuredWorldHeights = remember { mutableStateMapOf<String, Float>() }
+    // Cached rendered sizes (width, height in world units) for tight form-fitting cards
+    val measuredWorldSizes = remember { mutableStateMapOf<String, Pair<Float, Float>>() }
 
     // UI overlay state
     var isArrowMode by remember { mutableStateOf(false) }
@@ -155,6 +189,12 @@ fun PreLabDesignerScreen(
     var showTitleDialog by remember { mutableStateOf(false) }
     var editingElement by remember { mutableStateOf<PreLabElement?>(null) }
 
+    // High-res 1:1 WYSIWYG export options & pending capture request
+    var exportIncludeGrid by remember { mutableStateOf(false) }
+    var exportIncludeFooter by remember { mutableStateOf(true) }
+    var pendingSaveOptions by remember { mutableStateOf(false to true) }
+    var pendingExportCapture by remember { mutableStateOf<PendingExportCapture?>(null) }
+
     fun fitAllContent() {
         val vw = viewportWidthPx
         val vh = viewportHeightPx
@@ -163,9 +203,9 @@ fun PreLabDesignerScreen(
             PreLabCanvasDefaults.computeContentBounds(emptyList(), margin = 48f)
         } else {
             val paddedElements = uiState.elements.map { el ->
-                val mh = measuredWorldHeights[el.id]
-                if (el !is PreLabElement.ArrowConnectorElement && mh != null && mh > el.height) {
-                    el.copyTransform(height = mh)
+                val size = measuredWorldSizes[el.id]
+                if (el !is PreLabElement.ArrowConnectorElement && size != null) {
+                    el.copyTransform(width = size.first, height = size.second)
                 } else {
                     el
                 }
@@ -213,16 +253,51 @@ fun PreLabDesignerScreen(
         }
     }
 
+    fun queueExportCapture(
+        format: String,
+        share: Boolean,
+        targetUri: Uri?,
+        includeGrid: Boolean,
+        includeFooter: Boolean
+    ) {
+        pendingExportCapture = buildPendingExportCapture(
+            format = format,
+            share = share,
+            targetUri = targetUri,
+            includeGrid = includeGrid,
+            includeFooter = includeFooter,
+            elements = uiState.elements,
+            title = uiState.title,
+            measuredSizes = measuredWorldSizes
+        )
+    }
+
     // SAF Save As launchers
     val savePdfLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
-        if (uri != null) viewModel.exportPdfToUri(uri)
+        if (uri != null) {
+            queueExportCapture(
+                format = "PDF",
+                share = false,
+                targetUri = uri,
+                includeGrid = pendingSaveOptions.first,
+                includeFooter = pendingSaveOptions.second
+            )
+        }
     }
     val savePngLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("image/png")
     ) { uri ->
-        if (uri != null) viewModel.exportPngToUri(uri)
+        if (uri != null) {
+            queueExportCapture(
+                format = "PNG",
+                share = false,
+                targetUri = uri,
+                includeGrid = pendingSaveOptions.first,
+                includeFooter = pendingSaveOptions.second
+            )
+        }
     }
 
     val pendingInsertResult by PreLabInsertBridge.pendingResult.collectAsStateWithLifecycle()
@@ -272,7 +347,8 @@ fun PreLabDesignerScreen(
         }
     }
 
-    Scaffold(
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
         containerColor = PreLabColors.PaperWhite,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
@@ -592,12 +668,9 @@ fun PreLabDesignerScreen(
                                         x = center.x - 300f,
                                         y = center.y - 100f,
                                         width = 600f,
-                                        height = 200f,
-                                        rows = listOf(
-                                            ReagentRow("Substrate", "—", "1.0 mmol", "1.0"),
-                                            ReagentRow("Reagent", "—", "1.2 mmol", "1.2"),
-                                            ReagentRow("Solvent", "—", "10 mL", "—")
-                                        )
+                                        height = 180f,
+                                        columns = PreLabTableTemplates.REAGENTS.columns,
+                                        rows = PreLabTableTemplates.REAGENTS.rows
                                     )
                                 )
                             }
@@ -633,13 +706,19 @@ fun PreLabDesignerScreen(
             val originY = uiState.canvasBounds.top
 
             val sortedElements = remember(uiState.elements) {
-                uiState.elements.sortedBy { it.zIndex }
-            }
-            val arrows = remember(sortedElements) {
-                sortedElements.filterIsInstance<PreLabElement.ArrowConnectorElement>()
+                uiState.elements
+                    .withIndex()
+                    .sortedWith(compareBy<IndexedValue<PreLabElement>> { it.value.zIndex }.thenBy { it.index })
+                    .map { it.value }
             }
             val selectedElement = remember(uiState.elements, uiState.selectedElementId) {
                 uiState.elements.firstOrNull { it.id == uiState.selectedElementId }
+            }
+            val canBringForward = remember(uiState.elements, uiState.selectedElementId) {
+                uiState.selectedElementId?.let { PreLabCanvasReducer.canBringForward(uiState.elements, it) } ?: false
+            }
+            val canSendBackward = remember(uiState.elements, uiState.selectedElementId) {
+                uiState.selectedElementId?.let { PreLabCanvasReducer.canSendBackward(uiState.elements, it) } ?: false
             }
 
             // Latest states read inside the unmoving unified gesture controller
@@ -653,7 +732,7 @@ fun PreLabDesignerScreen(
             val latestPanY by rememberUpdatedState(canvasPanY)
             val latestBasePx by rememberUpdatedState(basePxPerUnit)
             val latestViewConfig by rememberUpdatedState(viewConfig)
-            val latestMeasuredHeights by rememberUpdatedState(measuredWorldHeights)
+            val latestMeasuredSizes by rememberUpdatedState(measuredWorldSizes)
             val latestVm by rememberUpdatedState(viewModel)
 
             // 1. Seamless infinite viewport grid (scales and pans smoothly with zero paper border)
@@ -703,9 +782,40 @@ fun PreLabDesignerScreen(
                         translationY = canvasPanY + originY * effectiveScale
                     }
             ) {
-                PreLabArrowCanvasLayer(
-                    arrows = arrows,
-                    selectedElementId = uiState.selectedElementId,
+                // Strict ascending zIndex ordering across ALL cards, diagrams, tables, safety badges, AND arrows
+                sortedElements.forEach { element ->
+                    if (element is PreLabElement.ArrowConnectorElement) {
+                        PreLabSingleArrowVisual(
+                            arrow = element,
+                            isSelected = !uiState.isBenchMode && !isArrowMode && element.id == uiState.selectedElementId,
+                            originX = originX,
+                            originY = originY,
+                            basePxPerUnit = basePxPerUnit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        PreLabElementVisual(
+                            element = element,
+                            isSelected = !uiState.isBenchMode && !isArrowMode && element.id == uiState.selectedElementId,
+                            canvasScale = canvasScale,
+                            originX = originX,
+                            originY = originY,
+                            basePxPerUnit = basePxPerUnit,
+                            onMeasuredWorldSize = { worldWidth, worldHeight ->
+                                val prev = measuredWorldSizes[element.id]
+                                if (prev == null ||
+                                    kotlin.math.abs(prev.first - worldWidth) > 0.5f ||
+                                    kotlin.math.abs(prev.second - worldHeight) > 0.5f
+                                ) {
+                                    measuredWorldSizes[element.id] = worldWidth to worldHeight
+                                }
+                            }
+                        )
+                    }
+                }
+
+                // Live arrow-draw preview strictly above all placed elements
+                PreLabPreviewArrowLayer(
                     previewStart = arrowDragStart,
                     previewEnd = arrowDragCurrent,
                     originX = originX,
@@ -713,40 +823,13 @@ fun PreLabDesignerScreen(
                     basePxPerUnit = basePxPerUnit,
                     modifier = Modifier.fillMaxSize()
                 )
-
-                sortedElements.forEach { element ->
-                    if (element !is PreLabElement.ArrowConnectorElement) {
-                        PreLabElementVisual(
-                            element = element,
-                            originX = originX,
-                            originY = originY,
-                            basePxPerUnit = basePxPerUnit,
-                            onMeasuredWorldHeight = { worldHeight ->
-                                val prev = measuredWorldHeights[element.id]
-                                if (prev == null || kotlin.math.abs(prev - worldHeight) > 0.5f) {
-                                    measuredWorldHeights[element.id] = worldHeight
-                                }
-                            }
-                        )
-                    }
-                }
-
-                arrows.forEach { arrow ->
-                    PreLabArrowMicroLabel(
-                        arrow = arrow,
-                        isSelected = arrow.id == uiState.selectedElementId,
-                        originX = originX,
-                        originY = originY,
-                        basePxPerUnit = basePxPerUnit
-                    )
-                }
             }
 
             // 3. Unmoving viewport gesture layer — eliminates Compose offset-feedback drag bugs forever
             val handleRadiusPx = with(density) { 26.dp.toPx() }
             val arrowSlopPx = with(density) { 24.dp.toPx() }
             val boxPadPx = with(density) { 6.dp.toPx() }
-            val selectionPadPx = with(density) { 4.dp.toPx() }
+            val selectionPadPx = 0f
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -783,7 +866,7 @@ fun PreLabDesignerScreen(
                                     val handleHit = hitTestSelectedHandles(
                                         selected = selectedSnap,
                                         screenPos = downPos,
-                                        measuredWorldHeight = latestMeasuredHeights[selectedSnap.id],
+                                        measuredWorldSize = latestMeasuredSizes[selectedSnap.id],
                                         handleRadiusPx = handleRadiusPx,
                                         selectionPadPx = selectionPadPx,
                                         toScreen = ::toScreen
@@ -791,7 +874,7 @@ fun PreLabDesignerScreen(
                                     handleHit ?: hitTestTopmostElement(
                                         elements = elementsSnap,
                                         worldPos = downWorld,
-                                        measuredHeights = latestMeasuredHeights,
+                                        measuredSizes = latestMeasuredSizes,
                                         arrowSlopWorld = arrowSlopPx / currEff(),
                                         boxPadWorld = boxPadPx / currEff()
                                     )?.let { PreLabDragTarget.MoveItem(it.id) }
@@ -804,7 +887,7 @@ fun PreLabDesignerScreen(
                                         hitTestTopmostElement(
                                             elements = elementsSnap,
                                             worldPos = downWorld,
-                                            measuredHeights = latestMeasuredHeights,
+                                            measuredSizes = latestMeasuredSizes,
                                             arrowSlopWorld = arrowSlopPx / currEff(),
                                             boxPadWorld = boxPadPx / currEff()
                                         )?.let { PreLabDragTarget.MoveItem(it.id) }
@@ -957,7 +1040,7 @@ fun PreLabDesignerScreen(
                                     val tapped = hitTestTopmostElement(
                                         elements = elementsSnap,
                                         worldPos = downWorld,
-                                        measuredHeights = latestMeasuredHeights,
+                                        measuredSizes = latestMeasuredSizes,
                                         arrowSlopWorld = arrowSlopPx / currEff(),
                                         boxPadWorld = boxPadPx / currEff()
                                     )
@@ -974,12 +1057,15 @@ fun PreLabDesignerScreen(
                     }
             )
 
-            // 4. Crisp screen-space selection chrome, resize/endpoint/curve handles & 48dp action buttons
+            // 4. Tight zoom-aware screen-space Edit / Delete / Resize & Arrow handles
             if (!uiState.isBenchMode && !isArrowMode) {
+                val measuredSelSize = selectedElement?.let { measuredWorldSizes[it.id] }
                 PreLabSelectionOverlay(
                     selectedElement = selectedElement,
-                    measuredWorldHeight = selectedElement?.let { measuredWorldHeights[it.id] },
+                    measuredWorldWidth = measuredSelSize?.first,
+                    measuredWorldHeight = measuredSelSize?.second,
                     effectiveScale = effectiveScale,
+                    basePxPerUnit = basePxPerUnit,
                     canvasPanX = canvasPanX,
                     canvasPanY = canvasPanY,
                     onEdit = { editingElement = it },
@@ -987,7 +1073,29 @@ fun PreLabDesignerScreen(
                 )
             }
 
-            // 5. Floating Arrow-Connect instruction banner (unclipped on narrow phones)
+            // 5. Floating Arrange context pill (Layers / Bring Front / Forward / Backward / Send Back)
+            AnimatedVisibility(
+                visible = selectedElement != null && !uiState.isBenchMode && !isArrowMode,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 10.dp, start = 16.dp, end = 16.dp)
+            ) {
+                selectedElement?.let { sel ->
+                    PreLabArrangeContextBar(
+                        selectedElement = sel,
+                        canBringForward = canBringForward,
+                        canSendBackward = canSendBackward,
+                        onBringToFront = { viewModel.bringToFront(sel.id) },
+                        onBringForward = { viewModel.bringForward(sel.id) },
+                        onSendBackward = { viewModel.sendBackward(sel.id) },
+                        onSendToBack = { viewModel.sendToBack(sel.id) },
+                        onEdit = { editingElement = sel },
+                        onDelete = { viewModel.deleteElement(sel.id) }
+                    )
+                }
+            }
+
+            // 6. Floating Arrow-Connect instruction banner (unclipped on narrow phones)
             AnimatedVisibility(
                 visible = isArrowMode,
                 modifier = Modifier
@@ -1026,6 +1134,100 @@ fun PreLabDesignerScreen(
         }
     }
 
+        // Attached high-res 1:1 WYSIWYG export capture layer hidden behind an opaque progress scrim
+        // (never alpha = 0f so Compose draws every vector border, shadow, arrow, and glyph at full sharpness).
+        pendingExportCapture?.let { req ->
+            val exportLayer = rememberGraphicsLayer()
+            val captureDensity = remember(req.captureScale, density.fontScale) {
+                Density(density = req.captureScale, fontScale = density.fontScale)
+            }
+
+            Box(modifier = Modifier.fillMaxSize()) {
+                CompositionLocalProvider(LocalDensity provides captureDensity) {
+                    PreLabExportScene(
+                        sheetTitle = req.title,
+                        elements = req.elements,
+                        originX = req.originX,
+                        originY = req.originY,
+                        sceneWorldWidth = req.worldW,
+                        sceneWorldHeight = req.worldH,
+                        footerHeightWorld = req.footerWorldH,
+                        basePxPerUnit = req.captureScale,
+                        includeGrid = req.includeGrid,
+                        includeFooter = req.includeFooter,
+                        modifier = Modifier
+                            .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                            .drawWithContent {
+                                exportLayer.record {
+                                    this@drawWithContent.drawContent()
+                                }
+                                drawLayer(exportLayer)
+                            }
+                    )
+                }
+
+                // Opaque scrim shown briefly while recording the high-res snapshot
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(PreLabColors.PaperWhite.copy(alpha = 0.98f))
+                        .clickable(enabled = false) {},
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        CircularProgressIndicator(color = PreLabColors.Purple)
+                        Text(
+                            text = "Rendering high-res ${req.format}...",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                color = PreLabColors.SlateDark
+                            )
+                        )
+                    }
+                }
+            }
+
+            LaunchedEffect(req) {
+                // Allow layout + two full draw frames so images and wrapped text settle before capture
+                withFrameNanos { }
+                withFrameNanos { }
+                val captureResult = runCatching {
+                    val rawBitmap = exportLayer.toImageBitmap().asAndroidBitmap()
+                    if (rawBitmap.config == Bitmap.Config.HARDWARE || rawBitmap.config != Bitmap.Config.ARGB_8888) {
+                        rawBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            ?: error("Failed to copy captured image to software bitmap.")
+                    } else {
+                        rawBitmap.copy(Bitmap.Config.ARGB_8888, false)
+                            ?: rawBitmap
+                    }
+                }
+                pendingExportCapture = null
+                captureResult.fold(
+                    onSuccess = { bitmap ->
+                        when {
+                            req.format == "PNG" && req.share -> viewModel.shareCapturedPng(bitmap)
+                            req.format == "PDF" && req.share -> viewModel.shareCapturedPdf(bitmap)
+                            req.format == "PNG" && req.targetUri != null ->
+                                viewModel.exportCapturedPngToUri(req.targetUri, bitmap)
+                            req.format == "PDF" && req.targetUri != null ->
+                                viewModel.exportCapturedPdfToUri(req.targetUri, bitmap)
+                            else -> {
+                                if (!bitmap.isRecycled) bitmap.recycle()
+                                viewModel.reportExportError("Export destination unavailable.")
+                            }
+                        }
+                    },
+                    onFailure = { error ->
+                        viewModel.reportExportError(error.message ?: "Failed to render high-res export.")
+                    }
+                )
+            }
+        }
+    }
+
     if (showImportSheet) {
         PreLabImportBottomSheet(
             molSketchProjects = uiState.molSketchProjects,
@@ -1055,14 +1257,36 @@ fun PreLabDesignerScreen(
 
     if (showExportSheet) {
         PreLabExportBottomSheet(
-            onSavePdf = {
-                savePdfLauncher.launch(PreLabExporter.suggestedFileName(uiState.title, "pdf"))
-            },
-            onSharePdf = { viewModel.prepareSharePdf() },
-            onSavePng = {
+            includeGrid = exportIncludeGrid,
+            includeFooter = exportIncludeFooter,
+            onToggleIncludeGrid = { exportIncludeGrid = it },
+            onToggleIncludeFooter = { exportIncludeFooter = it },
+            onSavePng = { incGrid, incFooter ->
+                pendingSaveOptions = incGrid to incFooter
                 savePngLauncher.launch(PreLabExporter.suggestedFileName(uiState.title, "png"))
             },
-            onSharePng = { viewModel.prepareSharePng() },
+            onSharePng = { incGrid, incFooter ->
+                queueExportCapture(
+                    format = "PNG",
+                    share = true,
+                    targetUri = null,
+                    includeGrid = incGrid,
+                    includeFooter = incFooter
+                )
+            },
+            onSavePdf = { incGrid, incFooter ->
+                pendingSaveOptions = incGrid to incFooter
+                savePdfLauncher.launch(PreLabExporter.suggestedFileName(uiState.title, "pdf"))
+            },
+            onSharePdf = { incGrid, incFooter ->
+                queueExportCapture(
+                    format = "PDF",
+                    share = true,
+                    targetUri = null,
+                    includeGrid = incGrid,
+                    includeFooter = incFooter
+                )
+            },
             onDismiss = { showExportSheet = false }
         )
     }
@@ -1093,6 +1317,120 @@ fun PreLabDesignerScreen(
     }
 }
 
+private fun buildPendingExportCapture(
+    format: String,
+    share: Boolean,
+    targetUri: Uri?,
+    includeGrid: Boolean,
+    includeFooter: Boolean,
+    elements: List<PreLabElement>,
+    title: String,
+    measuredSizes: Map<String, Pair<Float, Float>>
+): PendingExportCapture {
+    val margin = EXPORT_MARGIN_WORLD
+    val footerWorldH = EXPORT_FOOTER_HEIGHT_WORLD
+    if (elements.isEmpty()) {
+        val worldW = 420f
+        val worldH = 300f
+        val totalH = worldH + if (includeFooter) footerWorldH else 0f
+        val scale = minOf(EXPORT_TARGET_SCALE, EXPORT_MAX_DIMENSION_PX / worldW, EXPORT_MAX_DIMENSION_PX / totalH)
+            .coerceAtLeast(1.0f)
+        return PendingExportCapture(
+            format = format,
+            share = share,
+            targetUri = targetUri,
+            includeGrid = includeGrid,
+            includeFooter = includeFooter,
+            elements = elements,
+            title = title,
+            originX = 0f,
+            originY = 0f,
+            worldW = worldW,
+            worldH = worldH,
+            footerWorldH = footerWorldH,
+            captureScale = scale
+        )
+    }
+
+    var minX = Float.POSITIVE_INFINITY
+    var minY = Float.POSITIVE_INFINITY
+    var maxX = Float.NEGATIVE_INFINITY
+    var maxY = Float.NEGATIVE_INFINITY
+
+    elements.forEach { el ->
+        when (el) {
+            is PreLabElement.ArrowConnectorElement -> {
+                minX = min(minX, min(el.startX, el.endX))
+                minY = min(minY, min(el.startY, el.endY))
+                maxX = max(maxX, max(el.startX, el.endX))
+                maxY = max(maxY, max(el.startY, el.endY))
+                if (el.arrowStyle == ArrowStyle.CURVED) {
+                    val (cx, cy) = el.resolvedControlPoint()
+                    minX = min(minX, cx)
+                    minY = min(minY, cy)
+                    maxX = max(maxX, cx)
+                    maxY = max(maxY, cy)
+                }
+                if (el.label.isNotBlank()) {
+                    val (mx, my) = el.shaftMidpoint()
+                    val (nx, ny) = el.labelNormal()
+                    val lx = mx + nx * 20f
+                    val ly = my + ny * 20f
+                    minX = min(minX, lx - 64f)
+                    maxX = max(maxX, lx + 64f)
+                    minY = min(minY, ly - 24f)
+                    maxY = max(maxY, ly + 24f)
+                }
+            }
+            is PreLabElement.ImageElement -> {
+                minX = min(minX, el.x)
+                minY = min(minY, el.y)
+                maxX = max(maxX, el.x + el.width)
+                maxY = max(maxY, el.y + el.height)
+            }
+            else -> {
+                val measured = measuredSizes[el.id]
+                val effW = measured?.first ?: when (el) {
+                    is PreLabElement.ReagentTableElement -> el.effectiveWidth()
+                    else -> el.width
+                }
+                val effH = measured?.second ?: el.height
+                minX = min(minX, el.x)
+                minY = min(minY, el.y)
+                maxX = max(maxX, el.x + effW)
+                maxY = max(maxY, el.y + effH)
+            }
+        }
+    }
+
+    val originX = minX - margin
+    val originY = minY - margin
+    val worldW = ((maxX - minX) + margin * 2f).coerceAtLeast(360f)
+    val worldH = ((maxY - minY) + margin * 2f).coerceAtLeast(240f)
+    val totalWorldH = worldH + if (includeFooter) footerWorldH else 0f
+    val captureScale = minOf(
+        EXPORT_TARGET_SCALE,
+        EXPORT_MAX_DIMENSION_PX / worldW,
+        EXPORT_MAX_DIMENSION_PX / totalWorldH
+    ).coerceAtLeast(1.0f)
+
+    return PendingExportCapture(
+        format = format,
+        share = share,
+        targetUri = targetUri,
+        includeGrid = includeGrid,
+        includeFooter = includeFooter,
+        elements = elements,
+        title = title,
+        originX = originX,
+        originY = originY,
+        worldW = worldW,
+        worldH = worldH,
+        footerWorldH = footerWorldH,
+        captureScale = captureScale
+    )
+}
+
 private fun PreLabDragTarget.elementIdOrNull(): String? = when (this) {
     is PreLabDragTarget.MoveItem -> id
     is PreLabDragTarget.ResizeBox -> id
@@ -1105,7 +1443,7 @@ private fun PreLabDragTarget.elementIdOrNull(): String? = when (this) {
 private fun hitTestSelectedHandles(
     selected: PreLabElement,
     screenPos: Offset,
-    measuredWorldHeight: Float?,
+    measuredWorldSize: Pair<Float, Float>?,
     handleRadiusPx: Float,
     selectionPadPx: Float,
     toScreen: (Float, Float) -> Offset
@@ -1125,8 +1463,12 @@ private fun hitTestSelectedHandles(
             else -> null
         }
     } else {
-        val effH = maxOf(selected.height, measuredWorldHeight ?: selected.height)
-        val corner = toScreen(selected.x + selected.width, selected.y + effH) + Offset(selectionPadPx, selectionPadPx)
+        val effW = measuredWorldSize?.first ?: when (selected) {
+            is PreLabElement.ReagentTableElement -> selected.effectiveWidth()
+            else -> selected.width
+        }
+        val effH = measuredWorldSize?.second ?: selected.height
+        val corner = toScreen(selected.x + effW, selected.y + effH) + Offset(selectionPadPx, selectionPadPx)
         if (near(screenPos, corner)) PreLabDragTarget.ResizeBox(selected.id) else null
     }
 }
@@ -1134,7 +1476,7 @@ private fun hitTestSelectedHandles(
 private fun hitTestTopmostElement(
     elements: List<PreLabElement>,
     worldPos: Offset,
-    measuredHeights: Map<String, Float>,
+    measuredSizes: Map<String, Pair<Float, Float>>,
     arrowSlopWorld: Float,
     boxPadWorld: Float
 ): PreLabElement? {
@@ -1143,8 +1485,13 @@ private fun hitTestTopmostElement(
         if (el is PreLabElement.ArrowConnectorElement) {
             if (distanceToArrowWorld(worldPos, el) <= arrowSlopWorld) return el
         } else {
-            val effH = maxOf(el.height, measuredHeights[el.id] ?: el.height)
-            val insideX = worldPos.x >= el.x - boxPadWorld && worldPos.x <= el.x + el.width + boxPadWorld
+            val measured = measuredSizes[el.id]
+            val effW = measured?.first ?: when (el) {
+                is PreLabElement.ReagentTableElement -> el.effectiveWidth()
+                else -> el.width
+            }
+            val effH = measured?.second ?: el.height
+            val insideX = worldPos.x >= el.x - boxPadWorld && worldPos.x <= el.x + effW + boxPadWorld
             val insideY = worldPos.y >= el.y - boxPadWorld && worldPos.y <= el.y + effH + boxPadWorld
             if (insideX && insideY) return el
         }

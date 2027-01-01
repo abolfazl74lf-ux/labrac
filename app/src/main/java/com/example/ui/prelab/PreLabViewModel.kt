@@ -78,6 +78,7 @@ object PreLabCanvasReducer {
     const val MIN_ELEMENT_HEIGHT = 44f
     const val MIN_SAFETY_WIDTH = 180f
     const val MIN_SAFETY_HEIGHT = 88f
+    const val MIN_TABLE_WIDTH = 200f
 
     fun pushUndo(state: PreLabUiState, nextElements: List<PreLabElement>): PreLabUiState {
         val nextUndo = (state.undoStack + listOf(state.elements)).takeLast(MAX_UNDO_HISTORY)
@@ -128,6 +129,74 @@ object PreLabCanvasReducer {
     }
 
     /**
+     * Stably orders [elements] by ascending [PreLabElement.zIndex] and normalizes indices to `0..N-1`
+     * so repeated Arrange actions never cause unbounded growth or ambiguous ties.
+     */
+    fun normalizeZIndices(elements: List<PreLabElement>): List<PreLabElement> {
+        if (elements.isEmpty()) return emptyList()
+        return elements
+            .withIndex()
+            .sortedWith(compareBy<IndexedValue<PreLabElement>> { it.value.zIndex }.thenBy { it.index })
+            .mapIndexed { newZ, indexed -> indexed.value.copyTransform(zIndex = newZ) }
+    }
+
+    fun canBringForward(elements: List<PreLabElement>, elementId: String): Boolean {
+        val ordered = normalizeZIndices(elements)
+        val idx = ordered.indexOfFirst { it.id == elementId }
+        return idx != -1 && idx < ordered.lastIndex
+    }
+
+    fun canSendBackward(elements: List<PreLabElement>, elementId: String): Boolean {
+        val ordered = normalizeZIndices(elements)
+        val idx = ordered.indexOfFirst { it.id == elementId }
+        return idx > 0
+    }
+
+    fun bringToFront(state: PreLabUiState, elementId: String): PreLabUiState {
+        val ordered = normalizeZIndices(state.elements)
+        val idx = ordered.indexOfFirst { it.id == elementId }
+        if (idx == -1 || idx == ordered.lastIndex) return state
+        val target = ordered[idx]
+        val reordered = (ordered.filterIndexed { i, _ -> i != idx } + target)
+            .mapIndexed { newZ, el -> el.copyTransform(zIndex = newZ) }
+        return pushUndo(state, reordered)
+    }
+
+    fun sendToBack(state: PreLabUiState, elementId: String): PreLabUiState {
+        val ordered = normalizeZIndices(state.elements)
+        val idx = ordered.indexOfFirst { it.id == elementId }
+        if (idx <= 0) return state
+        val target = ordered[idx]
+        val reordered = (listOf(target) + ordered.filterIndexed { i, _ -> i != idx })
+            .mapIndexed { newZ, el -> el.copyTransform(zIndex = newZ) }
+        return pushUndo(state, reordered)
+    }
+
+    fun bringForward(state: PreLabUiState, elementId: String): PreLabUiState {
+        val ordered = normalizeZIndices(state.elements).toMutableList()
+        val idx = ordered.indexOfFirst { it.id == elementId }
+        if (idx == -1 || idx == ordered.lastIndex) return state
+        val current = ordered[idx]
+        val above = ordered[idx + 1]
+        ordered[idx] = above
+        ordered[idx + 1] = current
+        val reordered = ordered.mapIndexed { newZ, el -> el.copyTransform(zIndex = newZ) }
+        return pushUndo(state, reordered)
+    }
+
+    fun sendBackward(state: PreLabUiState, elementId: String): PreLabUiState {
+        val ordered = normalizeZIndices(state.elements).toMutableList()
+        val idx = ordered.indexOfFirst { it.id == elementId }
+        if (idx <= 0) return state
+        val current = ordered[idx]
+        val below = ordered[idx - 1]
+        ordered[idx - 1] = current
+        ordered[idx] = below
+        val reordered = ordered.mapIndexed { newZ, el -> el.copyTransform(zIndex = newZ) }
+        return pushUndo(state, reordered)
+    }
+
+    /**
      * Moves any canvas element (including ArrowConnectorElement + its endpoints & curve handle)
      * by an incremental world-space delta WITHOUT clamping to a small fixed page or spamming undo.
      */
@@ -165,6 +234,8 @@ object PreLabCanvasReducer {
 
     /**
      * Resizes any box-like element incrementally during a live resize-handle drag (no undo spam).
+     * Only [PreLabElement.ImageElement] resizes in 2D (preserving aspect ratio); text/step/safety/table
+     * cards resize horizontally while their height hugs actual content automatically.
      */
     fun resizeItemBy(state: PreLabUiState, elementId: String, dw: Float, dh: Float): PreLabUiState {
         if (dw == 0f && dh == 0f) return state
@@ -173,7 +244,11 @@ object PreLabCanvasReducer {
         val existing = state.elements[idx]
         if (existing is PreLabElement.ArrowConnectorElement) return state
 
-        val minW = if (existing is PreLabElement.SafetyBadgeElement) MIN_SAFETY_WIDTH else MIN_ELEMENT_WIDTH
+        val minW = when (existing) {
+            is PreLabElement.SafetyBadgeElement -> MIN_SAFETY_WIDTH
+            is PreLabElement.ReagentTableElement -> MIN_TABLE_WIDTH
+            else -> MIN_ELEMENT_WIDTH
+        }
         val minH = if (existing is PreLabElement.SafetyBadgeElement) MIN_SAFETY_HEIGHT else MIN_ELEMENT_HEIGHT
         val (nextW, nextH) = if (existing is PreLabElement.ImageElement && existing.height > 1f) {
             val aspect = existing.width / existing.height
@@ -183,7 +258,7 @@ object PreLabCanvasReducer {
             val clampedW = maxOf(scaledW, minW, minH * aspect)
             clampedW to (clampedW / aspect)
         } else {
-            (existing.width + dw).coerceAtLeast(minW) to (existing.height + dh).coerceAtLeast(minH)
+            (existing.width + dw).coerceAtLeast(minW) to existing.height
         }
         if (nextW == existing.width && nextH == existing.height) return state
 
@@ -279,14 +354,21 @@ object PreLabCanvasReducer {
                 newControlX = if (existing.hasCustomControl) snap(existing.controlX) else existing.controlX,
                 newControlY = if (existing.hasCustomControl) snap(existing.controlY) else existing.controlY
             )
+            is PreLabElement.ImageElement -> existing.copyTransform(
+                x = snap(existing.x),
+                y = snap(existing.y),
+                width = snap(existing.width).coerceAtLeast(MIN_ELEMENT_WIDTH),
+                height = snap(existing.height).coerceAtLeast(MIN_ELEMENT_HEIGHT)
+            )
             else -> existing.copyTransform(
                 x = snap(existing.x),
                 y = snap(existing.y),
                 width = snap(existing.width).coerceAtLeast(
-                    if (existing is PreLabElement.SafetyBadgeElement) MIN_SAFETY_WIDTH else MIN_ELEMENT_WIDTH
-                ),
-                height = snap(existing.height).coerceAtLeast(
-                    if (existing is PreLabElement.SafetyBadgeElement) MIN_SAFETY_HEIGHT else MIN_ELEMENT_HEIGHT
+                    when (existing) {
+                        is PreLabElement.SafetyBadgeElement -> MIN_SAFETY_WIDTH
+                        is PreLabElement.ReagentTableElement -> MIN_TABLE_WIDTH
+                        else -> MIN_ELEMENT_WIDTH
+                    }
                 )
             )
         }
@@ -532,6 +614,38 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
         _uiState.update { PreLabCanvasReducer.deleteElement(it, elementId) }
     }
 
+    fun bringToFront(elementId: String) {
+        val before = _uiState.value.elements
+        _uiState.update { PreLabCanvasReducer.bringToFront(it, elementId) }
+        if (_uiState.value.elements !== before) {
+            saveCurrentSheetNow(showToast = false)
+        }
+    }
+
+    fun bringForward(elementId: String) {
+        val before = _uiState.value.elements
+        _uiState.update { PreLabCanvasReducer.bringForward(it, elementId) }
+        if (_uiState.value.elements !== before) {
+            saveCurrentSheetNow(showToast = false)
+        }
+    }
+
+    fun sendBackward(elementId: String) {
+        val before = _uiState.value.elements
+        _uiState.update { PreLabCanvasReducer.sendBackward(it, elementId) }
+        if (_uiState.value.elements !== before) {
+            saveCurrentSheetNow(showToast = false)
+        }
+    }
+
+    fun sendToBack(elementId: String) {
+        val before = _uiState.value.elements
+        _uiState.update { PreLabCanvasReducer.sendToBack(it, elementId) }
+        if (_uiState.value.elements !== before) {
+            saveCurrentSheetNow(showToast = false)
+        }
+    }
+
     fun beginGesture(elementId: String? = null) {
         _uiState.update { state ->
             val withSelection = if (elementId != null) state.copy(selectedElementId = elementId) else state
@@ -709,6 +823,8 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
         val targetY = if (centerY != null) centerY - dispH / 2f else 220f
 
         val label = result.label.trim().takeIf { it.isNotEmpty() }
+        val isDiagramTransparent = result.sourceType == PreLabImageSource.MOLSKETCH ||
+            result.sourceType == PreLabImageSource.LABSETUP
         val element = PreLabElement.ImageElement(
             x = targetX,
             y = targetY,
@@ -716,7 +832,9 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
             height = dispH,
             localFilePath = result.imageFilePath,
             sourceType = result.sourceType,
-            caption = label
+            caption = label,
+            isTransparent = isDiagramTransparent,
+            showBorder = !isDiagramTransparent
         )
         addElement(element)
         val sourceLabel = when (result.sourceType) {
@@ -740,6 +858,8 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
             bitmapHeight = dims?.second ?: 220
         )
         val offset = ((_uiState.value.elements.size % 6) * 24f)
+        val isDiagramTransparent = sourceType == PreLabImageSource.MOLSKETCH ||
+            sourceType == PreLabImageSource.LABSETUP
         val element = PreLabElement.ImageElement(
             x = 120f + offset,
             y = 260f + offset,
@@ -747,7 +867,9 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
             height = dispH,
             localFilePath = localFilePath,
             sourceType = sourceType,
-            caption = caption?.trim()?.takeIf { it.isNotEmpty() }
+            caption = caption?.trim()?.takeIf { it.isNotEmpty() },
+            isTransparent = isDiagramTransparent,
+            showBorder = !isDiagramTransparent
         )
         addElement(element)
         val sourceLabel = when (sourceType) {
@@ -760,7 +882,89 @@ class PreLabViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // --- Export Actions (SAF + Share Intent) ---
+    // --- Export Actions (1:1 High-Res Compose Capture -> SAF / Share Intent) ---
+
+    fun exportCapturedPngToUri(uri: Uri, bitmap: Bitmap) {
+        _uiState.update { it.copy(exportState = PreLabExportState.Exporting) }
+        viewModelScope.launch {
+            val result = PreLabExporter.saveBitmapAsPngToUri(
+                context = getApplication(),
+                uri = uri,
+                bitmap = bitmap
+            )
+            _uiState.update { state ->
+                state.copy(
+                    exportState = result.fold(
+                        onSuccess = { PreLabExportState.Saved("PNG") },
+                        onFailure = { PreLabExportState.Error(it.message ?: "PNG export failed.") }
+                    )
+                )
+            }
+        }
+    }
+
+    fun exportCapturedPdfToUri(uri: Uri, bitmap: Bitmap) {
+        _uiState.update { it.copy(exportState = PreLabExportState.Exporting) }
+        viewModelScope.launch {
+            val result = PreLabExporter.saveBitmapAsPdfToUri(
+                context = getApplication(),
+                uri = uri,
+                bitmap = bitmap
+            )
+            _uiState.update { state ->
+                state.copy(
+                    exportState = result.fold(
+                        onSuccess = { PreLabExportState.Saved("PDF") },
+                        onFailure = { PreLabExportState.Error(it.message ?: "PDF export failed.") }
+                    )
+                )
+            }
+        }
+    }
+
+    fun shareCapturedPng(bitmap: Bitmap) {
+        val snapshot = _uiState.value
+        _uiState.update { it.copy(exportState = PreLabExportState.Exporting) }
+        viewModelScope.launch {
+            val result = PreLabExporter.createShareBitmapPngIntent(
+                context = getApplication(),
+                sheetTitle = snapshot.title,
+                bitmap = bitmap
+            )
+            _uiState.update { state ->
+                state.copy(
+                    exportState = result.fold(
+                        onSuccess = { PreLabExportState.ReadyToShare(it, "PNG") },
+                        onFailure = { PreLabExportState.Error(it.message ?: "PNG share failed.") }
+                    )
+                )
+            }
+        }
+    }
+
+    fun shareCapturedPdf(bitmap: Bitmap) {
+        val snapshot = _uiState.value
+        _uiState.update { it.copy(exportState = PreLabExportState.Exporting) }
+        viewModelScope.launch {
+            val result = PreLabExporter.createShareBitmapPdfIntent(
+                context = getApplication(),
+                sheetTitle = snapshot.title,
+                bitmap = bitmap
+            )
+            _uiState.update { state ->
+                state.copy(
+                    exportState = result.fold(
+                        onSuccess = { PreLabExportState.ReadyToShare(it, "PDF") },
+                        onFailure = { PreLabExportState.Error(it.message ?: "PDF share failed.") }
+                    )
+                )
+            }
+        }
+    }
+
+    fun reportExportError(message: String) {
+        _uiState.update { it.copy(exportState = PreLabExportState.Error(message)) }
+    }
 
     fun exportPngToUri(uri: Uri) {
         val snapshot = _uiState.value

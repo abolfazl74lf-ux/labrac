@@ -187,8 +187,8 @@ class EducationCatalogAndProgressTest {
         assertEquals(35, defaults.bgOpacityPercent)
         assertEquals(0x59000000, defaults.computedBgArgb)
         assertEquals(com.example.ui.education.SubtitleEdgeStyle.OUTLINE, defaults.edgeStyle)
-        assertEquals(com.example.ui.education.SubtitlePosition.OVERLAY, defaults.position)
-        assertEquals(0, defaults.bottomOffsetDp)
+        assertEquals(1.0f, defaults.fontSizeScale, 1e-4f)
+        assertEquals(0.86f, defaults.subtitleYFraction, 1e-4f)
 
         val defaultStyle = defaults.toCaptionStyleCompat()
         assertEquals(androidx.media3.ui.CaptionStyleCompat.EDGE_TYPE_OUTLINE, defaultStyle.edgeType)
@@ -202,8 +202,8 @@ class EducationCatalogAndProgressTest {
             bgColorArgb = 0xFF0D1B2A.toInt(),
             bgOpacityPercent = 100,
             edgeStyle = com.example.ui.education.SubtitleEdgeStyle.DROP_SHADOW,
-            position = com.example.ui.education.SubtitlePosition.BELOW_VIDEO,
-            bottomOffsetDp = 24
+            fontSizeScale = 1.25f,
+            subtitleYFraction = 0.14f
         )
         assertEquals(0xFF0D1B2A.toInt(), custom.computedBgArgb)
         assertEquals(
@@ -218,8 +218,15 @@ class EducationCatalogAndProgressTest {
         com.example.ui.education.SubtitleAppearanceStore.save(context, custom)
         assertEquals(custom, com.example.ui.education.SubtitleAppearanceStore.load(context))
 
-        com.example.ui.education.SubtitleAppearanceStore.save(context, custom.copy(bottomOffsetDp = 120))
-        assertEquals(48, com.example.ui.education.SubtitleAppearanceStore.load(context).bottomOffsetDp)
+        com.example.ui.education.SubtitleAppearanceStore.save(context, custom.copy(subtitleYFraction = 2.0f, fontSizeScale = 5.0f))
+        val clampedHigh = com.example.ui.education.SubtitleAppearanceStore.load(context)
+        assertEquals(0.92f, clampedHigh.subtitleYFraction, 1e-4f)
+        assertEquals(1.4f, clampedHigh.fontSizeScale, 1e-4f)
+
+        com.example.ui.education.SubtitleAppearanceStore.save(context, custom.copy(subtitleYFraction = -0.5f, fontSizeScale = 0.2f))
+        val clampedLow = com.example.ui.education.SubtitleAppearanceStore.load(context)
+        assertEquals(0.06f, clampedLow.subtitleYFraction, 1e-4f)
+        assertEquals(0.8f, clampedLow.fontSizeScale, 1e-4f)
 
         com.example.ui.education.SubtitleAppearanceStore.save(context, defaults)
         assertEquals(defaults, com.example.ui.education.SubtitleAppearanceStore.load(context))

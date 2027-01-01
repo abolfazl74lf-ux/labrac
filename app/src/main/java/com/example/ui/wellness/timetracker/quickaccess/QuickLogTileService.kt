@@ -8,12 +8,14 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import androidx.annotation.RequiresApi
 import com.example.R
+import com.example.ui.wellness.timetracker.service.TimeTrackerController
 import com.example.ui.wellness.timetracker.service.TimeTrackerStateHolder
-import com.example.ui.wellness.timetracker.service.TimerPhase
+import com.example.ui.wellness.timetracker.service.TimerStatus
 
 /**
  * Android Quick Settings tile for one-pull access to the Research & Study Time Tracker.
- * Displays the active task/elapsed time when running and launches [QuickLogActivity].
+ * Hydrates from [TimeTrackerController] so displayed elapsed time always matches the single
+ * persisted source of truth.
  */
 @RequiresApi(Build.VERSION_CODES.N)
 class QuickLogTileService : TileService() {
@@ -52,32 +54,45 @@ class QuickLogTileService : TileService() {
 
     private fun refreshTile() {
         val tile = qsTile ?: return
-        val state = TimeTrackerStateHolder.state.value
-        tile.icon = Icon.createWithResource(this, R.drawable.ic_quick_timer)
+        val nowWall = System.currentTimeMillis()
+        val state = TimeTrackerController.hydrate(this, nowWall)
+        val formattedTime = TimeTrackerStateHolder.formatElapsed(state.displayElapsedSeconds(nowWall))
+        tile.icon = Icon.createWithResource(this, R.drawable.ic_stat_labrac_timer)
 
-        when (state.phase) {
-            TimerPhase.RUNNING -> {
+        when (state.status) {
+            TimerStatus.FOCUSING -> {
                 tile.state = Tile.STATE_ACTIVE
                 tile.label = state.taskTitle.ifBlank { getString(R.string.tile_quick_log_label) }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = TimeTrackerStateHolder.formatElapsed(state.displayElapsedSeconds)
+                    tile.subtitle = formattedTime
                 }
             }
-            TimerPhase.DISTRACTION -> {
+            TimerStatus.POMODORO_BREAK -> {
                 tile.state = Tile.STATE_ACTIVE
-                tile.label = state.pauseReason ?: "Distraction"
+                tile.label = "Break • C${state.pomodoroCycle}"
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = TimeTrackerStateHolder.formatElapsed(state.displayElapsedSeconds)
+                    tile.subtitle = formattedTime
                 }
             }
-            TimerPhase.PAUSED -> {
+            TimerStatus.DISTRACTION -> {
+                tile.state = Tile.STATE_ACTIVE
+                tile.label = state.distractionReason?.takeIf { it.isNotBlank() } ?: "Distraction"
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    tile.subtitle = formattedTime
+                }
+            }
+            TimerStatus.PAUSED -> {
                 tile.state = Tile.STATE_INACTIVE
                 tile.label = state.taskTitle.ifBlank { getString(R.string.tile_quick_log_label) }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    tile.subtitle = "Paused • ${TimeTrackerStateHolder.formatElapsed(state.displayElapsedSeconds)}"
+                    tile.subtitle = if (state.isAwaitingTransition) {
+                        if (state.isPomodoroBreak) "Break finished" else "Focus finished"
+                    } else {
+                        "Paused • $formattedTime"
+                    }
                 }
             }
-            TimerPhase.IDLE -> {
+            TimerStatus.IDLE -> {
                 tile.state = Tile.STATE_INACTIVE
                 tile.label = getString(R.string.tile_quick_log_label)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

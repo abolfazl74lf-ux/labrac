@@ -112,6 +112,145 @@ data class ReagentRow(
 )
 
 /**
+ * Color preset for Pre-Lab cards (Transparent, White, plus 6 soft lab-friendly tints).
+ */
+data class PreLabCardColorPreset(
+    val id: String,
+    val label: String,
+    val bgColorHex: Long,
+    val borderColorHex: Long,
+    val isTransparent: Boolean = false
+)
+
+object PreLabCardStylePresets {
+    val TRANSPARENT = PreLabCardColorPreset(
+        id = "transparent",
+        label = "None",
+        bgColorHex = 0x00000000L,
+        borderColorHex = 0xFFCBD5E1L,
+        isTransparent = true
+    )
+    val WHITE = PreLabCardColorPreset(
+        id = "white",
+        label = "White",
+        bgColorHex = 0xFFFFFFFFL,
+        borderColorHex = 0xFFCBD5E1L
+    )
+    val SOFT_BLUE = PreLabCardColorPreset(
+        id = "blue",
+        label = "Blue",
+        bgColorHex = 0xFFEBF4FFL,
+        borderColorHex = 0xFF93C5FDL
+    )
+    val SOFT_MINT = PreLabCardColorPreset(
+        id = "mint",
+        label = "Mint",
+        bgColorHex = 0xFFECFDF5L,
+        borderColorHex = 0xFF6EE7B7L
+    )
+    val SOFT_AMBER = PreLabCardColorPreset(
+        id = "amber",
+        label = "Amber",
+        bgColorHex = 0xFFFFFBEBL,
+        borderColorHex = 0xFFFCD34DL
+    )
+    val SOFT_ROSE = PreLabCardColorPreset(
+        id = "rose",
+        label = "Rose",
+        bgColorHex = 0xFFFFF1F2L,
+        borderColorHex = 0xFFFDA4AFL
+    )
+    val SOFT_LAVENDER = PreLabCardColorPreset(
+        id = "lavender",
+        label = "Lavender",
+        bgColorHex = 0xFFF5F3FFL,
+        borderColorHex = 0xFFC4B5FDL
+    )
+    val SOFT_SLATE = PreLabCardColorPreset(
+        id = "slate",
+        label = "Slate",
+        bgColorHex = 0xFFF1F5F9L,
+        borderColorHex = 0xFFCBD5E1L
+    )
+
+    val all: List<PreLabCardColorPreset> = listOf(
+        TRANSPARENT,
+        WHITE,
+        SOFT_BLUE,
+        SOFT_MINT,
+        SOFT_AMBER,
+        SOFT_ROSE,
+        SOFT_LAVENDER,
+        SOFT_SLATE
+    )
+}
+
+data class PreLabTableHeaderPreset(
+    val id: String,
+    val label: String,
+    val colorHex: Long,
+    val isTransparent: Boolean = false
+)
+
+object PreLabTableHeaderPresets {
+    val DARK_SLATE = PreLabTableHeaderPreset("dark_slate", "Slate", 0xFF0F172AL)
+    val LAB_PURPLE = PreLabTableHeaderPreset("lab_purple", "Purple", 0xFF6D28D9L)
+    val NAVY_BLUE = PreLabTableHeaderPreset("navy_blue", "Navy", 0xFF1E3A8AL)
+    val FOREST_TEAL = PreLabTableHeaderPreset("forest_teal", "Teal", 0xFF0F766EL)
+    val MINIMAL = PreLabTableHeaderPreset("minimal", "Minimal", 0x00000000L, isTransparent = true)
+
+    val all: List<PreLabTableHeaderPreset> = listOf(
+        DARK_SLATE,
+        LAB_PURPLE,
+        NAVY_BLUE,
+        FOREST_TEAL,
+        MINIMAL
+    )
+}
+
+data class PreLabTableTemplate(
+    val id: String,
+    val label: String,
+    val columns: List<String>,
+    val rows: List<List<String>>
+)
+
+object PreLabTableTemplates {
+    val REAGENTS = PreLabTableTemplate(
+        id = "reagents",
+        label = "Reagents",
+        columns = listOf("Reagent", "MW", "Amount", "Eq."),
+        rows = listOf(
+            listOf("Substrate", "—", "1.0 mmol", "1.0"),
+            listOf("Reagent", "—", "1.2 mmol", "1.2"),
+            listOf("Solvent", "—", "10 mL", "—")
+        )
+    )
+    val CONDITIONS = PreLabTableTemplate(
+        id = "conditions",
+        label = "Conditions",
+        columns = listOf("Parameter", "Target", "Actual", "Notes"),
+        rows = listOf(
+            listOf("Temperature", "80 °C", "—", "Oil bath"),
+            listOf("Atmosphere", "N₂", "—", "Dry flask"),
+            listOf("Time", "2 h", "—", "Monitor TLC")
+        )
+    )
+    val YIELD_ANALYSIS = PreLabTableTemplate(
+        id = "yield_analysis",
+        label = "Yield & Analysis",
+        columns = listOf("Metric", "Expected", "Observed", "Status"),
+        rows = listOf(
+            listOf("Mass / Yield", "— g", "—", "Pending"),
+            listOf("TLC Rf", "—", "—", "—"),
+            listOf("MP / NMR", "—", "—", "—")
+        )
+    )
+
+    val all: List<PreLabTableTemplate> = listOf(REAGENTS, CONDITIONS, YIELD_ANALYSIS)
+}
+
+/**
  * World-space bounding rectangle used for auto-expanding canvas bounds, Fit All, and Smart Export.
  */
 data class PreLabRect(
@@ -160,7 +299,9 @@ sealed class PreLabElement {
         val isBold: Boolean = false,
         val fontSizeSp: Float = 14f,
         val backgroundColor: Long = 0xFFFFFFFFL,
-        val borderColor: Long = 0xFFCBD5E1L
+        val borderColor: Long = 0xFFCBD5E1L,
+        val isTransparent: Boolean = false,
+        val showBorder: Boolean = true
     ) : PreLabElement() {
         override fun copyTransform(
             x: Float,
@@ -184,7 +325,11 @@ sealed class PreLabElement {
         val title: String,
         val details: String = "",
         val durationHint: String? = null,
-        val isChecked: Boolean = false
+        val isChecked: Boolean = false,
+        val backgroundColor: Long = 0xFFFFFFFFL,
+        val borderColor: Long = 0xFFCBD5E1L,
+        val isTransparent: Boolean = false,
+        val showBorder: Boolean = true
     ) : PreLabElement() {
         override fun copyTransform(
             x: Float,
@@ -319,7 +464,11 @@ sealed class PreLabElement {
         override val zIndex: Int = 0,
         val localFilePath: String,
         val sourceType: PreLabImageSource,
-        val caption: String? = null
+        val caption: String? = null,
+        val backgroundColor: Long = 0xFFF8FAFCL,
+        val borderColor: Long = 0xFFE2E8F0L,
+        val isTransparent: Boolean = false,
+        val showBorder: Boolean = true
     ) : PreLabElement() {
         override fun copyTransform(
             x: Float,
@@ -339,8 +488,76 @@ sealed class PreLabElement {
         override val height: Float = 220f,
         override val rotation: Float = 0f,
         override val zIndex: Int = 0,
-        val rows: List<ReagentRow> = emptyList()
+        val columns: List<String> = DEFAULT_COLUMNS,
+        val rows: List<List<String>> = emptyList(),
+        val backgroundColor: Long = 0xFFFFFFFFL,
+        val borderColor: Long = 0xFF64748BL,
+        val isTransparent: Boolean = false,
+        val showBorder: Boolean = true,
+        val headerColorHex: Long = 0xFF0F172AL,
+        val isHeaderTransparent: Boolean = false
     ) : PreLabElement() {
+
+        val safeColumns: List<String>
+            get() = columns.ifEmpty { DEFAULT_COLUMNS }
+
+        /** Returns rows guaranteed to match [safeColumns].size (padded with "" or trimmed). */
+        fun normalizedRows(): List<List<String>> {
+            val targetSize = safeColumns.size
+            return rows.map { row ->
+                when {
+                    row.size == targetSize -> row
+                    row.size < targetSize -> row + List(targetSize - row.size) { "" }
+                    else -> row.take(targetSize)
+                }
+            }
+        }
+
+        /** Preferred table width, auto-widening slightly when more than 4 columns are present. */
+        fun effectiveWidth(): Float {
+            val cols = safeColumns.size
+            return if (cols > 4) max(width, cols * 104f) else width
+        }
+
+        fun withAddedColumn(name: String = "Col ${safeColumns.size + 1}"): ReagentTableElement {
+            val nextCols = safeColumns + name
+            val nextRows = normalizedRows().map { it + "" }
+            return copy(columns = nextCols, rows = nextRows)
+        }
+
+        fun withRemovedColumn(index: Int): ReagentTableElement {
+            if (safeColumns.size <= 1 || index !in safeColumns.indices) return this
+            val nextCols = safeColumns.filterIndexed { i, _ -> i != index }
+            val nextRows = normalizedRows().map { row -> row.filterIndexed { i, _ -> i != index } }
+            return copy(columns = nextCols, rows = nextRows)
+        }
+
+        fun withRenamedColumn(index: Int, newName: String): ReagentTableElement {
+            if (index !in safeColumns.indices) return this
+            val nextCols = safeColumns.toMutableList().apply { set(index, newName) }
+            return copy(columns = nextCols, rows = normalizedRows())
+        }
+
+        fun withAddedRow(values: List<String>? = null): ReagentTableElement {
+            val targetSize = safeColumns.size
+            val newRow = if (values == null) {
+                List(targetSize) { "" }
+            } else {
+                when {
+                    values.size == targetSize -> values
+                    values.size < targetSize -> values + List(targetSize - values.size) { "" }
+                    else -> values.take(targetSize)
+                }
+            }
+            return copy(columns = safeColumns, rows = normalizedRows() + listOf(newRow))
+        }
+
+        fun withRemovedRow(index: Int): ReagentTableElement {
+            val current = normalizedRows()
+            if (current.size <= 1 || index !in current.indices) return this
+            return copy(columns = safeColumns, rows = current.filterIndexed { i, _ -> i != index })
+        }
+
         override fun copyTransform(
             x: Float,
             y: Float,
@@ -349,6 +566,31 @@ sealed class PreLabElement {
             rotation: Float,
             zIndex: Int
         ): PreLabElement = copy(x = x, y = y, width = width, height = height, rotation = rotation, zIndex = zIndex)
+
+        companion object {
+            val DEFAULT_COLUMNS: List<String> = listOf("Reagent", "MW", "Amount", "Eq.")
+
+            fun fromLegacyRows(
+                id: String = UUID.randomUUID().toString(),
+                x: Float,
+                y: Float,
+                width: Float = 600f,
+                height: Float = 220f,
+                rotation: Float = 0f,
+                zIndex: Int = 0,
+                legacyRows: List<ReagentRow>
+            ): ReagentTableElement = ReagentTableElement(
+                id = id,
+                x = x,
+                y = y,
+                width = width,
+                height = height,
+                rotation = rotation,
+                zIndex = zIndex,
+                columns = DEFAULT_COLUMNS,
+                rows = legacyRows.map { listOf(it.name, it.mw, it.amount, it.equiv) }
+            )
+        }
     }
 
     data class SafetyBadgeElement(
@@ -364,7 +606,11 @@ sealed class PreLabElement {
          * Editable precaution text shown underneath the colored hazard header.
          * Null means "use [badgeType.defaultPrecaution]"; empty string `""` hides the body.
          */
-        val note: String? = badgeType.defaultPrecaution
+        val note: String? = badgeType.defaultPrecaution,
+        val backgroundColor: Long = 0xFFFFFFFFL,
+        val borderColor: Long = badgeType.colorHex,
+        val isTransparent: Boolean = false,
+        val showBorder: Boolean = true
     ) : PreLabElement() {
         val resolvedNote: String
             get() = note ?: badgeType.defaultPrecaution
@@ -395,6 +641,7 @@ object PreLabElementJsonCodec {
 
     private val gson = Gson()
     private val reagentListType = object : TypeToken<List<ReagentRow>>() {}.type
+    private val stringListType = object : TypeToken<List<String>>() {}.type
 
     fun encode(elements: List<PreLabElement>): String {
         val array = JsonArray()
@@ -456,7 +703,9 @@ object PreLabElementJsonCodec {
                     isBold = obj.booleanOr("isBold", false),
                     fontSizeSp = obj.floatOr("fontSizeSp", 14f).coerceIn(10f, 32f),
                     backgroundColor = obj.longOr("backgroundColor", 0xFFFFFFFFL),
-                    borderColor = obj.longOr("borderColor", 0xFFCBD5E1L)
+                    borderColor = obj.longOr("borderColor", 0xFFCBD5E1L),
+                    isTransparent = obj.booleanOr("isTransparent", false),
+                    showBorder = obj.booleanOr("showBorder", true)
                 )
                 TYPE_STEP_CARD -> PreLabElement.StepCardElement(
                     id = obj.stringOr("id", UUID.randomUUID().toString()),
@@ -470,7 +719,11 @@ object PreLabElementJsonCodec {
                     title = obj.stringOr("title", ""),
                     details = obj.stringOr("details", ""),
                     durationHint = obj.nullableString("durationHint"),
-                    isChecked = obj.booleanOr("isChecked", false)
+                    isChecked = obj.booleanOr("isChecked", false),
+                    backgroundColor = obj.longOr("backgroundColor", 0xFFFFFFFFL),
+                    borderColor = obj.longOr("borderColor", 0xFFCBD5E1L),
+                    isTransparent = obj.booleanOr("isTransparent", false),
+                    showBorder = obj.booleanOr("showBorder", true)
                 )
                 TYPE_ARROW_CONNECTOR -> {
                     val sx = obj.floatOr("startX", 0f)
@@ -511,17 +764,45 @@ object PreLabElementJsonCodec {
                         localFilePath = obj.stringOr("localFilePath", ""),
                         sourceType = runCatching { PreLabImageSource.valueOf(sourceName) }
                             .getOrDefault(PreLabImageSource.GALLERY),
-                        caption = obj.nullableString("caption")
+                        caption = obj.nullableString("caption"),
+                        backgroundColor = obj.longOr("backgroundColor", 0xFFF8FAFCL),
+                        borderColor = obj.longOr("borderColor", 0xFFE2E8F0L),
+                        isTransparent = obj.booleanOr("isTransparent", false),
+                        showBorder = obj.booleanOr("showBorder", true)
                     )
                 }
                 TYPE_REAGENT_TABLE -> {
+                    val colsEl = obj.get("columns")
+                    val decodedColumns: List<String> = if (colsEl != null && colsEl.isJsonArray) {
+                        val list = gson.fromJson<List<String>>(colsEl, stringListType).orEmpty()
+                        list.ifEmpty { PreLabElement.ReagentTableElement.DEFAULT_COLUMNS }
+                    } else {
+                        PreLabElement.ReagentTableElement.DEFAULT_COLUMNS
+                    }
+
                     val rowsEl = obj.get("rows")
-                    val rows: List<ReagentRow> = if (rowsEl != null && rowsEl.isJsonArray) {
-                        gson.fromJson<List<ReagentRow>>(rowsEl, reagentListType) ?: emptyList()
+                    val decodedRows: List<List<String>> = if (rowsEl != null && rowsEl.isJsonArray) {
+                        val arr = rowsEl.asJsonArray
+                        val hasLegacyObjects = arr.any { it.isJsonObject }
+                        if (hasLegacyObjects) {
+                            val legacy = gson.fromJson<List<ReagentRow>>(arr, reagentListType) ?: emptyList()
+                            legacy.map { listOf(it.name, it.mw, it.amount, it.equiv) }
+                        } else {
+                            arr.mapNotNull { rowEl ->
+                                if (rowEl.isJsonArray) {
+                                    rowEl.asJsonArray.map { cell ->
+                                        if (cell.isJsonNull) "" else cell.asString
+                                    }
+                                } else {
+                                    null
+                                }
+                            }
+                        }
                     } else {
                         emptyList()
                     }
-                    PreLabElement.ReagentTableElement(
+
+                    val baseTable = PreLabElement.ReagentTableElement(
                         id = obj.stringOr("id", UUID.randomUUID().toString()),
                         x = obj.floatOr("x", 0f),
                         y = obj.floatOr("y", 0f),
@@ -529,8 +810,16 @@ object PreLabElementJsonCodec {
                         height = obj.floatOr("height", 220f),
                         rotation = obj.floatOr("rotation", 0f),
                         zIndex = obj.intOr("zIndex", 0),
-                        rows = rows
+                        columns = decodedColumns,
+                        rows = decodedRows,
+                        backgroundColor = obj.longOr("backgroundColor", 0xFFFFFFFFL),
+                        borderColor = obj.longOr("borderColor", 0xFF64748BL),
+                        isTransparent = obj.booleanOr("isTransparent", false),
+                        showBorder = obj.booleanOr("showBorder", true),
+                        headerColorHex = obj.longOr("headerColorHex", 0xFF0F172AL),
+                        isHeaderTransparent = obj.booleanOr("isHeaderTransparent", false)
                     )
+                    baseTable.copy(rows = baseTable.normalizedRows())
                 }
                 TYPE_SAFETY_BADGE -> {
                     val badgeName = obj.stringOr("badgeType", SafetyBadgeType.FUME_HOOD.name)
@@ -551,7 +840,11 @@ object PreLabElementJsonCodec {
                         rotation = obj.floatOr("rotation", 0f),
                         zIndex = obj.intOr("zIndex", 0),
                         badgeType = resolvedBadge,
-                        note = decodedNote
+                        note = decodedNote,
+                        backgroundColor = obj.longOr("backgroundColor", 0xFFFFFFFFL),
+                        borderColor = obj.longOr("borderColor", resolvedBadge.colorHex),
+                        isTransparent = obj.booleanOr("isTransparent", false),
+                        showBorder = obj.booleanOr("showBorder", true)
                     )
                 }
                 else -> null
@@ -750,11 +1043,12 @@ object PreLabCanvasDefaults {
                 width = 904f,
                 height = 240f,
                 zIndex = 4,
+                columns = PreLabElement.ReagentTableElement.DEFAULT_COLUMNS,
                 rows = listOf(
-                    ReagentRow(name = "Substrate A (limiting)", mw = "—", amount = "1.0 mmol", equiv = "1.0"),
-                    ReagentRow(name = "Reagent B", mw = "—", amount = "1.2 mmol", equiv = "1.2"),
-                    ReagentRow(name = "Catalyst / Base", mw = "—", amount = "0.1 mmol", equiv = "0.1"),
-                    ReagentRow(name = "Anhydrous Solvent", mw = "—", amount = "10 mL", equiv = "—")
+                    listOf("Substrate A (limiting)", "—", "1.0 mmol", "1.0"),
+                    listOf("Reagent B", "—", "1.2 mmol", "1.2"),
+                    listOf("Catalyst / Base", "—", "0.1 mmol", "0.1"),
+                    listOf("Anhydrous Solvent", "—", "10 mL", "—")
                 )
             ),
             PreLabElement.TextBoxElement(

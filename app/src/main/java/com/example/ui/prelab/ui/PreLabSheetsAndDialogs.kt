@@ -1,7 +1,9 @@
 package com.example.ui.prelab.ui
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,8 +25,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Biotech
 import androidx.compose.material.icons.outlined.Close
@@ -34,6 +38,7 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.PictureAsPdf
 import androidx.compose.material.icons.outlined.Save
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ViewColumn
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -58,27 +63,38 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.example.data.db.LabTask
 import com.example.ui.calculators.structure.SavedProject
 import com.example.ui.prelab.bridge.PreLabSavedAsset
 import com.example.ui.prelab.data.ArrowStyle
-import com.example.ui.prelab.data.PreLabCanvasDefaults
+import com.example.ui.prelab.data.PreLabCardStylePresets
 import com.example.ui.prelab.data.PreLabElement
-import com.example.ui.prelab.data.ReagentRow
+import com.example.ui.prelab.data.PreLabTableHeaderPresets
+import com.example.ui.prelab.data.PreLabTableTemplates
 import com.example.ui.prelab.data.SafetyBadgeType
 
 /**
@@ -482,10 +498,14 @@ private fun ImportBigOptionCard(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PreLabExportBottomSheet(
-    onSavePdf: () -> Unit,
-    onSharePdf: () -> Unit,
-    onSavePng: () -> Unit,
-    onSharePng: () -> Unit,
+    includeGrid: Boolean,
+    includeFooter: Boolean,
+    onToggleIncludeGrid: (Boolean) -> Unit,
+    onToggleIncludeFooter: (Boolean) -> Unit,
+    onSavePng: (includeGrid: Boolean, includeFooter: Boolean) -> Unit,
+    onSharePng: (includeGrid: Boolean, includeFooter: Boolean) -> Unit,
+    onSavePdf: (includeGrid: Boolean, includeFooter: Boolean) -> Unit,
+    onSharePdf: (includeGrid: Boolean, includeFooter: Boolean) -> Unit,
     onDismiss: () -> Unit
 ) {
     ModalBottomSheet(
@@ -498,7 +518,7 @@ fun PreLabExportBottomSheet(
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
                 text = "Export Pre-Lab Sheet",
@@ -508,49 +528,150 @@ fun PreLabExportBottomSheet(
                 )
             )
             Text(
-                text = "Exports your full flowchart tightly framed (auto portrait/landscape A4 PDF or crisp PNG).",
+                text = "Captures an exact 1:1 high-resolution snapshot of your sheet in exact layer order.",
                 style = MaterialTheme.typography.bodySmall.copy(color = PreLabColors.SlateMuted)
             )
-            Spacer(modifier = Modifier.height(4.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                Button(
-                    onClick = { onDismiss(); onSavePdf() },
-                    colors = ButtonDefaults.buttonColors(containerColor = PreLabColors.Purple),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Outlined.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Save PDF")
-                }
-                OutlinedButton(
-                    onClick = { onDismiss(); onSharePdf() },
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Share PDF")
+
+            // Export appearance toggles
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = PreLabColors.SurfaceSubtle,
+                border = BorderStroke(1.dp, PreLabColors.BorderSubtle),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleIncludeGrid(!includeGrid) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("export_toggle_grid"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Include Grid Background",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PreLabColors.SlateDark
+                            )
+                            Text(
+                                text = "Off by default for clean printable output",
+                                fontSize = 11.5.sp,
+                                color = PreLabColors.SlateMuted
+                            )
+                        }
+                        Switch(
+                            checked = includeGrid,
+                            onCheckedChange = onToggleIncludeGrid
+                        )
+                    }
+                    HorizontalDivider(color = PreLabColors.BorderSubtle)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onToggleIncludeFooter(!includeFooter) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("export_toggle_footer"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                            Text(
+                                text = "Include Footer Watermark",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = PreLabColors.SlateDark
+                            )
+                            Text(
+                                text = "Adds sheet title below content bounds",
+                                fontSize = 11.5.sp,
+                                color = PreLabColors.SlateMuted
+                            )
+                        }
+                        Switch(
+                            checked = includeFooter,
+                            onCheckedChange = onToggleIncludeFooter
+                        )
+                    }
                 }
             }
+
+            // High-Res PNG
+            Text(
+                text = "High-Res PNG",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    color = PreLabColors.SlateDark
+                )
+            )
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                OutlinedButton(
-                    onClick = { onDismiss(); onSavePng() },
+                Button(
+                    onClick = { onDismiss(); onSavePng(includeGrid, includeFooter) },
+                    colors = ButtonDefaults.buttonColors(containerColor = PreLabColors.Purple),
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("export_save_png")
                 ) {
                     Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Save PNG")
+                    Text("Save PNG", maxLines = 1)
                 }
                 OutlinedButton(
-                    onClick = { onDismiss(); onSharePng() },
+                    onClick = { onDismiss(); onSharePng(includeGrid, includeFooter) },
                     shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("export_share_png")
                 ) {
                     Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Share PNG")
+                    Text("Share PNG", maxLines = 1)
+                }
+            }
+
+            // PDF Document
+            Text(
+                text = "PDF Document (Auto A4)",
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    color = PreLabColors.SlateDark
+                )
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                OutlinedButton(
+                    onClick = { onDismiss(); onSavePdf(includeGrid, includeFooter) },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, PreLabColors.PurpleBorder),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("export_save_pdf")
+                ) {
+                    Icon(
+                        Icons.Outlined.PictureAsPdf,
+                        contentDescription = null,
+                        tint = PreLabColors.Purple,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("Save PDF", color = PreLabColors.Purple, maxLines = 1)
+                }
+                OutlinedButton(
+                    onClick = { onDismiss(); onSharePdf(includeGrid, includeFooter) },
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("export_share_pdf")
+                ) {
+                    Icon(Icons.Outlined.Share, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Share PDF", maxLines = 1)
                 }
             }
         }
@@ -632,13 +753,20 @@ fun PreLabElementEditorDialog(
             var text by remember(element.id) { mutableStateOf(element.text) }
             var isBold by remember(element.id) { mutableStateOf(element.isBold) }
             var fontSizeSp by remember(element.id) { mutableFloatStateOf(element.fontSizeSp) }
+            var isTransparent by remember(element.id) { mutableStateOf(element.isTransparent) }
+            var bgHex by remember(element.id) { mutableLongStateOf(element.backgroundColor) }
+            var borderHex by remember(element.id) { mutableLongStateOf(element.borderColor) }
+            var showBorder by remember(element.id) { mutableStateOf(element.showBorder) }
             val fontOptions = remember { listOf("S" to 12f, "M" to 14f, "L" to 18f) }
 
             AlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text("Edit Text Box") },
                 text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
                         OutlinedTextField(
                             value = text,
                             onValueChange = { text = it },
@@ -674,25 +802,34 @@ fun PreLabElementEditorDialog(
                             Text("Bold text")
                             Switch(checked = isBold, onCheckedChange = { isBold = it })
                         }
+                        HorizontalDivider(color = PreLabColors.BorderSubtle)
+                        CardStylePickerSection(
+                            isTransparent = isTransparent,
+                            selectedBgHex = bgHex,
+                            showBorder = showBorder,
+                            onSelectPreset = { preset ->
+                                isTransparent = preset.isTransparent
+                                bgHex = preset.bgColorHex
+                                borderHex = preset.borderColorHex
+                            },
+                            onToggleBorder = { showBorder = it }
+                        )
                     }
                 },
                 confirmButton = {
                     TextButton(
                         onClick = {
                             val nextWidth = if (text.length > 28 && element.width < 300f) 300f else element.width
-                            val minNeededHeight = PreLabCanvasDefaults.estimateTextBoxHeight(
-                                text = text,
-                                width = nextWidth,
-                                fontSizeSp = fontSizeSp,
-                                isBold = isBold
-                            )
                             onSave(
                                 element.copy(
                                     text = text,
                                     isBold = isBold,
                                     fontSizeSp = fontSizeSp,
                                     width = nextWidth,
-                                    height = maxOf(element.height, minNeededHeight)
+                                    backgroundColor = bgHex,
+                                    borderColor = borderHex,
+                                    isTransparent = isTransparent,
+                                    showBorder = showBorder
                                 )
                             )
                         }
@@ -709,12 +846,17 @@ fun PreLabElementEditorDialog(
             var details by remember(element.id) { mutableStateOf(element.details) }
             var duration by remember(element.id) { mutableStateOf(element.durationHint.orEmpty()) }
             var checked by remember(element.id) { mutableStateOf(element.isChecked) }
+            var isTransparent by remember(element.id) { mutableStateOf(element.isTransparent) }
+            var bgHex by remember(element.id) { mutableLongStateOf(element.backgroundColor) }
+            var borderHex by remember(element.id) { mutableLongStateOf(element.borderColor) }
+            var showBorder by remember(element.id) { mutableStateOf(element.showBorder) }
+
             AlertDialog(
                 onDismissRequest = onDismiss,
                 title = { Text("Edit Step ${element.stepNumber}") },
                 text = {
                     Column(
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.verticalScroll(rememberScrollState())
                     ) {
                         OutlinedTextField(
@@ -744,6 +886,18 @@ fun PreLabElementEditorDialog(
                             Checkbox(checked = checked, onCheckedChange = { checked = it })
                             Text("Mark completed (Bench Mode)")
                         }
+                        HorizontalDivider(color = PreLabColors.BorderSubtle)
+                        CardStylePickerSection(
+                            isTransparent = isTransparent,
+                            selectedBgHex = bgHex,
+                            showBorder = showBorder,
+                            onSelectPreset = { preset ->
+                                isTransparent = preset.isTransparent
+                                bgHex = preset.bgColorHex
+                                borderHex = preset.borderColorHex
+                            },
+                            onToggleBorder = { showBorder = it }
+                        )
                     }
                 },
                 confirmButton = {
@@ -754,7 +908,11 @@ fun PreLabElementEditorDialog(
                                     title = title.ifBlank { "Step ${element.stepNumber}" },
                                     details = details,
                                     durationHint = duration.trim().takeIf { it.isNotEmpty() },
-                                    isChecked = checked
+                                    isChecked = checked,
+                                    backgroundColor = bgHex,
+                                    borderColor = borderHex,
+                                    isTransparent = isTransparent,
+                                    showBorder = showBorder
                                 )
                             )
                         }
@@ -832,23 +990,53 @@ fun PreLabElementEditorDialog(
 
         is PreLabElement.ImageElement -> {
             var caption by remember(element.id) { mutableStateOf(element.caption.orEmpty()) }
+            var isTransparent by remember(element.id) { mutableStateOf(element.isTransparent) }
+            var bgHex by remember(element.id) { mutableLongStateOf(element.backgroundColor) }
+            var borderHex by remember(element.id) { mutableLongStateOf(element.borderColor) }
+            var showBorder by remember(element.id) { mutableStateOf(element.showBorder) }
+
             AlertDialog(
                 onDismissRequest = onDismiss,
-                title = { Text("Edit Image Caption") },
+                title = { Text("Edit Diagram / Image") },
                 text = {
-                    OutlinedTextField(
-                        value = caption,
-                        onValueChange = { caption = it },
-                        label = { Text("Caption (optional)") },
-                        singleLine = true,
-                        textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        modifier = Modifier.verticalScroll(rememberScrollState())
+                    ) {
+                        OutlinedTextField(
+                            value = caption,
+                            onValueChange = { caption = it },
+                            label = { Text("Caption (optional)") },
+                            singleLine = true,
+                            textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        HorizontalDivider(color = PreLabColors.BorderSubtle)
+                        CardStylePickerSection(
+                            isTransparent = isTransparent,
+                            selectedBgHex = bgHex,
+                            showBorder = showBorder,
+                            onSelectPreset = { preset ->
+                                isTransparent = preset.isTransparent
+                                bgHex = preset.bgColorHex
+                                borderHex = preset.borderColorHex
+                            },
+                            onToggleBorder = { showBorder = it }
+                        )
+                    }
                 },
                 confirmButton = {
                     TextButton(
                         onClick = {
-                            onSave(element.copy(caption = caption.trim().takeIf { it.isNotEmpty() }))
+                            onSave(
+                                element.copy(
+                                    caption = caption.trim().takeIf { it.isNotEmpty() },
+                                    backgroundColor = bgHex,
+                                    borderColor = borderHex,
+                                    isTransparent = isTransparent,
+                                    showBorder = showBorder
+                                )
+                            )
                         }
                     ) {
                         Text("Apply", color = PreLabColors.Purple)
@@ -859,101 +1047,19 @@ fun PreLabElementEditorDialog(
         }
 
         is PreLabElement.ReagentTableElement -> {
-            val editableRows = remember(element.id) {
-                mutableStateListOf<ReagentRow>().apply { addAll(element.rows) }
-            }
-            AlertDialog(
-                onDismissRequest = onDismiss,
-                title = { Text("Edit Reagent Table") },
-                text = {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 320.dp)
-                            .verticalScroll(rememberScrollState()),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        editableRows.forEachIndexed { index, row ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(PreLabColors.SurfaceSubtle, RoundedCornerShape(8.dp))
-                                    .padding(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text("Row ${index + 1}", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
-                                    IconButton(
-                                        onClick = { if (editableRows.size > 1) editableRows.removeAt(index) }
-                                    ) {
-                                        Icon(
-                                            Icons.Outlined.Delete,
-                                            contentDescription = "Remove row",
-                                            modifier = Modifier.size(18.dp),
-                                            tint = PreLabColors.SlateMuted
-                                        )
-                                    }
-                                }
-                                OutlinedTextField(
-                                    value = row.name,
-                                    onValueChange = { editableRows[index] = row.copy(name = it) },
-                                    label = { Text("Reagent") },
-                                    singleLine = true,
-                                    textStyle = LocalTextStyle.current.copy(textDirection = TextDirection.Content),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    OutlinedTextField(
-                                        value = row.mw,
-                                        onValueChange = { editableRows[index] = row.copy(mw = it) },
-                                        label = { Text("MW") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    OutlinedTextField(
-                                        value = row.amount,
-                                        onValueChange = { editableRows[index] = row.copy(amount = it) },
-                                        label = { Text("Amount") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    OutlinedTextField(
-                                        value = row.equiv,
-                                        onValueChange = { editableRows[index] = row.copy(equiv = it) },
-                                        label = { Text("Eq.") },
-                                        singleLine = true,
-                                        modifier = Modifier.weight(0.8f)
-                                    )
-                                }
-                            }
-                            HorizontalDivider()
-                        }
-                        OutlinedButton(
-                            onClick = { editableRows.add(ReagentRow(name = "New Reagent")) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Add Row")
-                        }
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { onSave(element.copy(rows = editableRows.toList())) }) {
-                        Text("Apply", color = PreLabColors.Purple)
-                    }
-                },
-                dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+            DynamicTableEditorDialog(
+                element = element,
+                onSave = onSave,
+                onDismiss = onDismiss
             )
         }
 
         is PreLabElement.SafetyBadgeElement -> {
             var picked by remember(element.id) { mutableStateOf(element.badgeType) }
             var note by remember(element.id) { mutableStateOf(element.resolvedNote) }
+            var isTransparent by remember(element.id) { mutableStateOf(element.isTransparent) }
+            var bgHex by remember(element.id) { mutableLongStateOf(element.backgroundColor) }
+            var showBorder by remember(element.id) { mutableStateOf(element.showBorder) }
 
             AlertDialog(
                 onDismissRequest = onDismiss,
@@ -1016,6 +1122,18 @@ fun PreLabElementEditorDialog(
                                 Text("Reset default", color = PreLabColors.Purple)
                             }
                         }
+
+                        HorizontalDivider(color = PreLabColors.BorderSubtle)
+                        CardStylePickerSection(
+                            isTransparent = isTransparent,
+                            selectedBgHex = bgHex,
+                            showBorder = showBorder,
+                            onSelectPreset = { preset ->
+                                isTransparent = preset.isTransparent
+                                bgHex = preset.bgColorHex
+                            },
+                            onToggleBorder = { showBorder = it }
+                        )
                     }
                 },
                 confirmButton = {
@@ -1026,8 +1144,10 @@ fun PreLabElementEditorDialog(
                                     badgeType = picked,
                                     note = note.trim(),
                                     width = element.width.coerceAtLeast(180f),
-                                    height = if (note.isBlank()) element.height.coerceAtLeast(48f)
-                                    else element.height.coerceAtLeast(88f)
+                                    backgroundColor = bgHex,
+                                    borderColor = picked.colorHex,
+                                    isTransparent = isTransparent,
+                                    showBorder = showBorder
                                 )
                             )
                         }
@@ -1037,6 +1157,555 @@ fun PreLabElementEditorDialog(
                 },
                 dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
             )
+        }
+    }
+}
+
+/**
+ * Reusable background swatch picker (Transparent checkerboard, White, 6 soft lab presets)
+ * + compact `Show Border` switch.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun CardStylePickerSection(
+    isTransparent: Boolean,
+    selectedBgHex: Long,
+    showBorder: Boolean,
+    onSelectPreset: (com.example.ui.prelab.data.PreLabCardColorPreset) -> Unit,
+    onToggleBorder: (Boolean) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Card background",
+            style = MaterialTheme.typography.labelMedium.copy(color = PreLabColors.SlateMuted)
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            PreLabCardStylePresets.all.forEach { preset ->
+                val isSelected = if (preset.isTransparent) {
+                    isTransparent
+                } else {
+                    !isTransparent && selectedBgHex == preset.bgColorHex
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .size(48.dp)
+                        .semantics { contentDescription = "${preset.label} background" }
+                        .clickable { onSelectPreset(preset) }
+                        .testTag("style_bg_${preset.id}"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(CircleShape)
+                                .border(
+                                    width = if (isSelected) 2.2.dp else 1.2.dp,
+                                    color = if (isSelected) PreLabColors.Purple else PreLabColors.BorderLight,
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (preset.isTransparent) {
+                                CheckerboardCircleFill(modifier = Modifier.matchParentSize())
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(Color(preset.bgColorHex))
+                                )
+                            }
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = PreLabColors.Purple,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(1.dp))
+                        Text(
+                            text = preset.label,
+                            fontSize = 9.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) PreLabColors.Purple else PreLabColors.SlateMuted,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "Show border",
+                style = MaterialTheme.typography.bodyMedium.copy(color = PreLabColors.SlateDark)
+            )
+            Switch(
+                checked = showBorder,
+                onCheckedChange = onToggleBorder,
+                modifier = Modifier.testTag("style_show_border_switch")
+            )
+        }
+    }
+}
+
+@Composable
+private fun CheckerboardCircleFill(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier) {
+        val cells = 4
+        val stepW = size.width / cells
+        val stepH = size.height / cells
+        val light = Color(0xFFFFFFFF)
+        val gray = Color(0xFFCBD5E1)
+        for (r in 0 until cells) {
+            for (c in 0 until cells) {
+                drawRect(
+                    color = if ((r + c) % 2 == 0) light else gray,
+                    topLeft = Offset(c * stepW, r * stepH),
+                    size = Size(stepW + 0.5f, stepH + 0.5f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun TableHeaderColorPickerRow(
+    isHeaderTransparent: Boolean,
+    selectedHeaderHex: Long,
+    onSelect: (Long, Boolean) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(
+            text = "Header color",
+            style = MaterialTheme.typography.labelMedium.copy(color = PreLabColors.SlateMuted)
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            PreLabTableHeaderPresets.all.forEach { preset ->
+                val isSelected = if (preset.isTransparent) {
+                    isHeaderTransparent
+                } else {
+                    !isHeaderTransparent && selectedHeaderHex == preset.colorHex
+                }
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = if (isSelected) PreLabColors.PurpleSoft else PreLabColors.SurfaceSubtle,
+                    border = BorderStroke(
+                        width = if (isSelected) 1.5.dp else 1.dp,
+                        color = if (isSelected) PreLabColors.Purple else PreLabColors.BorderSubtle
+                    ),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clickable { onSelect(preset.colorHex, preset.isTransparent) }
+                        .testTag("table_header_${preset.id}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(14.dp)
+                                .clip(CircleShape)
+                                .border(1.dp, PreLabColors.BorderLight, CircleShape)
+                        ) {
+                            if (preset.isTransparent) {
+                                CheckerboardCircleFill(modifier = Modifier.matchParentSize())
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .matchParentSize()
+                                        .background(Color(preset.colorHex))
+                                )
+                            }
+                        }
+                        Text(
+                            text = preset.label,
+                            fontSize = 11.5.sp,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) PreLabColors.Purple else PreLabColors.SlateDark
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact, horizontally & vertically scrollable spreadsheet-style Table Editor dialog.
+ * Supports adding/renaming/deleting columns, adding/deleting rows, 1-tap preset templates,
+ * header accent colors, and transparent/colored table body styles.
+ */
+@Composable
+private fun DynamicTableEditorDialog(
+    element: PreLabElement.ReagentTableElement,
+    onSave: (PreLabElement) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val editableColumns = remember(element.id) {
+        mutableStateListOf<String>().apply { addAll(element.safeColumns) }
+    }
+    val editableRows = remember(element.id) {
+        mutableStateListOf<List<String>>().apply {
+            val initial = element.normalizedRows()
+            if (initial.isEmpty()) add(List(element.safeColumns.size) { "" })
+            else addAll(initial)
+        }
+    }
+    var isTransparent by remember(element.id) { mutableStateOf(element.isTransparent) }
+    var bgHex by remember(element.id) { mutableLongStateOf(element.backgroundColor) }
+    var borderHex by remember(element.id) { mutableLongStateOf(element.borderColor) }
+    var showBorder by remember(element.id) { mutableStateOf(element.showBorder) }
+    var headerHex by remember(element.id) { mutableLongStateOf(element.headerColorHex) }
+    var isHeaderTransparent by remember(element.id) { mutableStateOf(element.isHeaderTransparent) }
+
+    val horizontalScroll = rememberScrollState()
+    val colWidth = 128.dp
+    val headerBgColor = if (isHeaderTransparent) PreLabColors.SurfaceSubtle else Color(headerHex)
+    val headerTextColor = if (!isHeaderTransparent && headerBgColor.luminance() < 0.48f) {
+        PreLabColors.PaperWhite
+    } else {
+        PreLabColors.SlateDark
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth(0.95f)
+                .heightIn(max = 680.dp),
+            shape = RoundedCornerShape(20.dp),
+            color = PreLabColors.PaperWhite,
+            shadowElevation = 8.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Edit Table",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = PreLabColors.SlateDark
+                        )
+                    )
+                    Text(
+                        text = "${editableColumns.size} × ${editableRows.size}",
+                        style = MaterialTheme.typography.labelMedium.copy(color = PreLabColors.SlateMuted)
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Top Action Bar: + Column, + Row, and 1-tap Templates
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            editableColumns.add("Col ${editableColumns.size + 1}")
+                            for (i in editableRows.indices) {
+                                editableRows[i] = editableRows[i] + ""
+                            }
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, PreLabColors.PurpleBorder),
+                        modifier = Modifier.testTag("table_add_column_button")
+                    ) {
+                        Icon(Icons.Outlined.ViewColumn, contentDescription = null, modifier = Modifier.size(16.dp), tint = PreLabColors.Purple)
+                        Spacer(Modifier.width(4.dp))
+                        Text("+ Column", fontSize = 12.sp, color = PreLabColors.Purple)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            editableRows.add(List(editableColumns.size) { "" })
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, PreLabColors.PurpleBorder),
+                        modifier = Modifier.testTag("table_add_row_button")
+                    ) {
+                        Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp), tint = PreLabColors.Purple)
+                        Spacer(Modifier.width(4.dp))
+                        Text("+ Row", fontSize = 12.sp, color = PreLabColors.Purple)
+                    }
+                    PreLabTableTemplates.all.forEach { tpl ->
+                        FilterChip(
+                            selected = editableColumns.toList() == tpl.columns,
+                            onClick = {
+                                editableColumns.clear()
+                                editableColumns.addAll(tpl.columns)
+                                editableRows.clear()
+                                editableRows.addAll(tpl.rows)
+                            },
+                            label = { Text(tpl.label, fontSize = 11.5.sp) },
+                            modifier = Modifier.testTag("table_template_${tpl.id}")
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                // Scrollable editor body containing Spreadsheet Grid + Style controls
+                Column(
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    // Horizontally scrollable Spreadsheet Grid
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, PreLabColors.BorderLight),
+                        color = PreLabColors.PaperWhite
+                    ) {
+                        Column(
+                            modifier = Modifier.horizontalScroll(horizontalScroll)
+                        ) {
+                            // Editable Header Row
+                            Row(
+                                modifier = Modifier
+                                    .background(headerBgColor)
+                                    .padding(horizontal = 4.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                editableColumns.forEachIndexed { colIdx, colName ->
+                                    Row(
+                                        modifier = Modifier
+                                            .width(colWidth)
+                                            .padding(horizontal = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        BasicTextField(
+                                            value = colName,
+                                            onValueChange = { editableColumns[colIdx] = it },
+                                            singleLine = true,
+                                            cursorBrush = SolidColor(headerTextColor),
+                                            textStyle = LocalTextStyle.current.copy(
+                                                color = headerTextColor,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                textDirection = TextDirection.Content
+                                            ),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                                .testTag("table_header_input_$colIdx")
+                                        )
+                                        if (editableColumns.size > 1) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .size(32.dp)
+                                                    .clip(CircleShape)
+                                                    .clickable {
+                                                        editableColumns.removeAt(colIdx)
+                                                        for (r in editableRows.indices) {
+                                                            editableRows[r] = editableRows[r].filterIndexed { i, _ -> i != colIdx }
+                                                        }
+                                                    }
+                                                    .semantics { contentDescription = "Delete column ${colIdx + 1}" }
+                                                    .testTag("table_delete_col_$colIdx"),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Outlined.Close,
+                                                    contentDescription = null,
+                                                    tint = headerTextColor.copy(alpha = 0.8f),
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                    if (colIdx < editableColumns.lastIndex) {
+                                        Box(
+                                            modifier = Modifier
+                                                .width(1.dp)
+                                                .height(26.dp)
+                                                .background(headerTextColor.copy(alpha = 0.2f))
+                                        )
+                                    }
+                                }
+                                // Spacer aligned above row delete buttons
+                                Spacer(modifier = Modifier.width(48.dp))
+                            }
+
+                            HorizontalDivider(color = PreLabColors.BorderLight)
+
+                            // Compact Data Rows
+                            editableRows.forEachIndexed { rowIdx, rowCells ->
+                                val rowBg = if (rowIdx % 2 == 1) PreLabColors.SurfaceSubtle else PreLabColors.PaperWhite
+                                Row(
+                                    modifier = Modifier
+                                        .background(rowBg)
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    for (colIdx in editableColumns.indices) {
+                                        val cellVal = rowCells.getOrElse(colIdx) { "" }
+                                        Box(
+                                            modifier = Modifier
+                                                .width(colWidth)
+                                                .padding(horizontal = 6.dp, vertical = 6.dp)
+                                        ) {
+                                            BasicTextField(
+                                                value = cellVal,
+                                                onValueChange = { next ->
+                                                    val updated = List(editableColumns.size) { c ->
+                                                        if (c == colIdx) next else rowCells.getOrElse(c) { "" }
+                                                    }
+                                                    editableRows[rowIdx] = updated
+                                                },
+                                                singleLine = true,
+                                                cursorBrush = SolidColor(PreLabColors.Purple),
+                                                textStyle = LocalTextStyle.current.copy(
+                                                    color = PreLabColors.SlateDark,
+                                                    fontSize = 12.sp,
+                                                    textDirection = TextDirection.Content
+                                                ),
+                                                decorationBox = { innerTextField ->
+                                                    Box {
+                                                        if (cellVal.isEmpty()) {
+                                                            Text(
+                                                                text = "—",
+                                                                color = PreLabColors.SlateMuted.copy(alpha = 0.5f),
+                                                                fontSize = 12.sp
+                                                            )
+                                                        }
+                                                        innerTextField()
+                                                    }
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 4.dp, horizontal = 2.dp)
+                                                    .testTag("table_cell_${rowIdx}_$colIdx")
+                                            )
+                                        }
+                                        if (colIdx < editableColumns.lastIndex) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(1.dp)
+                                                    .height(28.dp)
+                                                    .background(PreLabColors.BorderSubtle)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            if (editableRows.size > 1) editableRows.removeAt(rowIdx)
+                                        },
+                                        enabled = editableRows.size > 1,
+                                        modifier = Modifier.testTag("table_delete_row_$rowIdx")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Delete,
+                                            contentDescription = "Delete row ${rowIdx + 1}",
+                                            tint = if (editableRows.size > 1) PreLabColors.SlateMuted
+                                            else PreLabColors.SlateMuted.copy(alpha = 0.3f),
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+                                if (rowIdx < editableRows.lastIndex) {
+                                    HorizontalDivider(color = PreLabColors.BorderSubtle)
+                                }
+                            }
+                        }
+                    }
+
+                    TableHeaderColorPickerRow(
+                        isHeaderTransparent = isHeaderTransparent,
+                        selectedHeaderHex = headerHex,
+                        onSelect = { colorHex, transparent ->
+                            headerHex = colorHex
+                            isHeaderTransparent = transparent
+                        }
+                    )
+
+                    HorizontalDivider(color = PreLabColors.BorderSubtle)
+
+                    CardStylePickerSection(
+                        isTransparent = isTransparent,
+                        selectedBgHex = bgHex,
+                        showBorder = showBorder,
+                        onSelectPreset = { preset ->
+                            isTransparent = preset.isTransparent
+                            bgHex = preset.bgColorHex
+                            borderHex = preset.borderColorHex
+                        },
+                        onToggleBorder = { showBorder = it }
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Cancel")
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = {
+                            val cleanCols = editableColumns.mapIndexed { idx, name ->
+                                name.trim().ifBlank { "Col ${idx + 1}" }
+                            }
+                            val cleanRows = editableRows.map { row ->
+                                List(cleanCols.size) { c -> row.getOrElse(c) { "" } }
+                            }
+                            onSave(
+                                element.copy(
+                                    columns = cleanCols,
+                                    rows = cleanRows,
+                                    backgroundColor = bgHex,
+                                    borderColor = borderHex,
+                                    isTransparent = isTransparent,
+                                    showBorder = showBorder,
+                                    headerColorHex = headerHex,
+                                    isHeaderTransparent = isHeaderTransparent
+                                )
+                            )
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = PreLabColors.Purple),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.testTag("table_apply_button")
+                    ) {
+                        Text("Apply")
+                    }
+                }
+            }
         }
     }
 }

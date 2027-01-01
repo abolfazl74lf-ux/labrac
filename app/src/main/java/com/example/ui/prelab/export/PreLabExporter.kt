@@ -110,22 +110,34 @@ object PreLabExporter {
     private fun computeExpandedExportBounds(elements: List<PreLabElement>): PreLabRect {
         val base = PreLabCanvasDefaults.computeContentBounds(elements, margin = EXPORT_MARGIN)
         if (elements.isEmpty()) return base
+        var right = base.right
         var bottom = base.bottom
         for (el in elements) {
             when (el) {
                 is PreLabElement.TextBoxElement -> {
-                    val estH = measureTextBoxLayout(el).height + 28f
-                    bottom = max(bottom, el.y + max(el.height, estH) + EXPORT_MARGIN)
+                    val actualH = max(40f, measureTextBoxLayout(el).height + 28f)
+                    bottom = max(bottom, el.y + actualH + EXPORT_MARGIN)
                 }
                 is PreLabElement.SafetyBadgeElement -> {
                     val note = el.resolvedNote
-                    val extraH = if (note.isBlank()) 44f else (measureSafetyNoteLayout(el, note).height + 64f)
-                    bottom = max(bottom, el.y + max(el.height, extraH) + EXPORT_MARGIN)
+                    val actualH = if (note.isBlank()) 42f else (42f + measureSafetyNoteLayout(el, note).height + 20f)
+                    bottom = max(bottom, el.y + actualH + EXPORT_MARGIN)
+                }
+                is PreLabElement.StepCardElement -> {
+                    val actualH = computeStepCardHeight(el)
+                    bottom = max(bottom, el.y + actualH + EXPORT_MARGIN)
+                }
+                is PreLabElement.ReagentTableElement -> {
+                    val effW = el.effectiveWidth()
+                    val rowH = 34f
+                    val actualH = rowH * (el.normalizedRows().size + 1)
+                    right = max(right, el.x + effW + EXPORT_MARGIN)
+                    bottom = max(bottom, el.y + actualH + EXPORT_MARGIN)
                 }
                 else -> Unit
             }
         }
-        return base.copy(bottom = bottom)
+        return base.copy(right = right, bottom = bottom)
     }
 
     suspend fun exportPngToUri(
@@ -222,6 +234,108 @@ object PreLabExporter {
         }
     }
 
+    suspend fun saveBitmapAsPngToUri(
+        context: Context,
+        uri: Uri,
+        bitmap: Bitmap
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val safeBitmap = ensureSoftwareBitmap(bitmap)
+        runCatching {
+            try {
+                val out = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Unable to open output destination.")
+                out.use { stream ->
+                    check(safeBitmap.compress(Bitmap.CompressFormat.PNG, 100, stream)) {
+                        "Failed to write high-res PNG."
+                    }
+                    stream.flush()
+                }
+            } finally {
+                if (safeBitmap !== bitmap && !safeBitmap.isRecycled) safeBitmap.recycle()
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+    }
+
+    suspend fun saveBitmapAsPdfToUri(
+        context: Context,
+        uri: Uri,
+        bitmap: Bitmap
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        val safeBitmap = ensureSoftwareBitmap(bitmap)
+        runCatching {
+            val pdf = createFittedA4Pdf(safeBitmap)
+            try {
+                val out = context.contentResolver.openOutputStream(uri)
+                    ?: throw IllegalStateException("Unable to open PDF destination.")
+                out.use { stream ->
+                    pdf.writeTo(stream)
+                    stream.flush()
+                }
+            } finally {
+                pdf.close()
+                if (safeBitmap !== bitmap && !safeBitmap.isRecycled) safeBitmap.recycle()
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+        }
+    }
+
+    suspend fun createShareBitmapPngIntent(
+        context: Context,
+        sheetTitle: String,
+        bitmap: Bitmap
+    ): Result<Intent> = withContext(Dispatchers.IO) {
+        val safeBitmap = ensureSoftwareBitmap(bitmap)
+        runCatching {
+            val file = File(exportsCacheDir(context), "${safeFileName(sheetTitle)}.png")
+            try {
+                FileOutputStream(file).use { out ->
+                    check(safeBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        "Failed to export high-res PNG."
+                    }
+                    out.flush()
+                }
+            } finally {
+                if (safeBitmap !== bitmap && !safeBitmap.isRecycled) safeBitmap.recycle()
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+            buildShareIntent(context, file, "image/png", sheetTitle)
+        }
+    }
+
+    suspend fun createShareBitmapPdfIntent(
+        context: Context,
+        sheetTitle: String,
+        bitmap: Bitmap
+    ): Result<Intent> = withContext(Dispatchers.IO) {
+        val safeBitmap = ensureSoftwareBitmap(bitmap)
+        runCatching {
+            val file = File(exportsCacheDir(context), "${safeFileName(sheetTitle)}.pdf")
+            val pdf = createFittedA4Pdf(safeBitmap)
+            try {
+                FileOutputStream(file).use { out ->
+                    pdf.writeTo(out)
+                    out.flush()
+                }
+            } finally {
+                pdf.close()
+                if (safeBitmap !== bitmap && !safeBitmap.isRecycled) safeBitmap.recycle()
+                if (!bitmap.isRecycled) bitmap.recycle()
+            }
+            buildShareIntent(context, file, "application/pdf", sheetTitle)
+        }
+    }
+
+    /** Copies hardware-backed Compose GraphicsLayer bitmaps into ARGB_8888 software memory for PNG/PDF encoding. */
+    private fun ensureSoftwareBitmap(bitmap: Bitmap): Bitmap {
+        return if (bitmap.config == Bitmap.Config.HARDWARE || bitmap.config != Bitmap.Config.ARGB_8888) {
+            bitmap.copy(Bitmap.Config.ARGB_8888, false)
+                ?: throw IllegalStateException("Unable to convert captured image to software bitmap.")
+        } else {
+            bitmap
+        }
+    }
+
     /** Auto-picks A4 portrait vs landscape and preserves exact bitmap aspect ratio. */
     private fun createFittedA4Pdf(bitmap: Bitmap): PdfDocument {
         val isLandscape = bitmap.width > bitmap.height
@@ -298,8 +412,9 @@ object PreLabExporter {
 
     private fun measureTextBoxLayout(element: PreLabElement.TextBoxElement): StaticLayout {
         val bgColor = element.backgroundColor.toInt()
+        val isTransparent = element.isTransparent || Color.alpha(bgColor) == 0
         val luminance = (Color.red(bgColor) * 0.299 + Color.green(bgColor) * 0.587 + Color.blue(bgColor) * 0.114)
-        val textColor = if (Color.alpha(bgColor) > 128 && luminance < 110) Color.WHITE else 0xFF0F172A.toInt()
+        val textColor = if (!isTransparent && Color.alpha(bgColor) > 128 && luminance < 110) Color.WHITE else 0xFF0F172A.toInt()
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             color = textColor
             textSize = (element.fontSizeSp * 1.25f).coerceIn(14f, 38f)
@@ -320,39 +435,105 @@ object PreLabExporter {
 
     private fun drawTextBox(canvas: Canvas, element: PreLabElement.TextBoxElement) {
         val layout = measureTextBoxLayout(element)
-        val actualHeight = max(element.height, layout.height + 28f)
+        val actualHeight = max(40f, layout.height + 24f)
         val rect = RectF(element.x, element.y, element.x + element.width, element.y + actualHeight)
-        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = element.backgroundColor.toInt()
-            style = Paint.Style.FILL
+        val bgColor = element.backgroundColor.toInt()
+        val isTransparent = element.isTransparent || Color.alpha(bgColor) == 0
+        if (!isTransparent) {
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = bgColor
+                style = Paint.Style.FILL
+            }
+            canvas.drawRoundRect(rect, 12f, 12f, fillPaint)
         }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = element.borderColor.toInt()
-            style = Paint.Style.STROKE
-            strokeWidth = 2f
+        if (element.showBorder) {
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = element.borderColor.toInt()
+                style = Paint.Style.STROKE
+                strokeWidth = 2f
+            }
+            canvas.drawRoundRect(rect, 12f, 12f, borderPaint)
         }
-        canvas.drawRoundRect(rect, 12f, 12f, fillPaint)
-        canvas.drawRoundRect(rect, 12f, 12f, borderPaint)
 
         canvas.save()
-        canvas.translate(element.x + 14f, element.y + 14f)
+        canvas.translate(element.x + 14f, element.y + 12f)
         layout.draw(canvas)
         canvas.restore()
     }
 
+    private fun buildStepTitleLayout(element: PreLabElement.StepCardElement): StaticLayout {
+        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF0F172A.toInt()
+            textSize = 19f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val titleWidth = (element.width - 130f).toInt().coerceAtLeast(48)
+        return StaticLayout.Builder.obtain(
+            element.title,
+            0,
+            element.title.length,
+            titlePaint,
+            titleWidth
+        ).setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR).build()
+    }
+
+    private fun buildStepDetailLayout(element: PreLabElement.StepCardElement): StaticLayout? {
+        if (element.details.isBlank()) return null
+        val detailPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFF334155.toInt()
+            textSize = 15.5f
+        }
+        val innerW = (element.width - 32f).toInt().coerceAtLeast(24)
+        return StaticLayout.Builder.obtain(
+            element.details,
+            0,
+            element.details.length,
+            detailPaint,
+            innerW
+        ).setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR).build()
+    }
+
+    private fun computeStepCardHeight(element: PreLabElement.StepCardElement): Float {
+        val titleH = max(32f, buildStepTitleLayout(element).height.toFloat())
+        val detailLayout = buildStepDetailLayout(element)
+        return if (detailLayout != null) {
+            16f + titleH + 10f + detailLayout.height + 16f
+        } else {
+            16f + titleH + 16f
+        }
+    }
+
     private fun drawStepCard(canvas: Canvas, element: PreLabElement.StepCardElement) {
-        val rect = RectF(element.x, element.y, element.x + element.width, element.y + element.height)
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (element.isChecked) 0xFFECFDF5.toInt() else 0xFFFFFFFF.toInt()
-            style = Paint.Style.FILL
+        val titleLayout = buildStepTitleLayout(element)
+        val detailLayout = buildStepDetailLayout(element)
+        val titleH = max(32f, titleLayout.height.toFloat())
+        val cardH = if (detailLayout != null) {
+            16f + titleH + 10f + detailLayout.height + 16f
+        } else {
+            16f + titleH + 16f
         }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = if (element.isChecked) 0xFF10B981.toInt() else 0xFFCBD5E1.toInt()
-            strokeWidth = 2.5f
-            style = Paint.Style.STROKE
+        val rect = RectF(element.x, element.y, element.x + element.width, element.y + cardH)
+        val isTransparent = element.isTransparent || Color.alpha(element.backgroundColor.toInt()) == 0
+        if (!isTransparent) {
+            val fillColor = if (element.isChecked && element.backgroundColor == 0xFFFFFFFFL) {
+                0xFFECFDF5.toInt()
+            } else {
+                element.backgroundColor.toInt()
+            }
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = fillColor
+                style = Paint.Style.FILL
+            }
+            canvas.drawRoundRect(rect, 16f, 16f, bgPaint)
         }
-        canvas.drawRoundRect(rect, 16f, 16f, bgPaint)
-        canvas.drawRoundRect(rect, 16f, 16f, borderPaint)
+        if (element.showBorder) {
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (element.isChecked) 0xFF10B981.toInt() else element.borderColor.toInt()
+                strokeWidth = 2.5f
+                style = Paint.Style.STROKE
+            }
+            canvas.drawRoundRect(rect, 16f, 16f, borderPaint)
+        }
 
         val cx = element.x + 28f
         val cy = element.y + 28f
@@ -368,19 +549,6 @@ object PreLabExporter {
         }
         canvas.drawText(if (element.isChecked) "✓" else element.stepNumber.toString(), cx, cy + 5.5f, badgeTextPaint)
 
-        val titlePaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF0F172A.toInt()
-            textSize = 19f
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        val titleWidth = (element.width - 130f).toInt().coerceAtLeast(48)
-        val titleLayout = StaticLayout.Builder.obtain(
-            element.title,
-            0,
-            element.title.length,
-            titlePaint,
-            titleWidth
-        ).setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR).build()
         canvas.save()
         canvas.translate(element.x + 54f, element.y + 15f)
         titleLayout.draw(canvas)
@@ -388,7 +556,9 @@ object PreLabExporter {
 
         val hint = element.durationHint?.trim()
         if (!hint.isNullOrEmpty()) {
-            val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF1F5F9.toInt() }
+            val pillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (isTransparent) 0xB8FFFFFF.toInt() else 0xFFF1F5F9.toInt()
+            }
             val hintPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = 0xFF475569.toInt()
                 textSize = 13f
@@ -405,22 +575,10 @@ object PreLabExporter {
             canvas.drawText(hint, pillRect.left + 9f, pillRect.bottom - 7f, hintPaint)
         }
 
-        if (element.details.isNotBlank()) {
-            val detailPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = 0xFF334155.toInt()
-                textSize = 15.5f
-            }
-            val innerW = (element.width - 32f).toInt().coerceAtLeast(24)
-            val layout = StaticLayout.Builder.obtain(
-                element.details,
-                0,
-                element.details.length,
-                detailPaint,
-                innerW
-            ).setTextDirection(TextDirectionHeuristics.FIRSTSTRONG_LTR).build()
+        if (detailLayout != null) {
             canvas.save()
-            canvas.translate(element.x + 16f, element.y + 52f)
-            layout.draw(canvas)
+            canvas.translate(element.x + 16f, element.y + 16f + titleH + 10f)
+            detailLayout.draw(canvas)
             canvas.restore()
         }
     }
@@ -506,14 +664,13 @@ object PreLabExporter {
 
     private fun drawImageElement(context: Context, canvas: Canvas, element: PreLabElement.ImageElement) {
         val captionH = if (element.caption.isNullOrBlank()) 0f else 28f
+        val outerRect = RectF(element.x, element.y, element.x + element.width, element.y + element.height)
         val frameRect = RectF(element.x, element.y, element.x + element.width, element.y + element.height - captionH)
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFE2E8F0.toInt()
-            strokeWidth = 1.5f
-            style = Paint.Style.STROKE
+        val isTransparent = element.isTransparent || Color.alpha(element.backgroundColor.toInt()) == 0
+        if (!isTransparent) {
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = element.backgroundColor.toInt() }
+            canvas.drawRoundRect(outerRect, 10f, 10f, bgPaint)
         }
-        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF8FAFC.toInt() }
-        canvas.drawRoundRect(frameRect, 10f, 10f, bgPaint)
 
         val decoded = if (PreLabAssetBridge.isSafePreLabAssetPath(context, element.localFilePath)) {
             decodeSampledBitmap(element.localFilePath, frameRect.width().toInt(), frameRect.height().toInt())
@@ -522,7 +679,8 @@ object PreLabExporter {
         }
         if (decoded != null) {
             try {
-                val fitRect = computeAspectFitRect(decoded.width, decoded.height, frameRect, padding = 6f)
+                val pad = if (isTransparent && !element.showBorder) 2f else 6f
+                val fitRect = computeAspectFitRect(decoded.width, decoded.height, frameRect, padding = pad)
                 canvas.drawBitmap(decoded, null, fitRect, Paint(Paint.FILTER_BITMAP_FLAG))
             } finally {
                 if (!decoded.isRecycled) decoded.recycle()
@@ -547,7 +705,14 @@ object PreLabExporter {
                 placeholderPaint
             )
         }
-        canvas.drawRoundRect(frameRect, 10f, 10f, borderPaint)
+        if (element.showBorder) {
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = element.borderColor.toInt()
+                strokeWidth = 1.5f
+                style = Paint.Style.STROKE
+            }
+            canvas.drawRoundRect(outerRect, 10f, 10f, borderPaint)
+        }
 
         val caption = element.caption?.trim()
         if (!caption.isNullOrEmpty()) {
@@ -561,67 +726,88 @@ object PreLabExporter {
     }
 
     private fun drawReagentTable(canvas: Canvas, element: PreLabElement.ReagentTableElement) {
-        val headers = listOf("Reagent", "MW (g/mol)", "Amount", "Equiv.")
-        val weights = floatArrayOf(0.42f, 0.20f, 0.22f, 0.16f)
-        val rowCount = (element.rows.size + 1).coerceAtLeast(2)
-        val rowH = (element.height / rowCount).coerceIn(28f, 48f)
-        val tableBottom = element.y + rowH * (element.rows.size + 1)
+        val cols = element.safeColumns
+        val rows = element.normalizedRows()
+        val effW = element.effectiveWidth()
+        val weights = FloatArray(cols.size) { idx -> if (idx == 0) 1.35f else 1f }
+        val totalWeight = weights.sum().coerceAtLeast(1f)
+        val rowH = 34f
+        val tableBottom = element.y + rowH * (rows.size + 1)
+        val tableRect = RectF(element.x, element.y, element.x + effW, tableBottom)
 
-        val headerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF0F172A.toInt() }
-        val zebraBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFF8FAFC.toInt() }
-        val whiteBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+        val isTransparent = element.isTransparent || Color.alpha(element.backgroundColor.toInt()) == 0
+        val isHeaderTransparent = element.isHeaderTransparent || Color.alpha(element.headerColorHex.toInt()) == 0
+        val headerColorInt = element.headerColorHex.toInt()
+        val headerLum = Color.red(headerColorInt) * 0.299 + Color.green(headerColorInt) * 0.587 + Color.blue(headerColorInt) * 0.114
+        val headerTextColor = if (!isHeaderTransparent && headerLum < 125) Color.WHITE else 0xFF0F172A.toInt()
+
+        if (!isTransparent) {
+            val bodyBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = element.backgroundColor.toInt() }
+            canvas.drawRoundRect(tableRect, 8f, 8f, bodyBg)
+        }
+
+        val zebraPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x09000000 }
         val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFCBD5E1.toInt()
-            strokeWidth = 1.5f
+            color = if (isTransparent) 0xB3CBD5E1.toInt() else 0x1A000000
+            strokeWidth = 1.25f
         }
         val headerText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            textSize = 15f
+            color = headerTextColor
+            textSize = 14.5f
             typeface = Typeface.DEFAULT_BOLD
         }
         val cellText = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = 0xFF1E293B.toInt()
-            textSize = 14.5f
+            textSize = 14f
         }
 
-        canvas.drawRect(element.x, element.y, element.x + element.width, element.y + rowH, headerBg)
+        canvas.save()
+        val clipPath = Path().apply { addRoundRect(tableRect, 8f, 8f, Path.Direction.CW) }
+        canvas.clipPath(clipPath)
+
+        if (!isHeaderTransparent) {
+            val headerBg = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = headerColorInt }
+            canvas.drawRect(element.x, element.y, element.x + effW, element.y + rowH, headerBg)
+        }
         var colX = element.x
-        for (i in headers.indices) {
-            val colW = element.width * weights[i]
-            canvas.drawText(headers[i], colX + 10f, element.y + rowH * 0.65f, headerText)
+        for (i in cols.indices) {
+            val colW = effW * (weights[i] / totalWeight)
+            canvas.drawText(cols[i], colX + 10f, element.y + rowH * 0.65f, headerText)
             colX += colW
         }
+        if (isHeaderTransparent) {
+            val headerLine = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0x730F172A
+                strokeWidth = 1.6f
+            }
+            canvas.drawLine(element.x, element.y + rowH, element.x + effW, element.y + rowH, headerLine)
+        }
 
-        element.rows.forEachIndexed { idx, row ->
+        rows.forEachIndexed { idx, row ->
             val top = element.y + rowH * (idx + 1)
-            canvas.drawRect(
-                element.x,
-                top,
-                element.x + element.width,
-                top + rowH,
-                if (idx % 2 == 0) whiteBg else zebraBg
-            )
-            val values = listOf(row.name, row.mw, row.amount, row.equiv)
+            if (!isTransparent && idx % 2 == 1) {
+                canvas.drawRect(element.x, top, element.x + effW, top + rowH, zebraPaint)
+            }
+            if (idx > 0) {
+                canvas.drawLine(element.x, top, element.x + effW, top, linePaint)
+            }
             var x = element.x
-            for (i in values.indices) {
-                val colW = element.width * weights[i]
-                canvas.drawText(values[i], x + 10f, top + rowH * 0.65f, cellText)
+            for (i in row.indices) {
+                val colW = effW * (weights[i] / totalWeight)
+                canvas.drawText(row[i], x + 10f, top + rowH * 0.65f, cellText)
                 x += colW
             }
-            canvas.drawLine(element.x, top + rowH, element.x + element.width, top + rowH, linePaint)
         }
+        canvas.restore()
 
-        var divX = element.x
-        for (i in 0 until weights.size - 1) {
-            divX += element.width * weights[i]
-            canvas.drawLine(divX, element.y, divX, tableBottom, linePaint)
+        if (element.showBorder) {
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = element.borderColor.toInt()
+                strokeWidth = 1.8f
+                style = Paint.Style.STROKE
+            }
+            canvas.drawRoundRect(tableRect, 8f, 8f, borderPaint)
         }
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFF64748B.toInt()
-            strokeWidth = 2f
-            style = Paint.Style.STROKE
-        }
-        canvas.drawRect(element.x, element.y, element.x + element.width, tableBottom, borderPaint)
     }
 
     private fun measureSafetyNoteLayout(
@@ -647,19 +833,22 @@ object PreLabExporter {
         val headerH = 42f
         val noteLayout = if (note.isNotBlank()) measureSafetyNoteLayout(element, note) else null
         val cardH = if (noteLayout != null) {
-            max(element.height, headerH + noteLayout.height + 24f)
+            headerH + noteLayout.height + 20f
         } else {
-            max(headerH, 46f)
+            headerH
         }
 
         val cardRect = RectF(element.x, element.y, element.x + element.width, element.y + cardH)
         val hazardColor = element.badgeType.colorHex.toInt()
+        val isTransparent = element.isTransparent || Color.alpha(element.backgroundColor.toInt()) == 0
 
-        val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.WHITE
-            style = Paint.Style.FILL
+        if (!isTransparent) {
+            val bodyPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = element.backgroundColor.toInt()
+                style = Paint.Style.FILL
+            }
+            canvas.drawRoundRect(cardRect, 14f, 14f, bodyPaint)
         }
-        canvas.drawRoundRect(cardRect, 14f, 14f, bodyPaint)
 
         // Colored top header strip clipped cleanly to rounded top corners
         canvas.save()
@@ -671,13 +860,14 @@ object PreLabExporter {
         canvas.drawRect(element.x, element.y, element.x + element.width, element.y + headerH, headerPaint)
         canvas.restore()
 
-        // Outer border matching hazard accent
-        val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = hazardColor
-            strokeWidth = 2f
-            style = Paint.Style.STROKE
+        if (element.showBorder) {
+            val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = element.borderColor.toInt()
+                strokeWidth = 2f
+                style = Paint.Style.STROKE
+            }
+            canvas.drawRoundRect(cardRect, 14f, 14f, borderPaint)
         }
-        canvas.drawRoundRect(cardRect, 14f, 14f, borderPaint)
 
         val headerTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = element.badgeType.textColorHex.toInt()

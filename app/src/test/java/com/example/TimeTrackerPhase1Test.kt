@@ -9,8 +9,10 @@ import com.example.ui.wellness.timetracker.data.TimeTrackerConstants
 import com.example.ui.wellness.timetracker.export.TimeTrackerCsvExporter
 import com.example.ui.wellness.timetracker.service.ActiveTimerState
 import com.example.ui.wellness.timetracker.service.TimeTrackerStateHolder
+import com.example.ui.wellness.timetracker.service.TimeTrackerTransitions
 import com.example.ui.wellness.timetracker.service.TimerMode
 import com.example.ui.wellness.timetracker.service.TimerPhase
+import com.example.ui.wellness.timetracker.service.TimerStatus
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -346,5 +348,156 @@ class TimeTrackerPhase1Test {
         assertTrue(csv.contains(TimeTrackerConstants.MODE_POMODORO))
         assertTrue(csv.contains(TimeTrackerConstants.MODE_MANUAL))
         assertTrue(csv.contains(TimeTrackerConstants.MODE_STOPWATCH))
+    }
+
+    @Test
+    fun transitions_pauseResumePreservesExactMillisecondsAcrossCycles() {
+        val t0 = 1_760_000_000_000L
+        val started = TimeTrackerTransitions.startFresh(
+            previous = ActiveTimerState(),
+            projectId = 1L,
+            projectTitle = "Synthesis",
+            projectColorHex = "#7C3AED",
+            taskId = 10L,
+            taskTitle = "Reflux",
+            mode = TimerMode.STOPWATCH,
+            targetDurationMillis = 0L,
+            pomodoroFocusMinutes = 25,
+            pomodoroBreakMinutes = 5,
+            cycle = 1,
+            isBreak = false,
+            isMuted = false,
+            nowWall = t0
+        ).nextState
+
+        // Run for 01:26.450
+        val tPause1 = t0 + 86_450L
+        val paused1 = TimeTrackerTransitions.pause(started, TimeTrackerConstants.REASON_BREAK, tPause1).nextState
+        assertEquals(TimerStatus.PAUSED, paused1.status)
+        assertEquals(0L, paused1.segmentStartEpochMillis)
+        assertEquals(86_450L, paused1.accumulatedElapsedMillis)
+        assertEquals(86L, paused1.displayElapsedSeconds(tPause1 + 60_000L))
+
+        // Wait 30s paused, then resume — elapsed MUST remain 86_450ms (never reset to 00:00)
+        val tResume1 = tPause1 + 30_000L
+        val resumed1 = TimeTrackerTransitions.resume(paused1, tResume1).nextState
+        assertEquals(TimerStatus.FOCUSING, resumed1.status)
+        assertEquals(tResume1, resumed1.segmentStartEpochMillis)
+        assertEquals(86_450L, resumed1.accumulatedElapsedMillis)
+        assertEquals(86_450L, resumed1.elapsedMillis(tResume1))
+
+        // Run 10s more -> 96_450ms (01:36)
+        val tPause2 = tResume1 + 10_000L
+        val paused2 = TimeTrackerTransitions.pause(resumed1, TimeTrackerConstants.REASON_BREAK, tPause2).nextState
+        assertEquals(96_450L, paused2.accumulatedElapsedMillis)
+        assertEquals(96L, paused2.displayElapsedSeconds(tPause2 + 120_000L))
+    }
+
+    @Test
+    fun transitions_distractionAndBackToFocusPreservesFocusAndCommitsDistraction() {
+        val t0 = 1_760_000_000_000L
+        val started = TimeTrackerTransitions.startFresh(
+            previous = ActiveTimerState(),
+            projectId = 2L,
+            projectTitle = "Thesis",
+            projectColorHex = "#10B981",
+            taskId = 20L,
+            taskTitle = "Methods",
+            mode = TimerMode.STOPWATCH,
+            targetDurationMillis = 0L,
+            pomodoroFocusMinutes = 25,
+            pomodoroBreakMinutes = 5,
+            cycle = 1,
+            isBreak = false,
+            isMuted = false,
+            nowWall = t0
+        ).nextState
+
+        // Focus 39s, then enter distraction for 15s
+        val tDistract = t0 + 39_000L
+        val distracted = TimeTrackerTransitions.enterDistraction(
+            started,
+            TimeTrackerConstants.REASON_LAB_INTERRUPTION,
+            tDistract
+        ).nextState
+        assertEquals(TimerStatus.DISTRACTION, distracted.status)
+        assertEquals(39_000L, distracted.accumulatedElapsedMillis)
+        assertEquals(15L, distracted.displayElapsedSeconds(tDistract + 15_000L))
+
+        // Back to Focus after 15s distraction -> commits 15s wasted & restores exact 39s focus clock
+        val tBack = tDistract + 15_000L
+        val backResult = TimeTrackerTransitions.backToFocus(distracted, tBack)
+        assertEquals(1, backResult.commits.size)
+        val wastedCommit = backResult.commits.single()
+        assertTrue(wastedCommit.isWastedTime)
+        assertEquals(15L, wastedCommit.durationSeconds)
+        assertEquals(TimeTrackerConstants.REASON_LAB_INTERRUPTION, wastedCommit.pauseReason)
+
+        val resumedFocus = backResult.nextState
+        assertEquals(TimerStatus.FOCUSING, resumedFocus.status)
+        assertEquals(39_000L, resumedFocus.accumulatedElapsedMillis)
+        assertEquals(39L, resumedFocus.displayElapsedSeconds(tBack))
+        assertEquals(44L, resumedFocus.displayElapsedSeconds(tBack + 5_000L))
+    }
+
+    @Test
+    fun transitions_stopFromDistractionCommitsBothSegmentsAndResetsToIdle() {
+        val t0 = 1_760_000_000_000L
+        val started = TimeTrackerTransitions.startFresh(
+            previous = ActiveTimerState(),
+            projectId = 3L,
+            projectTitle = "Spectroscopy",
+            projectColorHex = "#3B82F6",
+            taskId = 30L,
+            taskTitle = "Peak Fit",
+            mode = TimerMode.STOPWATCH,
+            targetDurationMillis = 0L,
+            pomodoroFocusMinutes = 25,
+            pomodoroBreakMinutes = 5,
+            cycle = 1,
+            isBreak = false,
+            isMuted = false,
+            nowWall = t0
+        ).nextState
+
+        val distracted = TimeTrackerTransitions.enterDistraction(
+            started,
+            TimeTrackerConstants.REASON_DISTRACTION,
+            t0 + 25_000L
+        ).nextState
+
+        val stopResult = TimeTrackerTransitions.stop(distracted, t0 + 35_000L)
+        assertEquals(TimerStatus.IDLE, stopResult.nextState.status)
+        assertEquals(2, stopResult.commits.size)
+        val prod = stopResult.commits.first { !it.isWastedTime }
+        val wasted = stopResult.commits.first { it.isWastedTime }
+        assertEquals(25L, prod.durationSeconds)
+        assertEquals(10L, wasted.durationSeconds)
+    }
+
+    @Test
+    fun transitions_stopUnderFiveSecondsDiscardsWithMessage() {
+        val t0 = 1_760_000_000_000L
+        val started = TimeTrackerTransitions.startFresh(
+            previous = ActiveTimerState(),
+            projectId = 4L,
+            projectTitle = "Short",
+            projectColorHex = "#F59E0B",
+            taskId = null,
+            taskTitle = "Quick Check",
+            mode = TimerMode.STOPWATCH,
+            targetDurationMillis = 0L,
+            pomodoroFocusMinutes = 25,
+            pomodoroBreakMinutes = 5,
+            cycle = 1,
+            isBreak = false,
+            isMuted = false,
+            nowWall = t0
+        ).nextState
+
+        val stopResult = TimeTrackerTransitions.stop(started, t0 + 3_200L)
+        assertEquals(TimerStatus.IDLE, stopResult.nextState.status)
+        assertTrue(stopResult.commits.isEmpty())
+        assertEquals("Session under 5s discarded", stopResult.eventMessage)
     }
 }

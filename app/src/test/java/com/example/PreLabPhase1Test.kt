@@ -6,10 +6,11 @@ import com.example.ui.prelab.bridge.PreLabAssetBridge
 import com.example.ui.prelab.bridge.PreLabInsertBridge
 import com.example.ui.prelab.data.ArrowStyle
 import com.example.ui.prelab.data.PreLabCanvasDefaults
+import com.example.ui.prelab.data.PreLabCardStylePresets
 import com.example.ui.prelab.data.PreLabElement
 import com.example.ui.prelab.data.PreLabElementJsonCodec
 import com.example.ui.prelab.data.PreLabImageSource
-import com.example.ui.prelab.data.ReagentRow
+import com.example.ui.prelab.data.PreLabTableHeaderPresets
 import com.example.ui.prelab.data.SafetyBadgeType
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -69,7 +70,9 @@ class PreLabPhase1Test {
                 zIndex = 3,
                 localFilePath = "/data/user/0/pkg/files/prelab_assets/mol_1.png",
                 sourceType = PreLabImageSource.MOLSKETCH,
-                caption = "Target Product"
+                caption = "Target Product",
+                isTransparent = true,
+                showBorder = false
             ),
             PreLabElement.ReagentTableElement(
                 id = "rt1",
@@ -78,10 +81,14 @@ class PreLabPhase1Test {
                 width = 560f,
                 height = 220f,
                 zIndex = 4,
+                columns = listOf("Reagent", "MW", "Amount", "Eq.", "Notes"),
                 rows = listOf(
-                    ReagentRow(name = "Acetic acid", mw = "60.05", amount = "1.2 mL", equiv = "1.0"),
-                    ReagentRow(name = "Ethanol", mw = "46.07", amount = "2.5 mL", equiv = "2.0")
-                )
+                    listOf("Acetic acid", "60.05", "1.2 mL", "1.0", "Glacial"),
+                    listOf("Ethanol", "46.07", "2.5 mL", "2.0", "Absolute")
+                ),
+                backgroundColor = PreLabCardStylePresets.SOFT_BLUE.bgColorHex,
+                borderColor = PreLabCardStylePresets.SOFT_BLUE.borderColorHex,
+                headerColorHex = PreLabTableHeaderPresets.LAB_PURPLE.colorHex
             ),
             PreLabElement.SafetyBadgeElement(
                 id = "sb1",
@@ -90,7 +97,10 @@ class PreLabPhase1Test {
                 width = 240f,
                 height = 104f,
                 zIndex = 5,
-                badgeType = SafetyBadgeType.FUME_HOOD
+                badgeType = SafetyBadgeType.FUME_HOOD,
+                backgroundColor = PreLabCardStylePresets.SOFT_AMBER.bgColorHex,
+                isTransparent = false,
+                showBorder = true
             )
         )
 
@@ -313,7 +323,8 @@ class PreLabPhase1Test {
         state = PreLabCanvasReducer.resizeItemBy(state, "s1", -500f, -500f)
         val safety = state.elements.first() as PreLabElement.SafetyBadgeElement
         assertEquals(PreLabCanvasReducer.MIN_SAFETY_WIDTH, safety.width, 0.001f)
-        assertEquals(PreLabCanvasReducer.MIN_SAFETY_HEIGHT, safety.height, 0.001f)
+        // Non-image cards hug real content height rather than shrinking/growing manually
+        assertEquals(104f, safety.height, 0.001f)
 
         state = PreLabCanvasReducer.addElement(
             state,
@@ -443,5 +454,187 @@ class PreLabPhase1Test {
         val resized = state.elements.first() as PreLabElement.ImageElement
         assertEquals(400f, resized.width, 0.01f)
         assertEquals(200f, resized.height, 0.01f)
+    }
+
+    @Test
+    fun jsonCodec_migratesLegacyFourFieldReagentRowObjects() {
+        val legacyTableJson = """
+            [
+              {
+                "type": "REAGENT_TABLE",
+                "id": "legacy_rt",
+                "x": 20,
+                "y": 40,
+                "width": 600,
+                "height": 220,
+                "rows": [
+                  {"name": "Benzaldehyde", "mw": "106.12", "amount": "1.0 mL", "equiv": "1.0"},
+                  {"name": "NaBH4", "mw": "37.83", "amount": "0.2 g", "equiv": "0.5"}
+                ]
+              }
+            ]
+        """.trimIndent()
+        val decoded = PreLabElementJsonCodec.decode(legacyTableJson)
+        assertEquals(1, decoded.size)
+        val table = decoded.first() as PreLabElement.ReagentTableElement
+        assertEquals(PreLabElement.ReagentTableElement.DEFAULT_COLUMNS, table.columns)
+        assertEquals(2, table.rows.size)
+        assertEquals(listOf("Benzaldehyde", "106.12", "1.0 mL", "1.0"), table.rows[0])
+        assertEquals(listOf("NaBH4", "37.83", "0.2 g", "0.5"), table.rows[1])
+        assertFalse(table.isTransparent)
+        assertTrue(table.showBorder)
+    }
+
+    @Test
+    fun reagentTable_dynamicColumnsRowsAndNormalizationWorkCleanly() {
+        val start = PreLabElement.ReagentTableElement(
+            id = "dyn_tbl",
+            x = 0f,
+            y = 0f,
+            columns = listOf("Param", "Target", "Actual"),
+            rows = listOf(
+                listOf("Temp", "80°C"), // intentionally short
+                listOf("Time", "2h", "2h 10m", "extra_trimmed") // intentionally long
+            )
+        )
+        val normalized = start.normalizedRows()
+        assertEquals(listOf("Temp", "80°C", ""), normalized[0])
+        assertEquals(listOf("Time", "2h", "2h 10m"), normalized[1])
+
+        val addedCol = start.withAddedColumn("Notes")
+        assertEquals(listOf("Param", "Target", "Actual", "Notes"), addedCol.columns)
+        assertTrue(addedCol.rows.all { it.size == 4 })
+
+        val renamed = addedCol.withRenamedColumn(3, "Comments")
+        assertEquals("Comments", renamed.columns[3])
+
+        val addedRow = renamed.withAddedRow()
+        assertEquals(3, addedRow.rows.size)
+        assertEquals(4, addedRow.rows.last().size)
+
+        val removedCol = addedRow.withRemovedColumn(1)
+        assertEquals(listOf("Param", "Actual", "Comments"), removedCol.columns)
+        assertTrue(removedCol.rows.all { it.size == 3 })
+
+        val singleCol = removedCol.withRemovedColumn(0).withRemovedColumn(0)
+        assertEquals(1, singleCol.columns.size)
+        // Deleting the last remaining column is blocked
+        assertEquals(1, singleCol.withRemovedColumn(0).columns.size)
+
+        val wideTable = start.withAddedColumn("C4").withAddedColumn("C5").withAddedColumn("C6")
+        assertTrue("Expected table width to auto-widen for 6 columns", wideTable.effectiveWidth() > start.width)
+    }
+
+    @Test
+    fun cardStyles_transparentAndColorPresetsRoundTripCleanly() {
+        val step = PreLabElement.StepCardElement(
+            id = "st_style",
+            x = 10f,
+            y = 10f,
+            stepNumber = 1,
+            title = "Quench",
+            backgroundColor = PreLabCardStylePresets.SOFT_MINT.bgColorHex,
+            borderColor = PreLabCardStylePresets.SOFT_MINT.borderColorHex,
+            isTransparent = false,
+            showBorder = true
+        )
+        val tb = PreLabElement.TextBoxElement(
+            id = "tb_style",
+            x = 10f,
+            y = 200f,
+            text = "Floating heading",
+            isTransparent = true,
+            showBorder = false
+        )
+        val decoded = PreLabElementJsonCodec.decode(PreLabElementJsonCodec.encode(listOf(step, tb)))
+        val decodedStep = decoded[0] as PreLabElement.StepCardElement
+        val decodedTb = decoded[1] as PreLabElement.TextBoxElement
+        assertEquals(PreLabCardStylePresets.SOFT_MINT.bgColorHex, decodedStep.backgroundColor)
+        assertTrue(decodedStep.showBorder)
+        assertTrue(decodedTb.isTransparent)
+        assertFalse(decodedTb.showBorder)
+    }
+
+    @Test
+    fun layerOrdering_bringToFrontForwardBackwardAndSendToBack_withArrowsAndUndo() {
+        var state = PreLabUiState()
+        state = PreLabCanvasReducer.addElement(
+            state,
+            PreLabElement.StepCardElement(id = "card_a", x = 10f, y = 10f, stepNumber = 1, title = "A")
+        )
+        state = PreLabCanvasReducer.addElement(
+            state,
+            PreLabElement.ArrowConnectorElement(id = "arrow_1", startX = 10f, startY = 10f, endX = 200f, endY = 200f)
+        )
+        state = PreLabCanvasReducer.addElement(
+            state,
+            PreLabElement.ImageElement(
+                id = "img_b",
+                x = 40f,
+                y = 40f,
+                localFilePath = "/tmp/a.png",
+                sourceType = PreLabImageSource.MOLSKETCH
+            )
+        )
+
+        // Initially: card_a (0), arrow_1 (1), img_b (2)
+        assertEquals(listOf("card_a", "arrow_1", "img_b"), state.elements.sortedBy { it.zIndex }.map { it.id })
+        assertEquals(listOf(0, 1, 2), state.elements.sortedBy { it.zIndex }.map { it.zIndex })
+
+        // Bring card_a forward past arrow_1 -> [arrow_1 (0), card_a (1), img_b (2)]
+        state = PreLabCanvasReducer.bringForward(state, "card_a")
+        assertEquals(listOf("arrow_1", "card_a", "img_b"), state.elements.sortedBy { it.zIndex }.map { it.id })
+        assertEquals(listOf(0, 1, 2), state.elements.sortedBy { it.zIndex }.map { it.zIndex })
+
+        // Bring arrow_1 to front -> [card_a (0), img_b (1), arrow_1 (2)]
+        state = PreLabCanvasReducer.bringToFront(state, "arrow_1")
+        assertEquals(listOf("card_a", "img_b", "arrow_1"), state.elements.sortedBy { it.zIndex }.map { it.id })
+        assertEquals(listOf(0, 1, 2), state.elements.sortedBy { it.zIndex }.map { it.zIndex })
+
+        // Send arrow_1 backward once -> [card_a (0), arrow_1 (1), img_b (2)]
+        state = PreLabCanvasReducer.sendBackward(state, "arrow_1")
+        assertEquals(listOf("card_a", "arrow_1", "img_b"), state.elements.sortedBy { it.zIndex }.map { it.id })
+
+        // Send img_b to back -> [img_b (0), card_a (1), arrow_1 (2)]
+        state = PreLabCanvasReducer.sendToBack(state, "img_b")
+        assertEquals(listOf("img_b", "card_a", "arrow_1"), state.elements.sortedBy { it.zIndex }.map { it.id })
+        assertEquals(listOf(0, 1, 2), state.elements.sortedBy { it.zIndex }.map { it.zIndex })
+
+        // Persist & reload via JSON codec preserves exact interleaved zIndex order
+        val decoded = PreLabElementJsonCodec.decode(PreLabElementJsonCodec.encode(state.elements))
+        assertEquals(listOf("img_b", "card_a", "arrow_1"), decoded.sortedBy { it.zIndex }.map { it.id })
+
+        // Undo reverts sendToBack
+        state = PreLabCanvasReducer.undo(state)
+        assertEquals(listOf("card_a", "arrow_1", "img_b"), state.elements.sortedBy { it.zIndex }.map { it.id })
+
+        // Redo re-applies sendToBack
+        state = PreLabCanvasReducer.redo(state)
+        assertEquals(listOf("img_b", "card_a", "arrow_1"), state.elements.sortedBy { it.zIndex }.map { it.id })
+    }
+
+    @Test
+    fun layerOrdering_boundaryChecksPreventNoOpUndoEntries() {
+        var state = PreLabUiState()
+        state = PreLabCanvasReducer.addElement(
+            state,
+            PreLabElement.TextBoxElement(id = "back", x = 0f, y = 0f, text = "Back")
+        )
+        state = PreLabCanvasReducer.addElement(
+            state,
+            PreLabElement.TextBoxElement(id = "front", x = 20f, y = 20f, text = "Front")
+        )
+
+        assertFalse(PreLabCanvasReducer.canSendBackward(state.elements, "back"))
+        assertTrue(PreLabCanvasReducer.canBringForward(state.elements, "back"))
+        assertTrue(PreLabCanvasReducer.canSendBackward(state.elements, "front"))
+        assertFalse(PreLabCanvasReducer.canBringForward(state.elements, "front"))
+
+        val undoBefore = state.undoStack.size
+        state = PreLabCanvasReducer.sendToBack(state, "back")
+        state = PreLabCanvasReducer.sendBackward(state, "back")
+        state = PreLabCanvasReducer.bringToFront(state, "front")
+        state = PreLabCanvasReducer.bringForward(state, "front")
+        assertEquals(undoBefore, state.undoStack.size)
     }
 }

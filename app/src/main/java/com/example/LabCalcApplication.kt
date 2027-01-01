@@ -11,6 +11,9 @@ class LabCalcApplication : Application() {
         try {
             com.example.ui.wellness.timeline.LabTimelineSessionManager.init(this)
         } catch (_: Throwable) {}
+        try {
+            com.example.ui.wellness.timetracker.service.TimeTrackerController.hydrate(this)
+        } catch (_: Throwable) {}
 
         // Initialize heavy libraries asynchronously to avoid blocking the main thread and SurfaceSyncGroup during cold start
         CoroutineScope(Dispatchers.IO).launch {
